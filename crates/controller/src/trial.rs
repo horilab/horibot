@@ -13,7 +13,7 @@
 //! | `dead_zone_positive`, `dead_zone_negative` | 불감대(26, 27, 칸): 차이가 이 안이면 힘을 내지 않는다 | 0 ~ 3 |
 //! | `acceleration` | 서보 안 가속 상한(41, 100 step/s²) | 0(서보의 최대), 또는 토크를 켤 때 쓰는 값([`Caps::for_loop`]) ~ 254 |
 //! | `sag_gain_per_s` | 실행 루프의 처짐 보정 이득 [1/s] (관절을 적지 않는다) | 0 ~ 5 |
-//! | `lead_s` | 실행 루프의 목표 앞당김 [s]: 움직이는 동안 서보 목표를 목표 속도 × 이 시간만큼 앞에 쓴다 (관절을 적지 않는다) | 0 ~ 0.3 |
+//! | `lead_s` | 실행 루프의 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다 (관절을 적지 않는다) | 0 ~ 0.3 |
 //!
 //! - 받는 범위는 0042의 재는 순서(P 32 → 48 → 64, D 32 → 64, I 게인 둘쯤, 처짐 보정 이득 셋쯤)를 덮는 만큼이다. 팔을
 //!   망가뜨리지 않으려고 좁게 둔다: P를 크게 올리면 버틸 때 흔들리고(헌팅) 서보가 뜨거워질 수 있고, 낮추면 짐을 못
@@ -39,7 +39,7 @@ use crate::joints::Caps;
 #[cfg(doc)]
 use crate::joints::Joints;
 use crate::runloop::RunLoop;
-use crate::settings::Settings;
+use crate::settings::{MAX_LEAD_S, Settings};
 
 /// 서보 게인과 마찰 설정의 받는 범위: (레지스터, 가장 작은 값, 가장 큰 값). 이름은 레지스터 이름이다
 const GAINS: [(Register, i32, i32); 6] = [
@@ -55,10 +55,8 @@ const GAINS: [(Register, i32, i32); 6] = [
 const MAX_SAG_GAIN: f64 = 5.0;
 /// 처짐 보정 이득의 이름 (로봇 설정의 키와 같다)
 const SAG_GAIN: &str = "sag_gain_per_s";
-/// 목표 앞당김의 이름과 가장 큰 값 [s]. 첫 측정(2026-11-28)에서 움직일 때 뒤처진 양이 목표 속도의 0.05 ~ 0.15초
-/// 몫이었다 (J1 7.5°/s에 0.44°, J3 7.5°/s에 1.05°): 그보다 조금 넉넉히 받는다. 크면 서보가 목표를 앞질러 넘친다
+/// 목표 앞당김의 이름 (로봇 설정의 키와 같다). 받는 범위는 [`MAX_LEAD_S`]까지다
 const LEAD: &str = "lead_s";
-const MAX_LEAD_S: f64 = 0.3;
 /// 실행 기록에 남기는 서보 값
 const RECORDED: [Register; 7] = [
     reg::P_GAIN,
@@ -559,8 +557,21 @@ mod tests {
         let settings = settings();
         let mut run = run_loop(&settings);
         let caps = Caps::for_loop(&settings.run_loop);
+        // 마찰 설정(최소 기동 토크, 불감대)도 실물 버스의 허용 목록을 지난다 (2026-11-29 실물에서 막혀 순서가 섰다)
+        let friction = [
+            reg::MIN_STARTING_TORQUE,
+            reg::DEAD_ZONE_POSITIVE,
+            reg::DEAD_ZONE_NEGATIVE,
+        ];
         let trials = Trials::parse(
-            &args(&["p_gain=48", "d_gain=64", "acceleration=0"]),
+            &args(&[
+                "p_gain=48",
+                "d_gain=64",
+                "acceleration=0",
+                "min_starting_torque=40",
+                "dead_zone_positive=2",
+                "dead_zone_negative=3",
+            ]),
             &["j3"],
             &settings,
         )
@@ -568,6 +579,7 @@ mod tests {
         let before = servo_values(&mut run, &[("j3", 3)]);
         assert_eq!(before["j3"]["p_gain"], 32);
         assert_eq!(before["j3"]["acceleration"], caps.acceleration);
+        let friction_before = friction.map(|r| run.joints_for_test().wire().servos[0].get(r));
         let applied = trials.apply(&mut run).unwrap();
         let servo = &run.joints_for_test().wire().servos[0];
         assert_eq!(
@@ -579,6 +591,7 @@ mod tests {
             ),
             (48, 64, 0, 1)
         );
+        assert_eq!(friction.map(|r| servo.get(r)), [40, 2, 3]);
         assert_eq!(servo.eeprom_saves, 0, "EEPROM에 굽지 않는다");
         assert_eq!(servo.get(reg::TORQUE_ENABLE), reg::TORQUE_ON);
         let written = applied.to_json();
@@ -596,6 +609,7 @@ mod tests {
             ),
             (32, 32, caps.acceleration)
         );
+        assert_eq!(friction.map(|r| servo.get(r)), friction_before);
     }
 
     /// 한 서보에 쓰다 실패하면 앞서 쓴 서보를 되돌린다.

@@ -15,8 +15,8 @@
 //!   자세가 정해지면 그리로 내린다, 0028). 알림 기준을 넘은 온도와 기준보다 낮은 전압은 알린다. 온도와 전압은 최근
 //!   [`READING_TICKS`]박자에 읽은 값의 가운데 값으로 보고(한두 박자씩 튀어 읽힌다), 그 창이 다 찬 뒤에야 판단한다
 //!   ([`RunLoop::settled`]).
-//! - 처짐 보정: 붙잡고 있는 동안 서보가 읽은 위치와 목표의 차이를 쌓아 쓰는 목표를 고친다 (0012). 움직이는
-//!   동안에는 쌓은 값을 그대로 쓰고, 이득이 0이면 끈다.
+//! - 처짐 보정: 목표가 서 있는 관절마다 서보가 읽은 위치와 목표의 차이를 쌓아 쓰는 목표를 고친다 (0012, 0042).
+//!   다른 관절이 움직이는 동안에도 쌓고, 그 관절이 움직이는 동안에는 쌓은 값을 그대로 쓴다. 이득이 0이면 끈다.
 //! - 그리퍼 서보는 관절과 같은 박자로 읽고 쓴다. 명령은 열림 폭이고, 정한 빠르기로 그 폭까지 간다. 목표 폭에
 //!   닿으면 닿음, 그 전에 막혀 부하가 오르면 잡음이다 (0023). 정지나 고장에도 쥔 채 둔다.
 //! - 관절 조그: 사람이 준 관절 속도로 움직인다. 루프 안의 rsruckig가 박자마다 지금 위치·속도·가속에서 이어
@@ -53,6 +53,9 @@ const GRIP_STILL_TICKS: u32 = 3;
 /// 1칸 안의 차이까지 쌓으면 보정이 정지 마찰을 넘을 때까지 커졌다가 한 번에 뛰어 목표를 지나친다 (2026-11-28 첫
 /// 측정에서 J1이 -1칸에서 +4칸으로 뛰었다, 0042). 처짐 기준(1칸)과 같은 폭이다
 const SAG_DEADBAND_STEPS: f64 = 1.5;
+/// 처짐 보정에서 목표가 서 있다고 보는 한 박자의 변화 [rad]. 궤적에서 움직이지 않는 관절은 같은 값이 나오지만,
+/// 계산 끝자리만큼은 봐준다 (한 칸은 1.5e-3 rad)
+const STILL_RAD: f64 = 1e-9;
 /// 서보 온도와 전압은 최근 이만큼의 박자(100 Hz에서 약 1초)에 읽은 값의 가운데 값으로 보고, 창이 다 찬 뒤에야
 /// 판단한다. 둘 다 한두 박자씩 튀어 읽힌다:
 ///
@@ -196,8 +199,8 @@ pub struct RunLoop<B: ServoBus> {
     targets: Vec<f64>,
     /// 처짐 보정 [rad]: 서보에 쓰는 목표는 targets + corrections (+ 앞당김)다
     corrections: Vec<f64>,
-    /// 이번 박자에 목표가 움직인 속도 [rad/s] (관절 순서. 붙잡고 있으면 0)
-    velocities: Vec<f64>,
+    /// 이번 박자의 앞당김 [rad] (관절 순서): 궤적에서 앞당김 시간 뒤의 자리 - 목표. 궤적을 재생하지 않으면 0
+    leads: Vec<f64>,
     /// 목표 앞당김 [s]: 움직이는 동안 서보에 쓰는 목표를 속도 × 이 시간만큼 앞에 둔다 (0042의 D). 0이면 끈다
     lead: f64,
     /// 마지막 박자에 읽은 상태
@@ -284,8 +287,8 @@ impl<B: ServoBus> RunLoop<B> {
             gripper,
             targets: Vec::new(),
             corrections: Vec::new(),
-            velocities: Vec::new(),
-            lead: 0.0,
+            leads: Vec::new(),
+            lead: settings.lead,
             states: Vec::new(),
             readings: Vec::new(),
             temperatures: Vec::new(),
@@ -351,9 +354,10 @@ impl<B: ServoBus> RunLoop<B> {
         self.lead
     }
 
-    /// 목표 앞당김을 바꾼다 (0042의 시험 값 `lead_s`): 움직이는 동안 서보에 쓰는 목표를 이번 박자의 목표 속도 ×
-    /// 이 시간만큼 앞에 둔다. 서보가 차이에 비례해 힘을 내서 마찰만큼 뒤처지다 미끄러지는 것을, 미리 그만큼 앞에 두어
-    /// 줄이려는 것이다. 속도는 궤적을 따라 매끄럽게 오르내려서 앞당김도 그렇다. 버틸 때는 0이다.
+    /// 목표 앞당김을 바꾼다 (0042의 시험 값 `lead_s`): 궤적을 재생하는 동안 서보에 쓰는 목표를 궤적에서 이 시간만큼
+    /// 뒤의 자리로 둔다 (정지 중이면 줄어드는 재생 빠르기만큼). 서보가 차이에 비례해 힘을 내서 마찰만큼 뒤처지는 것을
+    /// 미리 앞에 두어 줄이려는 것이다. 궤적 위의 자리라 끝점을 지나지 않는다: 목표 속도 × 시간으로 두면 설 때 서보
+    /// 목표가 끝점을 잠깐 지나 J2가 3칸 넘쳤다 (2026-11-29). 버틸 때와 조그 때는 0이다.
     pub fn set_lead(&mut self, seconds: f64) {
         self.lead = seconds;
     }
@@ -495,10 +499,7 @@ impl<B: ServoBus> RunLoop<B> {
             self.fault(e);
             return &self.mode;
         }
-        for ((velocity, now), was) in self.velocities.iter_mut().zip(&self.targets).zip(&before) {
-            *velocity = (now - was) / dt;
-        }
-        self.correct_sag(dt);
+        self.correct_sag(&before, dt);
         self.advance_gripper(dt);
         if let Err(e) = self
             .goals()
@@ -839,7 +840,7 @@ impl<B: ServoBus> RunLoop<B> {
         }
         self.lagging = vec![0.0; targets.len()];
         self.straining = vec![0.0; targets.len()];
-        self.velocities = vec![0.0; targets.len()];
+        self.leads = vec![0.0; targets.len()];
         self.corrections = corrections;
         self.targets = targets;
         self.states = states;
@@ -1028,11 +1029,32 @@ impl<B: ServoBus> RunLoop<B> {
             playing.time += dt;
         }
         let (targets, end) = sample(&playing.trajectory, playing.time, &mut playing.cursor);
-        self.targets = targets;
         if end || stopped {
+            self.leads.iter_mut().for_each(|lead| *lead = 0.0);
+            self.targets = targets;
             self.playing = None;
             self.mode = Mode::Holding;
+            return Ok(());
         }
+        // 앞당김: 궤적에서 앞당김 시간 뒤의 자리 (정지 중이면 재생 빠르기만큼 줄인다). 궤적 위라 끝점을 지나지 않는다
+        let rate = playing
+            .stop
+            .as_ref()
+            .map_or(1.0, |stop| stop.input.current_velocity[0].clamp(0.0, 1.0));
+        if self.lead > 0.0 {
+            let mut cursor = playing.cursor;
+            let (ahead, _) = sample(
+                &playing.trajectory,
+                playing.time + self.lead * rate,
+                &mut cursor,
+            );
+            for ((lead, now), later) in self.leads.iter_mut().zip(&targets).zip(&ahead) {
+                *lead = later - now;
+            }
+        } else {
+            self.leads.iter_mut().for_each(|lead| *lead = 0.0);
+        }
+        self.targets = targets;
         Ok(())
     }
 
@@ -1052,14 +1074,24 @@ impl<B: ServoBus> RunLoop<B> {
         Ok(())
     }
 
-    /// 붙잡고 있는 동안 서보가 읽은 위치와 목표의 차이를 쌓아 처짐을 보정한다 (0012). 차이가
+    /// 목표가 서 있는 관절마다 서보가 읽은 위치와 목표의 차이를 쌓아 처짐을 보정한다 (0012). 이번 박자에 목표가
+    /// 그대로이고(`before`는 박자를 진행하기 전의 목표) 앞당김이 없는 관절이 서 있는 관절이다: 팔 전체가 버틸 때뿐
+    /// 아니라 다른 관절이 움직이는 동안에도 쌓는다. 버틸 때만 쌓으면, 제 움직임 끝에 마찰로 모자라게 선 관절이 다음
+    /// 관절이 움직이는 동안 그대로 있다가 버티기에 들어서야 끌려온다 (2026-11-29 실물에서 J1이 7칸 모자란 채 J2의
+    /// 움직임을 지나, 버티기에서 끌려오며 3칸 오갔다, 0042). 움직이는 관절은 쌓지 않는다: 따라가는 동안의 뒤처짐을
+    /// 쌓으면 설 때 넘친다. 앞당김이 있는 동안도 그렇다 (서보 목표가 먼저 떠나 생긴 차이다). 차이가
     /// [`SAG_DEADBAND_STEPS`] 안이면 쌓지 않고 보정을 그대로 둔다.
-    fn correct_sag(&mut self, dt: f64) {
+    fn correct_sag(&mut self, before: &[f64], dt: f64) {
         let (gain, max) = (self.settings.sag_gain, self.settings.sag_max);
-        if gain <= 0.0 || self.mode != Mode::Holding {
+        if gain <= 0.0 {
             return;
         }
-        for (index, &id) in self.ids.iter().enumerate() {
+        for (index, (&id, &was)) in self.ids.iter().zip(before).enumerate() {
+            let still = (self.targets[index] - was).abs() <= STILL_RAD
+                && self.leads[index].abs() <= STILL_RAD;
+            if !still {
+                continue;
+            }
             let Some(measured) = self.angle_now(id) else {
                 continue;
             };
@@ -1151,11 +1183,11 @@ impl<B: ServoBus> RunLoop<B> {
     /// 위층의 잘못이라 고장), 처짐 보정을 더한 값만 한계 안으로 자른다.
     fn goals(&self) -> Result<Vec<(u8, i32)>, String> {
         let mut goals = Vec::with_capacity(self.ids.len() + 1);
-        for ((&id, (&angle, &correction)), &velocity) in self
+        for ((&id, (&angle, &correction)), &lead) in self
             .ids
             .iter()
             .zip(self.targets.iter().zip(&self.corrections))
-            .zip(&self.velocities)
+            .zip(&self.leads)
         {
             let servo = self.joints.servo(id)?;
             if !servo.reaches(angle) {
@@ -1165,7 +1197,7 @@ impl<B: ServoBus> RunLoop<B> {
                 ));
             }
             let raw = servo
-                .raw_at(angle + correction + self.lead * velocity)
+                .raw_at(angle + correction + lead)
                 .ok_or_else(|| format!("{}: 처짐 보정이 수가 아니다", servo.name))?;
             goals.push((id, raw.clamp(servo.min_raw, servo.max_raw)));
         }
@@ -1185,6 +1217,8 @@ impl<B: ServoBus> RunLoop<B> {
     /// 조그는 한 관절이라도 한계 앞에 오면 전체를 세운다 (그 관절만 서면 손끝이 곧은 길을 벗어난다). 명령이 끊기거나
     /// 0이 되고 다 서면 붙잡는다.
     fn advance_jog(&mut self, dt: f64) -> Result<(), String> {
+        // 조그는 앞당기지 않는다 (끝점이 없어 궤적 위 앞자리가 없다. 조그를 만들 때 정한다, 0043)
+        self.leads.iter_mut().for_each(|lead| *lead = 0.0);
         let limits = self.angle_limits()?;
         let settings = self.settings;
         let Some(jog) = &mut self.jog else {
@@ -1448,6 +1482,7 @@ mod tests {
         voltage_warn: 11.0,
         sag_gain: 0.0,
         sag_max: 0.05,
+        lead: 0.0,
         max_acceleration: 2.0,
         max_jerk: 10.0,
         max_tool_speed: 0.05,
@@ -2090,6 +2125,65 @@ mod tests {
         assert_eq!(position(&mut run, 0), 2038);
     }
 
+    /// 처짐 보정은 목표가 서 있는 관절마다 돈다: 다른 관절이 움직이는 동안에도 끌어오고, 움직이는 관절은 쌓지 않는다.
+    #[test]
+    fn sag_correction_pulls_a_still_joint_while_another_moves() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 20.0;
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).sag = 10; // j3는 짐에 눌려 10칸 처진다
+        fake(&mut run, 1).sag = 10; // 움직이는 j4도 10칸 뒤에 선다
+        run.submit(line([0.0, 0.5], 1.0)).unwrap();
+        while run.mode() == &Mode::Moving {
+            run.tick(DT);
+            // 움직이는 관절의 차이는 쌓지 않는다: 따라가는 동안의 뒤처짐을 쌓으면 설 때 넘친다
+            assert_eq!(run.corrections[1], 0.0);
+        }
+        // 서 있는 j3는 j4가 움직이는 동안 목표로 끌려왔다 (버티기를 기다리지 않는다)
+        let reached = position(&mut run, 0);
+        assert!((2047..=2048).contains(&reached), "{reached}");
+        // 다 서면 j4도 끌어온다
+        for _ in 0..300 {
+            run.tick(DT);
+        }
+        let reached = position(&mut run, 1);
+        assert!(
+            (steps(0.5) - 1..=steps(0.5)).contains(&reached),
+            "{reached}"
+        );
+    }
+
+    /// 앞당김이 서보 목표를 먼저 옮기는 동안(목표는 아직 서 있다)에는 쌓지 않는다: 먼저 떠난 서보 목표 때문에 생긴
+    /// 차이를 쌓으면 출발을 거꾸로 당긴다.
+    #[test]
+    fn sag_correction_waits_while_the_goal_leads_a_still_target() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 20.0;
+        let mut run = two_joints_with(settings);
+        run.set_lead(0.2);
+        fake(&mut run, 1).sag = 10;
+        for _ in 0..300 {
+            run.tick(DT);
+        }
+        let settled = run.corrections[1];
+        assert!(settled > 0.0);
+        // j4는 0.5초 서 있다가 움직인다: 0.3초부터 서보 목표가 앞당김만큼 먼저 떠난다
+        run.submit(Trajectory {
+            points: vec![
+                (0.0, vec![0.0, 0.0]),
+                (0.5, vec![0.0, 0.0]),
+                (1.5, vec![0.0, 0.5]),
+            ],
+        })
+        .unwrap();
+        for _ in 0..50 {
+            run.tick(DT);
+            assert_eq!(run.corrections[1], settled);
+        }
+        let ahead = fake(&mut run, 1).get(reg::GOAL_POSITION) - 2048 - 10;
+        assert!(ahead > 30, "{ahead}"); // 앞당김이 서보 목표를 먼저 옮겼다 (0.2초 × 0.5 rad/s, 65칸쯤)
+    }
+
     /// 목표 앞당김(0042의 D): 움직이는 동안 서보에 쓰는 목표가 목표 속도 × 앞당김만큼 앞서고, 버틸 때는 목표 그대로다.
     #[test]
     fn the_lead_puts_the_goal_ahead_only_while_moving() {
@@ -2105,9 +2199,16 @@ mod tests {
         assert!((ahead - 0.05).abs() < 1.5 * RAD_PER_STEP, "{ahead}");
         // 움직이지 않는 관절은 앞당기지 않는다
         assert_eq!(fake(&mut run, 1).get(reg::GOAL_POSITION), 2048);
-        until_holding(&mut run);
+        // 끝에 다가가도 서보 목표는 끝점을 지나지 않는다 (속도 × 시간으로 두면 이 궤적은 끝 0.1초 동안 0.05 rad를
+        // 지나친다. 2026-11-29 실물에서 J2가 3칸 넘쳤다)
+        let end = steps(0.5);
+        while run.mode() == &Mode::Moving {
+            run.tick(DT);
+            let goal = fake(&mut run, 0).get(reg::GOAL_POSITION);
+            assert!(goal <= end, "{goal} > {end}");
+        }
         run.tick(DT);
-        assert_eq!(fake(&mut run, 0).get(reg::GOAL_POSITION), steps(0.5));
+        assert_eq!(fake(&mut run, 0).get(reg::GOAL_POSITION), end);
     }
 
     /// J3과 그리퍼(ID 11, 닫은 자리 2048)

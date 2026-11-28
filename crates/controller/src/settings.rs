@@ -27,6 +27,9 @@ pub const GRIPPER_NAME: &str = "gripper";
 
 /// 서보 값 한 칸 [rad]
 pub const RAD_PER_STEP: f64 = TAU / STEPS_PER_TURN as f64;
+/// 목표 앞당김의 가장 큰 값 [s] (로봇 설정의 `lead_s`와 시험 값). 7.5°/s에서 뒤처짐이 목표 속도의 0.14 ~ 0.21초
+/// 몫이었다 (2026-11-29, 0042): 그만큼 받는다. 크면 서보가 궤적을 앞서 간다 (J3는 0.15초에서 앞섰다)
+pub const MAX_LEAD_S: f64 = 0.3;
 
 /// 서보 값의 끝. 위치 모드는 0~4095 안에서 움직인다.
 const MAX_RAW: f64 = (STEPS_PER_TURN - 1) as f64;
@@ -127,6 +130,8 @@ pub struct LoopSettings {
     pub sag_gain: f64,
     /// 처짐 보정의 최대 크기 [rad]
     pub sag_max: f64,
+    /// 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다. 0이면 끈다 (0032, 0042)
+    pub lead: f64,
     /// 관절의 가속 한계 [rad/s²] (관절 이동, 조그, 직선 이동, 정지)
     pub max_acceleration: f64,
     /// 관절의 저크 한계 [rad/s³] (관절 이동, 조그, 직선 이동, 정지)
@@ -478,8 +483,13 @@ impl Settings {
         } else {
             "꺼짐".to_owned()
         };
+        let lead = if r.lead > 0.0 {
+            format!("{} s", r.lead)
+        } else {
+            "꺼짐".to_owned()
+        };
         lines.push(format!(
-            "실행 루프: 속도 한계 {}/s, 가속 한계 {}/s², 저크 한계 {}/s³, 온도 알림 {}°C와 쉬기 {}°C, 전압 알림 {} V, 처짐 보정 {sag}",
+            "실행 루프: 속도 한계 {}/s, 가속 한계 {}/s², 저크 한계 {}/s³, 온도 알림 {}°C와 쉬기 {}°C, 전압 알림 {} V, 처짐 보정 {sag}, 목표 앞당김 {lead}",
             deg(r.max_speed),
             deg(r.max_acceleration),
             deg(r.max_jerk),
@@ -717,6 +727,7 @@ struct LoopFile {
     voltage_warn_v: f64,
     sag_gain_per_s: f64,
     sag_max_deg: f64,
+    lead_s: f64,
     max_acceleration_deg_s2: f64,
     max_jerk_deg_s3: f64,
     max_tool_speed_mm_s: f64,
@@ -766,6 +777,12 @@ impl LoopFile {
                 problems.push(format!("run_loop.{name}는 0 이상이다: {value}"));
             }
         }
+        if !(0.0..=MAX_LEAD_S).contains(&self.lead_s) {
+            problems.push(format!(
+                "run_loop.lead_s는 0 ~ {MAX_LEAD_S}다: {}",
+                self.lead_s
+            ));
+        }
         if self.temperature_rest_c <= self.temperature_warn_c {
             problems.push(format!(
                 "run_loop.temperature_rest_c({})는 temperature_warn_c({})보다 높다",
@@ -783,6 +800,7 @@ impl LoopFile {
             voltage_warn: self.voltage_warn_v,
             sag_gain: self.sag_gain_per_s,
             sag_max: self.sag_max_deg.to_radians(),
+            lead: self.lead_s,
             max_acceleration: self.max_acceleration_deg_s2.to_radians(),
             max_jerk: self.max_jerk_deg_s3.to_radians(),
             max_tool_speed: self.max_tool_speed_mm_s * 1e-3,
@@ -1093,6 +1111,7 @@ temperature_rest_c = 55
 voltage_warn_v = 11.0
 sag_gain_per_s = 0
 sag_max_deg = 3
+lead_s = 0
 max_acceleration_deg_s2 = 60
 max_jerk_deg_s3 = 300
 max_tool_speed_mm_s = 30
@@ -1443,6 +1462,13 @@ mod tests {
         );
         let message = error(&J3.replace("sag_gain_per_s = 0", "sag_gain_per_s = -1"));
         assert!(message.contains("sag_gain_per_s는 0 이상이다"), "{message}");
+        // 목표 앞당김은 0 ~ 0.3초
+        for bad in ["-0.1", "0.5"] {
+            let message = error(&J3.replace("lead_s = 0", &format!("lead_s = {bad}")));
+            assert!(message.contains("lead_s는 0 ~ 0.3다"), "{message}");
+        }
+        let settings = Settings::parse(&J3.replace("lead_s = 0", "lead_s = 0.1")).unwrap();
+        assert_eq!(settings.run_loop.lead, 0.1);
     }
 
     #[test]

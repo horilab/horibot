@@ -1,0 +1,209 @@
+# 떨림·처짐 재기 3: J1 ~ J6 왕복을 한 판에 (docs/decisions/0042의 재는 법)
+# 고른 값이나 실행 루프를 바꾼 뒤 여섯 관절을 한 번에 확인한다. 움직이기는 arm.toml(J1 ~ J3)과 wrist.toml(J4 ~ J6)을
+# 이어 붙인 것이다: 홈 자세 둘레에서 관절 하나씩 ±20°를 7.5°/s(실행 루프 한계의 25%)와 15°/s(50%)로 오가고, 끝마다
+# 5초 버틴다. J3은 가운데가 90°라, 손목 전에 홈 자세(110°)로 돌린다. 짐은 없다. 기록은 tools/run_metrics.py로 본다
+# (J1 ~ J3은 arm.toml 기록과, J4 ~ J6은 wrist.toml 기록과 견준다). 5분쯤 걸리고, 사람은 시작할 때와 끝에 아래팔이
+# 선반에 앉았을 때만 A를 누른다 (둘로 나눠 돌리면 네 번).
+# 준비: 팔 둘레 60 cm 안의 책상 위를 비운다. 움직이거나 버티는 동안 B(Enter)를 누르면 그 자리에 서고 순서를 끝낸다.
+# 버틸 때 팔이 흔들리면(헌팅) 바로 B를 누른다: 순서가 끝나며 시험 값을 처음 값으로 되돌린다.
+name = "떨림·처짐 재기: J1 ~ J6"
+joints = ["j1", "j2", "j3", "j4", "j5", "j6"]
+speed_percent = 50
+start = "rest"
+
+[[steps]]
+move = "rest_above" # 쉬는 자세는 J2만 세워 떠난다 (0037)
+[[steps]]
+move = "home"
+
+# J1 (홈 0°): 7.5°/s
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+# J1: 15°/s
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 50
+
+# J2 (홈 15°): 7.5°/s
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = -5.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 25
+# J2: 15°/s
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = -5.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 50
+
+# J3: 가운데를 90°에 둔다. 홈(110°)에서 더 접으면(130°) 그리퍼가 위팔에 닿고, 90°는 아래팔이 거의 수평이라 J3에
+# 중력이 가장 크다
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 50
+# J3: 7.5°/s
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 70.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 25
+# J3: 15°/s
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 70.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 50
+# 손목은 홈 자세에서 잰다 (wrist.toml과 같은 자세)
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 50
+
+# J4 (홈 145°): 7.5°/s
+[[steps]]
+move = { j4 = 165.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j4 = 125.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 25
+# J4: 15°/s
+[[steps]]
+move = { j4 = 165.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j4 = 125.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 50
+
+# J5 (홈 90°): 7.5°/s
+[[steps]]
+move = { j5 = 110.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j5 = 70.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j5 = 90.0 }
+speed_percent = 25
+# J5: 15°/s
+[[steps]]
+move = { j5 = 110.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j5 = 70.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j5 = 90.0 }
+speed_percent = 50
+
+# J6 (홈 0°): 7.5°/s
+[[steps]]
+move = { j6 = 20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j6 = -20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j6 = 0.0 }
+speed_percent = 25
+# J6: 15°/s
+[[steps]]
+move = { j6 = 20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j6 = -20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j6 = 0.0 }
+speed_percent = 50
+
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"
+[[steps]]
+release = true

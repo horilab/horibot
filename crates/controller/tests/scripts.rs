@@ -73,7 +73,7 @@ fn first_power() -> Vec<(String, String)> {
     scripts_in("first-power")
 }
 
-/// 떨림·처짐 재기의 순서 넷: J1 ~ J3 왕복, 설정 넷 견주기, 짐을 든 처짐, J4 ~ J6 왕복
+/// 떨림·처짐 재기의 순서 다섯: J1 ~ J6 왕복 한 판, J1 ~ J3 왕복, 설정 여럿 견주기, 짐을 든 처짐, J4 ~ J6 왕복
 fn tuning() -> Vec<(String, String)> {
     scripts_in("tuning")
 }
@@ -115,7 +115,13 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
     assert_eq!(first.len(), 3, "{:?}", names(&first));
     assert_eq!(
         names(&tuning),
-        ["arm.toml", "compare.toml", "sag.toml", "wrist.toml"],
+        [
+            "all.toml",
+            "arm.toml",
+            "compare.toml",
+            "sag.toml",
+            "wrist.toml"
+        ],
         "떨림·처짐 재기 순서"
     );
     for (name, text) in first.iter().chain(&tuning) {
@@ -241,15 +247,19 @@ fn the_way_from_the_shelf_passes_when_the_wrist_was_turned() {
     );
 }
 
-/// 왕복 순서(J1 ~ J3, J4 ~ J6)는 홈 자세에서 관절 하나씩, 가운데(홈 자세에서 20° 안)에서 ±20°를 7.5°/s(25%)와
-/// 15°/s(50%)로 오가고, 끝마다 5초 버틴다 (0042의 재는 법). 분석(tools/run_metrics.py)은 관절 하나만 움직인
-/// 움직이기로 떨림을 잰다.
+/// 왕복 순서(J1 ~ J3, J4 ~ J6, 둘을 이은 J1 ~ J6)는 홈 자세에서 관절 하나씩, 가운데(홈 자세에서 20° 안)에서
+/// ±20°를 7.5°/s(25%)와 15°/s(50%)로 오가고, 끝마다 5초 버틴다 (0042의 재는 법). 분석(tools/run_metrics.py)은
+/// 관절 하나만 움직인 움직이기로 떨림을 잰다.
 #[test]
 fn the_sweeps_move_one_joint_at_a_time_around_home() {
     let settings = settings();
     let home = *settings.pose("home").unwrap();
     let rest = *settings.pose("rest").unwrap();
-    let swept = [("arm.toml", [0, 1, 2]), ("wrist.toml", [3, 4, 5])];
+    let swept: [(&str, &[usize]); 3] = [
+        ("all.toml", &[0, 1, 2, 3, 4, 5]),
+        ("arm.toml", &[0, 1, 2]),
+        ("wrist.toml", &[3, 4, 5]),
+    ];
     for (name, joints) in swept {
         let text = std::fs::read_to_string(data().join("scripts/tuning").join(name)).unwrap();
         let script = parse(name, &text, &settings);
@@ -260,7 +270,7 @@ fn the_sweeps_move_one_joint_at_a_time_around_home() {
             .collect();
         // 쉬는 자세 위와 홈 자세 뒤부터 끝의 쉬는 자세 위 앞까지는 관절 하나씩 움직인다
         let measuring = &moves[2..moves.len() - 2];
-        for &index in &joints {
+        for &index in joints {
             // 이 관절의 움직이기: (단계 번호, 각 [°], 빠르기 [%])
             let mine: Vec<(usize, f64, i32)> = measuring
                 .iter()
