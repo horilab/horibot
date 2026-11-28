@@ -8,8 +8,15 @@
 python3로도 돈다 (기록을 PC로 받기 전에 본다).
 
 지표 (관절마다. 한 칸은 서보 값 1, 0.088°):
-- 떨림: 관절 하나만 움직인 움직이기에서, 움직이는 동안 1초 창마다 (읽은 위치 - 목표)에서 0.2초 이동 평균을 뺀 값의
-  폭. 빠르기마다 가운데 값과 가장 큰 값. 기준: 가장 큰 값이 2칸 안.
+- 떨림: 관절 하나만 움직인 움직이기의 고르게 가는 구간(출발하고 0.5초 뒤부터, 목표 속도가 그 움직이기에서 가장 큰
+  속도의 90 % 넘는 동안. 속도는 0.5초 동안 간 양)에서 (읽은 위치 - 목표)의 0.2초 이동 평균을 뺀 값. 움직이기마다
+  그 표준편차, 1초 창마다 폭, 섰다 뛰기(읽은 위치가 5박자 넘게 그대로인 채 목표가 3칸 넘게 간 것)의 번수. 기준:
+  섰다 뛰기가 없고 표준편차가 0.65칸 안이다. 위치와 목표가 둘 다 칸 단위라 고르게 따라가도 표준편차가 0.4 ~ 0.5칸,
+  1초 폭이 2 ~ 3칸 나온다. 고르게 간 J1의 가장 긴 왕복(40°)은 같은 설정 아홉 판에서 0.52 ~ 0.61칸으로 흔들려,
+  0.65칸은 그 평균 + 3 표준편차다. 마찰로 섰다 뛴 움직이기는 0.63 ~ 1.05칸이었고 모두 섰다 뛰기가 있었다
+  (2026-11-29). 처음에는 움직이는 동안 전체의 1초 폭 2칸을 기준으로 했는데, 가장 큰 값이 출발과 멈춤 때의 차이
+  변화와 칸 눈금에서 나와 떨림을 가리지 못했다.
+- 출발 지연: 같은 움직이기에서 목표가 움직이기 시작한 뒤 읽은 위치가 2칸 움직일 때까지의 시간. 기준은 없다.
 - 뒤처짐: 같은 움직이기에서 |읽은 위치 - 목표|의 가운데 값과 가장 큰 값, 그리고 여러 관절을 같이 움직인 것까지 모든
   움직이기에서 가장 큰 값. 기준은 없다 (따라가기 오차 기준을 고를 때 쓴다).
 - 처짐: 버티기 단계에서 자리 잡은 뒤(시작에서 1초 뒤부터) 읽은 위치 - 목표의 가운데 값 (부호는 운동학의 관절 각).
@@ -50,11 +57,20 @@ AVERAGE_HALF = 10  # 떨림에서 빼는 이동 평균의 반 폭 (박자): 21�
 STOP_S = 5.0  # 넘침을 보는 시간 (움직임이 끝난 뒤)
 READING_ROWS = 101  # 온도의 가운데 값을 내는 박자 수 (실행 루프의 판단 창과 같다, 약 1초)
 MOVED_STEPS = 2  # 움직이기에서 목표가 이만큼(칸) 넘게 바뀐 관절을 움직인 관절로 본다
+START_STEPS = 2  # 출발: 읽은 위치가 이만큼(칸) 움직였을 때
+STEADY_AFTER_S = 0.5  # 고르게 가는 구간은 출발하고 이만큼 뒤부터
+STEADY_HALF_S = 0.25  # 고르게 가는 구간을 가를 목표 속도: 앞뒤로 이만큼 (0.5초) 동안 간 양
+STEADY_SHARE = (
+    0.9  # 목표 속도가 그 움직이기에서 가장 큰 속도의 이만큼 넘는 동안이 고르게 가는 구간이다
+)
+STALL_TICKS = 5  # 섰다 뛰기: 읽은 위치가 이만큼(박자) 넘게 그대로이고
+STALL_STEPS = 3  # 그동안 목표가 이만큼(칸) 넘게 갔다
 HOLDING, MOVING = 0, 1  # 기록의 mode 칸
 GRIPPER = "gripper"  # 그리퍼는 온도와 부하만 본다
 
-# 통과 기준 [칸] (0042)
-LIMITS = {"judder": 2.0, "sag": 1.0, "hunting": 1.0, "overshoot": 2.0}
+# 통과 기준 [칸, 섰다 뛰기는 번] (0042)
+LIMITS = {"judder": 0.65, "stalls": 0, "sag": 1.0, "hunting": 1.0, "overshoot": 2.0}
+NO_TRIAL = "없음 (지금 설정)"  # 시험 값을 주지 않은 기록
 
 
 @dataclass
@@ -98,7 +114,17 @@ class Segment:
 class JointMetrics:
     """관절 하나의 지표. 값은 칸(서보 값), 처짐은 운동학 부호를 붙인 칸이다."""
 
-    judder: dict[float, list[float]] = field(default_factory=dict)  # 빠르기 [°/s] → 1초 창마다 폭
+    judder: dict[float, list[float]] = field(
+        default_factory=dict
+    )  # 빠르기 [°/s] → 고른 구간의 1초 창마다 폭
+    judder_std: dict[float, list[float]] = field(
+        default_factory=dict
+    )  # 빠르기 → 움직이기마다 표준편차
+    steady_s: dict[float, float] = field(default_factory=dict)  # 빠르기 → 고른 구간 길이의 합 [s]
+    stalls: dict[float, int] = field(default_factory=dict)  # 빠르기 → 섰다 뛰기 번수
+    start_delays: dict[float, list[float]] = field(
+        default_factory=dict
+    )  # 빠르기 → 움직이기마다 [s]
     lag: dict[float, list[float]] = field(default_factory=dict)  # 빠르기 → 박자마다 |차이|
     lag_all: int = 0  # 모든 움직이기에서 가장 큰 |차이|
     holds: list[tuple[str, float, float]] = field(default_factory=list)  # (단계, 처짐, 헌팅)
@@ -175,21 +201,34 @@ def segments(labels: list[str]) -> list[Segment]:
 def split_by_trials(record: Record) -> list[Record]:
     """순서의 trial 단계(0042: 한 판에 설정 여럿을 잰다)마다 기록을 나눈다. trial 단계가 없으면 그대로다. 조각의
     이름은 `<기록> #<번호>`이고, 설정은 그 단계에 적은 시험 값이다 (첫 조각은 실행 명령의 시험 값뿐이다). 움직이기와
-    버티기가 없는 조각은 뺀다."""
-    starts = [s for s in segments(record.labels) if s.kind == "trial"]
-    if not starts:
+    버티기가 없는 조각은 뺀다.
+
+    trial 단계는 박자를 쓰지 않고 지나가서 기록에 그 이름이 남지 않는다 (2026-11-29 실물 기록). 그래서 박자마다 단계
+    번호를 보고, 그 앞의 마지막 trial 단계로 나눈다."""
+    trials = [n for n, step in enumerate(record.script_steps, start=1) if "trial" in step]
+    if not trials:
         return [record]
-    bounds = [0, *(s.start for s in starts), len(record.t)]
+    owner: list[int] = []  # 박자마다 그 앞의 마지막 trial 단계가 몇 번째 trial 단계인지 (없으면 0)
+    current = 0
+    for label in record.labels:
+        number_text, _, _ = label.partition("-")
+        if number_text.isdigit():
+            current = sum(1 for n in trials if n < int(number_text))
+        owner.append(current)
+    bounds: list[tuple[int, int, int]] = []  # (몇 번째 trial 단계, 시작, 끝)
+    start = 0
+    for k in range(1, len(owner) + 1):
+        if k == len(owner) or owner[k] != owner[start]:
+            bounds.append((owner[start], start, k))
+            start = k
     parts: list[Record] = []
-    for k, (i, j) in enumerate(itertools.pairwise(bounds)):
+    for k, i, j in bounds:
         labels = record.labels[i:j]
         if not any(label.endswith(("-move", "-hold")) for label in labels):
             continue
         setting = None
         if k > 0:
-            number = starts[k - 1].number
-            step = record.script_steps[number - 1] if number else {}
-            asked = step.get("trial") or []
+            asked = record.script_steps[trials[k - 1] - 1].get("trial") or []
             setting = "순서의 시험 값: " + (", ".join(asked) if asked else "처음 값으로")
         parts.append(
             Record(
@@ -271,6 +310,89 @@ def windows(t: list[float], first: int, last: int) -> list[tuple[int, int]]:
     return out
 
 
+def start_of_motion(t: list[float], s: Series, first: int, last: int) -> tuple[int, int] | None:
+    """(목표가 움직이기 시작한 박자, 읽은 위치가 START_STEPS칸 움직인 박자). 못 찾으면 None."""
+    begin = next(
+        (k for k in range(first, last + 1) if abs(s.reference[k] - s.reference[first]) >= 1), None
+    )
+    if begin is None:
+        return None
+    go = next(
+        (
+            k
+            for k in range(begin, last + 1)
+            if abs(s.position[k] - s.position[begin]) >= START_STEPS
+        ),
+        None,
+    )
+    return None if go is None else (begin, go)
+
+
+def steady_part(t: list[float], s: Series, first: int, last: int, go: int) -> range | None:
+    """고르게 가는 구간 [a, b): 출발하고 STEADY_AFTER_S 뒤부터, 목표 속도(앞뒤 STEADY_HALF_S 동안 간 양)가 이
+    움직이기에서 가장 큰 속도의 STEADY_SHARE 넘는 첫 박자와 마지막 박자 사이. 1초보다 짧으면 None.
+
+    목표도 칸 단위라 한 박자 속도는 들쭉날쭉해서 0.5초 동안 간 양으로 본다."""
+    ref = s.reference
+    speeds: dict[int, float] = {}
+    for k in range(first, last + 1):
+        i = next((j for j in range(k, first - 1, -1) if t[k] - t[j] >= STEADY_HALF_S), None)
+        j = next((j for j in range(k, last + 1) if t[j] - t[k] >= STEADY_HALF_S), None)
+        if i is not None and j is not None:
+            speeds[k] = abs(ref[j] - ref[i]) / (t[j] - t[i])
+    if not speeds:
+        return None
+    peak = max(speeds.values())
+    fast = [
+        k for k, v in speeds.items() if v >= STEADY_SHARE * peak and t[k] - t[go] >= STEADY_AFTER_S
+    ]
+    if not fast or t[fast[-1]] - t[fast[0]] < WINDOW_S - 1e-9:
+        return None
+    return range(fast[0], fast[-1] + 1)
+
+
+def count_stalls(s: Series, part: range) -> int:
+    """섰다 뛰기: 고르게 가는 동안 읽은 위치가 STALL_TICKS박자 넘게 그대로인 채 목표가 STALL_STEPS칸 넘게 간 번수."""
+    count = 0
+    k = part.start
+    while k < part.stop:
+        j = k
+        while j + 1 < part.stop and s.position[j + 1] == s.position[k]:
+            j += 1
+        if j - k + 1 >= STALL_TICKS and abs(s.reference[j] - s.reference[k]) >= STALL_STEPS:
+            count += 1
+        k = j + 1
+    return count
+
+
+def judge_motion(
+    t: list[float],
+    s: Series,
+    e: list[int],
+    average: list[float],
+    m: JointMetrics,
+    speed: float,
+    first: int,
+    last: int,
+) -> None:
+    """관절 하나만 움직인 움직이기의 출발 지연과 고르게 가는 구간의 떨림을 m에 더한다."""
+    start = start_of_motion(t, s, first, last)
+    if start is None:
+        return
+    begin, go = start
+    m.start_delays.setdefault(speed, []).append(t[go] - t[begin])
+    part = steady_part(t, s, first, last, go)
+    if part is None:
+        return
+    residual = [e[k] - average[k] for k in part]
+    m.judder_std.setdefault(speed, []).append(statistics.pstdev(residual))
+    m.steady_s[speed] = m.steady_s.get(speed, 0.0) + t[part[-1]] - t[part[0]]
+    m.stalls[speed] = m.stalls.get(speed, 0) + count_stalls(s, part)
+    for i, j in windows(t, part.start, part.stop - 1):
+        piece = [e[k] - average[k] for k in range(i, j)]
+        m.judder.setdefault(speed, []).append(max(piece) - min(piece))
+
+
 def step_speed(record: Record, segment: Segment) -> float:
     """움직이기 단계의 빠르기 [°/s]: 단계의 speed_percent, 없으면 순서의 것."""
     percent = record.script_speed
@@ -306,13 +428,9 @@ def analyze(record: Record) -> dict[str, JointMetrics]:
                 s, e, m = record.servos[name], errors[name], metrics[name]
                 m.lag_all = max(m.lag_all, max(abs(e[k]) for k in moving))
                 if len(moved) == 1:
-                    widths = []
-                    for i, j in windows(t, first, last):
-                        residual = [e[k] - averages[name][k] for k in range(i, j)]
-                        widths.append(max(residual) - min(residual))
-                    m.judder.setdefault(speed, []).extend(widths)
                     m.lag.setdefault(speed, []).extend(abs(e[k]) for k in moving)
                     m.load_moving.extend(abs(s.load[k]) for k in moving)
+                    judge_motion(t, s, e, averages[name], m, speed, first, last)
                 # 넘침: 움직임이 끝난 뒤 버티는 동안 (다음 움직임이 시작하기 전, STOP_S까지)
                 way = 1 if s.reference[last] > s.reference[segment.start] else -1
                 stop = []
@@ -393,7 +511,15 @@ def trial_text(meta: dict[str, Any]) -> str:
         parts.append(f"목표 앞당김 {lead:g} s")
     if trial.get("restored") not in (None, True):
         parts.append(f"되돌리지 못했다: {trial['restored']}")
-    return " | ".join(parts) if parts else "없음 (지금 설정)"
+    return " | ".join(parts) if parts else NO_TRIAL
+
+
+def setting_text(record: Record) -> str:
+    """견주기 머리말의 설정: 실행 명령의 시험 값과, trial 단계로 나눈 조각이면 그 단계의 시험 값."""
+    text = trial_text(record.meta)
+    if not record.setting:
+        return text
+    return record.setting if text == NO_TRIAL else f"{text} | {record.setting}"
 
 
 def servo_values_text(meta: dict[str, Any]) -> str:
@@ -430,19 +556,31 @@ def report(record: Record, metrics: dict[str, JointMetrics]) -> list[str]:
     if not record.has_target:
         lines.append("   목표: goal 칸 (target 칸이 없는 기록)")
     lines.append(
-        f"   기준: 떨림 {LIMITS['judder']:g}칸, 처짐 {LIMITS['sag']:g}칸, 헌팅 {LIMITS['hunting']:g}칸, "
-        f"넘침 {LIMITS['overshoot']:g}칸 안 (한 칸 {STEP_DEG:.3f}°)"
+        f"   기준: 떨림(고른 구간의 표준편차) {LIMITS['judder']:g}칸과 섰다 뛰기 없음, 처짐 "
+        f"{LIMITS['sag']:g}칸, 헌팅 {LIMITS['hunting']:g}칸, 넘침 {LIMITS['overshoot']:g}칸 안 "
+        f"(한 칸 {STEP_DEG:.3f}°)"
     )
     for name, m in metrics.items():
         lines.append(name)
-        for speed, widths in sorted(m.judder.items()):
-            if widths:
-                worst = max(widths)
-                lines.append(
-                    f"  떨림 {speed_text(speed)}: 1초 창 {len(widths)}개, 가운데 "
-                    f"{statistics.median(widths):.1f}칸, 가장 큰 {steps_text(worst)} "
-                    f"{verdict(worst, LIMITS['judder'])}"
-                )
+        for speed, stds in sorted(m.judder_std.items()):
+            worst = max(stds)
+            stalls = m.stalls.get(speed, 0)
+            widths = m.judder.get(speed, [])
+            judged = (
+                "통과"
+                if worst <= LIMITS["judder"] + 1e-9 and stalls <= LIMITS["stalls"]
+                else "넘음"
+            )
+            lines.append(
+                f"  떨림 {speed_text(speed)}: 고른 구간 {len(stds)}번 {m.steady_s.get(speed, 0.0):.1f}초, "
+                f"표준편차 가장 큰 {worst:.2f}칸, 1초 폭 가장 큰 {max(widths, default=0.0):.1f}칸, "
+                f"섰다 뛰기 {stalls}번 {judged}"
+            )
+        for speed, delays in sorted(m.start_delays.items()):
+            lines.append(
+                f"  출발 지연 {speed_text(speed)}: 가운데 {statistics.median(delays):.2f}초, "
+                f"가장 큰 {max(delays):.2f}초"
+            )
         for speed, lags in sorted(m.lag.items()):
             if lags:
                 lines.append(
@@ -484,8 +622,10 @@ def report(record: Record, metrics: dict[str, JointMetrics]) -> list[str]:
 def summary(m: JointMetrics) -> dict[str, Any]:
     """견주기와 JSON에 쓰는 관절 하나의 값 (칸, 처짐은 °도 같이)."""
     out: dict[str, Any] = {
+        "judder_std_max": {str(s): max(v) for s, v in sorted(m.judder_std.items()) if v},
+        "stalls": {str(s): m.stalls.get(s, 0) for s in sorted(m.judder_std)},
         "judder_max": {str(s): max(w) for s, w in sorted(m.judder.items()) if w},
-        "judder_median": {str(s): statistics.median(w) for s, w in sorted(m.judder.items()) if w},
+        "start_delay_max_s": {str(s): max(v) for s, v in sorted(m.start_delays.items()) if v},
         "lag_max_deg": {str(s): max(v) * STEP_DEG for s, v in sorted(m.lag.items()) if v},
         "lag_all_max_deg": m.lag_all * STEP_DEG,
         "holds": [{"step": label, "sag": sag, "hunting": hunt} for label, sag, hunt in m.holds],
@@ -511,7 +651,7 @@ def compare(records: list[Record], summaries: list[dict[str, dict[str, Any]]]) -
     """첫 기록을 기준으로 관절마다 지표를 한 줄에 견준다."""
     lines = ["== 견주기 (R1이 기준)"]
     for k, record in enumerate(records, 1):
-        lines.append(f"R{k} {record.folder.name}: {trial_text(record.meta)}")
+        lines.append(f"R{k} {record.folder.name}: {setting_text(record)}")
     names: list[str] = []
     for found in summaries:
         names.extend(name for name in found if name not in names)
@@ -544,12 +684,24 @@ def compare(records: list[Record], summaries: list[dict[str, dict[str, Any]]]) -
 
     for name in names:
         speeds = sorted(
-            {s for found in summaries if name in found for s in found[name]["judder_max"]},
+            {
+                s
+                for found in summaries
+                if name in found
+                for key in ("judder_std_max", "start_delay_max_s", "lag_max_deg")
+                for s in found[name][key]
+            },
             key=float,
         )
         for speed in speeds:
-            judder = per_speed("judder_max", speed, "{:.1f}칸", LIMITS["judder"])
-            row(name, f"떨림 가장 큰 {float(speed):g}°/s", judder)
+            judder = per_speed("judder_std_max", speed, "{:.2f}칸", LIMITS["judder"])
+            row(name, f"떨림 표준편차 가장 큰 {float(speed):g}°/s", judder)
+        for speed in speeds:
+            stalls = per_speed("stalls", speed, "{:.0f}번", LIMITS["stalls"])
+            row(name, f"섰다 뛰기 {float(speed):g}°/s", stalls)
+        for speed in speeds:
+            delay = per_speed("start_delay_max_s", speed, "{:.2f}초")
+            row(name, f"출발 지연 가장 큰 {float(speed):g}°/s", delay)
         for speed in speeds:
             lag = per_speed("lag_max_deg", speed, "{:.2f}°")
             row(name, f"뒤처짐 가장 큰 {float(speed):g}°/s", lag)

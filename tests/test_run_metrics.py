@@ -158,11 +158,15 @@ def test_metrics_of_a_known_record(tmp_path: Path) -> None:
     assert record.has_target
     metrics = rm.analyze(record)
     j1, j2 = metrics["j1"], metrics["j2"]
-    # 떨림: 빠르기는 단계의 speed_percent(25 %) × 30°/s. ±1칸 네모 떨림에서 0.2초 평균을 빼면 폭이 2 + 2/21칸이다
-    assert list(j1.judder) == [7.5]
-    widths = j1.judder[7.5]
-    assert len(widths) == 4
-    assert sorted(widths)[1] == pytest.approx(2 + 2 / 21, abs=1e-6)
+    # 떨림: 빠르기는 단계의 speed_percent(25 %) × 30°/s. 고른 구간은 출발하고 0.5초 뒤부터 목표 속도가 가장 큰
+    # 속도의 90 % 넘는 동안이다 (4.5초 움직임에서 3.7초). ±1칸 네모 떨림(주기 20박자)에서 0.2초(21박자) 평균을 빼면
+    # ±(1 + 1/21)칸이 남는다: 표준편차 22/21칸, 1초 창의 폭 2 + 2/21칸
+    assert j1.judder_std == {7.5: [pytest.approx(22 / 21, abs=1e-3)]}
+    assert j1.steady_s[7.5] == pytest.approx(3.68, abs=0.02)
+    assert j1.judder[7.5] == pytest.approx([2 + 2 / 21] * 3, abs=1e-6)
+    # 위치가 거의 박자마다 바뀌어 섰다 뛰기는 없다. 출발 지연: 목표가 움직인 뒤 위치가 2칸 가기까지 4박자
+    assert j1.stalls == {7.5: 0}
+    assert j1.start_delays == {7.5: [pytest.approx(0.04, abs=1e-9)]}
     assert j2.judder == {}, "j2는 혼자 움직이지 않았다"
     # 뒤처짐: 10칸 뒤에서 ±1칸
     assert max(j1.lag[7.5]) == 11
@@ -181,8 +185,8 @@ def test_metrics_of_a_known_record(tmp_path: Path) -> None:
     assert j1.load_peak == 300
     text = "\n".join(rm.report(record, metrics))
     for expected in [
-        "떨림 7.5°/s: 1초 창 4개, 가운데 2.1칸",
-        "넘음",
+        "떨림 7.5°/s: 고른 구간 1번 3.7초, 표준편차 가장 큰 1.05칸, 1초 폭 가장 큰 2.1칸, 섰다 뛰기 0번 넘음",
+        "출발 지연 7.5°/s: 가운데 0.04초, 가장 큰 0.04초",
         "처짐: 버티기 2번, 가장 큰 +0.09° (1.0칸) 통과",
         "헌팅: 가장 큰 1칸 통과",
         "넘침: 2번, 가장 큰 3.0칸 넘음",
@@ -219,8 +223,9 @@ def test_runs_are_compared_against_the_first(
     text = capsys.readouterr().out
     assert "== 견주기 (R1이 기준)" in text
     assert "R2 tried: j1 p_gain 32→48 | 처짐 보정 이득 2/s" in text
-    judder = next(line for line in text.splitlines() if line.startswith("j1 떨림 가장 큰 7.5°/s"))
-    assert judder.count("넘음") == 2 and "| R2 " in judder, judder
+    assert "j1 떨림 표준편차 가장 큰 7.5°/s: R1 1.05칸 넘음 | R2 1.05칸 넘음" in text
+    assert "j1 섰다 뛰기 7.5°/s: R1 0번 통과 | R2 0번 통과" in text
+    assert "j1 출발 지연 가장 큰 7.5°/s: R1 0.04초 | R2 0.04초" in text
     assert "j1 처짐 가장 큰: R1 1.0칸 통과 | R2 1.0칸 통과" in text
     assert "j2 처짐 가장 큰: R1 0.0칸 통과" in text
     found = json.loads(out.read_text(encoding="utf-8"))
@@ -238,9 +243,23 @@ def test_hunting_counts_back_and_forth_but_not_a_one_way_approach() -> None:
     assert rm.back_and_forth(swinging) == 4.0
 
 
+def test_a_stall_is_counted_when_the_position_sticks_while_the_target_goes_on() -> None:
+    # 섰다 뛰기: 읽은 위치가 5박자 넘게 그대로인 채 목표가 3칸 넘게 갔다 (마찰에 걸렸다가 한 번에 뛴다)
+    reference = list(range(100))
+    stuck = reference[:40] + [40] * 8 + reference[48:]
+    series = rm.Series(
+        position=stuck, reference=reference, load=[0] * 100, temperature=[30] * 100, direction=1
+    )
+    assert rm.count_stalls(series, range(100)) == 1
+    # 4박자 서 있던 것은 세지 않는다 (칸 단위로 읽어 고르게 가도 몇 박자씩 같은 값이 나온다)
+    series.position = reference[:40] + [40] * 4 + reference[44:]
+    assert rm.count_stalls(series, range(100)) == 0
+
+
 def test_a_record_is_split_at_its_trial_steps() -> None:
-    # 한 판에 설정 여럿 (0042): 1-trial(P 48) → 2-hold → 3-trial(처음 값으로) → 4-hold
-    labels = ["1-trial"] + ["2-hold"] * 200 + ["3-trial"] + ["4-hold"] * 200
+    # 한 판에 설정 여럿 (0042): 1-trial(P 48) → 2-hold → 3-trial(처음 값으로) → 4-hold. trial 단계는 박자를 쓰지
+    # 않고 지나가서 기록에 이름이 남지 않는다 (2026-11-29 실물 기록)
+    labels = ["2-hold"] * 200 + ["4-hold"] * 200
     n = len(labels)
     series = rm.Series(
         position=[2048] * n, reference=[2048] * n, load=[0] * n, temperature=[30] * n, direction=1
@@ -266,4 +285,10 @@ def test_a_record_is_split_at_its_trial_steps() -> None:
         "순서의 시험 값: j1:p_gain=48",
         "순서의 시험 값: 처음 값으로",
     ]
-    assert [len(part.t) for part in parts] == [201, 201]
+    assert [len(part.t) for part in parts] == [200, 200]
+    # 견주기 머리말도 조각마다 그 단계의 시험 값을 보인다
+    header = rm.compare(parts, [{}, {}])
+    assert header[1:] == [
+        "R1 2026-11-29_000000_run-hori1 #1: 순서의 시험 값: j1:p_gain=48",
+        "R2 2026-11-29_000000_run-hori1 #2: 순서의 시험 값: 처음 값으로",
+    ]
