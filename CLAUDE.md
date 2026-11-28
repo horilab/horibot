@@ -58,11 +58,11 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
 ## 자주 쓰는 명령
 
 - 환경 맞추기: `uv sync`
-- 커밋 전 검사. 모두 통과해야 커밋한다:
+- 커밋 전 검사. 바뀐 파일에 맞는 것만 돌리고, 돌린 것은 모두 통과해야 커밋한다. Python(`.py`, `pyproject.toml`, `uv.lock`, `params/`, `data/`)을 바꿨으면 위의 넷, Rust(`crates/`, `Cargo.*`, `data/`)를 바꿨으면 아래의 셋이고, 문서만 바꿨으면 돌리지 않는다. 설계 코드를 고치는 동안에는 pytest를 뒤에서 미리 돌려 둔다 (통과 기록이 남아 커밋할 때 기다리지 않는다):
   - `uv run ruff format --check .`
   - `uv run ruff check .`
   - `uv run pyright`
-  - `uv run pytest` (CPU 수만큼의 프로세스로 나눠 돌린다, 8분 가까이 걸린다(2026-11-28). 줄일 일은 status.md의 미룬 일에 있다. 파일 하나만 볼 때는 `-n 0`을 붙인다)
+  - `uv run pytest` (CPU 수만큼의 프로세스로 나눠 돌린다. 설계 시험은 그 시험이 쓰는 설계 코드(import를 따라간 모듈)와 값 파일(`params/`, `data/`, `uv.lock`)이 지난 통과 때와 같으면 건너뛰어(`packages/design/tests/conftest.py`, `build/test-cache/`), 설계를 고치지 않았으면 1분 안쪽, 안내·계산 코드를 고치면 그 시험만, 부품을 고치면 4분 반쯤이다(2026-11-28). 뽑기 전이나 결과가 의심되면 `--rerun-design`으로 다 돌린다. 파일 하나만 볼 때는 `-n 0`을 붙인다)
   - `cargo fmt --all --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo test --workspace`

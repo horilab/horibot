@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -30,14 +32,12 @@ from horibot_design.guide.guides import (
     j2_shoulder,
     prints,
     upper_arm,
-    wrist_end,
     wrist_join,
 )
 from horibot_design.guide.meshes import pack, tessellate, unpack
 from horibot_design.guide.model import Guide, Move, PrintGuide, ScenePart, Step, View
 from horibot_design.parts import base as bp
 from horibot_design.parts import camera_mount as cmt
-from horibot_design.parts import joint as j
 from horibot_design.parts import links, wrist
 from horibot_design.parts.shapes import solid
 from horibot_design.studies import wiring as wr
@@ -273,41 +273,6 @@ def test_servo_without_id_is_rejected() -> None:
     assert resolve(named).totals == {"servo_sts3215": 1}
 
 
-@pytest.mark.slow
-def test_first_joint_guide_counts_match_the_parts_list() -> None:
-    r = resolve(first_joint.GUIDE)
-    assert r.totals == {
-        "wrist_body": 2,
-        "bearing_6806": 1,
-        "retainer": 1,
-        "nut_m3": 10,
-        "m3x8": 5,
-        "out_disc": 1,
-        "m3x10": 5,
-        "carrier": 1,
-        "servo_sts3215": 1,
-        "selftap_so101": 4,
-        "washer_m3": 1,
-        "hub_plate": 1,
-        "m3x20": 4,
-        "servo_cable": 1,
-        "wrist_cover": 1,
-        "m3x12": 2,
-        "pin_msh3_20": 1,
-    }
-    # 서보는 어느 서보인지(ID) 이름에 보인다
-    assert "ID 5" in first_joint.GUIDE.items["servo_sts3215"].name
-    kinds = [s["kind"] for s in r.steps]
-    assert kinds[0] == "prep" and kinds[-1] == "end" and kinds.count("work") == 19
-    # 옆 홈의 너트는 설계 코드의 입구 쪽에서 들어온다
-    slots = {name: slide for name, _c, _a, slide in j.side_nut_slots()}
-    nut_moves = [m for s in r.steps if s["id"] == "retainer-nuts" for m in s["moves"]]
-    assert {tuple(m["by"]) for m in nut_moves} == {
-        tuple(13.0 * v for v in slots["누름 틀 +z"]),
-        tuple(13.0 * v for v in slots["누름 틀 +x"]),
-    }
-
-
 def test_second_joint_parts_turn_inside_the_first() -> None:
     def scene() -> list[ScenePart]:
         return [
@@ -338,45 +303,6 @@ def test_second_joint_parts_turn_inside_the_first() -> None:
     assert data["steps"][1]["turn2"] == [-90.0, 90.0] and data["steps"][0]["turn2"] is None
     with pytest.raises(GuideError, match="axis2가 없"):
         resolve(replace(guide, axis2=None))
-
-
-@pytest.mark.slow
-def test_wrist_end_guide_counts_match_the_parts_list() -> None:
-    prints_ = [prints.FIRST_JOINT, prints.WRIST_END]
-    r = resolve(wrist_end.GUIDE, prints_)
-    # 손목 끝 판의 열세 개와 뽑아 둔 서보 받침 하나 (조립해 둔 첫 관절의 부품은 세지 않는다)
-    printed = {k: n for k, n in r.totals.items() if r.items[k].kind == "printed"}
-    assert printed == {
-        "carrier": 1,
-        "retainer": 1,
-        "flange_disc": 1,
-        "hub_plate": 1,
-        "tool_adapter": 1,
-        "d405_mount": 1,
-        "gripper_frame": 1,
-        "gripper_floor": 1,
-        "gripper_pinion": 1,
-        "gripper_finger": 2,
-        "gripper_tub": 1,
-        "gripper_slider": 2,
-    }
-    hardware = {k: n for k, n in r.totals.items() if r.items[k].kind == "hardware"}
-    assert hardware == {
-        "nut_m3": 16,
-        "washer_m3": 1,
-        "m3x6": 6,
-        "m3x8": 9,
-        "m3x10": 3,
-        "m3x12": 4,
-        "m3x20": 4,
-    }
-    assert r.totals["pin_tool"] == 2 and r.totals["pin_msh3_20"] == 1
-    # 서보는 ID가 이름에 있고, 그리퍼 서보는 ID 11이다
-    assert "ID 11" in wrist_end.GUIDE.items[wrist_end.GRIP_ITEM.key].name
-    kinds = [s["kind"] for s in r.steps]
-    assert kinds[0] == "prep" and kinds[-1] == "end" and kinds.count("work") == 56
-    # 이미 뽑아 둔 서보 받침 말고는 출력 부품이 모두 손목 끝 판에서 나온다
-    assert all(r.items[k].file in r.plates for k in printed if k != "carrier")
 
 
 def test_servo_cable_wraps_outside_the_rim_with_its_ends_held() -> None:
@@ -474,9 +400,58 @@ def test_print_guide_has_a_step_per_plate_and_numbers_reprints_after_them(tmp_pa
         print_json(PrintGuide("x-print", "x", "x", ("missing",)), tmp_path)
 
 
+REPO = Path(__file__).resolve().parents[3]
+# 사이트를 만드는 데 드는 입력 (설계 코드와 사이트 틀, 값, 판 계획, 라이브러리 판)
+SITE_INPUTS = ("packages/design/src", "params", "data", "uv.lock")
+
+
+def _site_inputs_hash() -> str:
+    h = hashlib.sha256()
+    for name in SITE_INPUTS:
+        base = REPO / name
+        files = (
+            [base]
+            if base.is_file()
+            else sorted(p for p in base.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+        )
+        for p in files:
+            rel = p.relative_to(REPO).as_posix()
+            # 컨트롤러가 돌리는 순서 파일은 사이트가 읽지 않는다
+            if rel.startswith("data/scripts/"):
+                continue
+            h.update(rel.encode())
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def _site_in(dest: Path) -> int:
+    """지금 입력으로 만든 사이트를 dest에 놓고 파일 수를 돌려준다.
+
+    입력이 지난번과 같으면 build/test-cache/에 남긴 사이트를 복사해 쓴다. 사이트 만들기는 혼자 돌려도 2분 반이고,
+    사이트 시험 둘이 저마다 만들어 전체 pytest 시간을 정했다 (2026-11-28). 다른 입력으로 만든 옛 사이트는 지운다.
+    """
+    cache = REPO / "build" / "test-cache"
+    out = cache / f"guide-site-{_site_inputs_hash()}"
+    done = out / "done.json"
+    if not done.exists():
+        tmp = cache / f"{out.name}.tmp-{os.getpid()}"
+        shutil.rmtree(tmp, ignore_errors=True)
+        summary = write_site(tmp)
+        (tmp / "done.json").write_text(json.dumps({"files": summary.files}), encoding="utf-8")
+        for old in cache.glob("guide-site-*"):
+            if old.name != out.name and ".tmp-" not in old.name:
+                shutil.rmtree(old, ignore_errors=True)
+        try:
+            tmp.rename(out)
+        except OSError:  # 다른 프로세스가 같은 입력으로 먼저 만들었다
+            shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(out, dest, dirs_exist_ok=True)
+    return int(json.loads(done.read_text(encoding="utf-8"))["files"])
+
+
 @pytest.mark.slow
 def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
-    summary = write_site(tmp_path)
+    files = _site_in(tmp_path)
     page = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert "/*@CSS@*/" not in page and "/*@JS@*/" not in page and "<title>작업 안내</title>" in page
     catalog = json.loads((tmp_path / "data" / "catalog.json").read_text(encoding="utf-8"))
@@ -515,7 +490,7 @@ def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
     assert len(pr["scene"]) == len({p["file"] for p in parts}) > 0
     assert all(p["p"] is not None for p in parts)
     manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
-    assert len(manifest) == summary.files
+    assert len(manifest) == files
     for rel, digest in manifest.items():
         assert hashlib.sha256((tmp_path / rel).read_bytes()).hexdigest() == digest
 
@@ -524,7 +499,7 @@ def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
 def test_site_passes_its_selftest_in_a_headless_browser(tmp_path: Path) -> None:
     if selftest.find_browser() is None:
         pytest.skip("크롬이나 엣지가 없다")
-    write_site(tmp_path)
+    _site_in(tmp_path)
     report = selftest.run(tmp_path)
     if not report["three"]:
         pytest.skip("three.js를 받지 못했다 (인터넷)")

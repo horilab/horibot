@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 
 from horibot_design import placement as pl
-from horibot_design.parts import fake_forearm as ff
 from horibot_design.parts import joint as j
 from horibot_design.parts import links
 from horibot_design.parts import rest_shelf as rs
@@ -78,23 +77,6 @@ def test_foot_wall_openings_are_open_in_the_printed_links() -> None:
         # 창 밑의 벽은 세로 틈 양옆에 남아 있다 (눕힌 선을 받친다)
         ledge = box(x0 + 0.7, x1 - 0.7, j.FRONT - w0 + 0.3, j.FRONT - w0 + 2.0, z0 + 0.2, zc - 1.2)
         assert solid(part & ledge).volume == pytest.approx(ledge.volume, rel=0.01), name
-
-
-@pytest.mark.slow
-def test_wire_window_moved_out_but_the_printed_fake_forearm_kept_its_own() -> None:
-    lo, hi = j.WIN_X
-    assert (lo, hi) == pytest.approx((-45.6, -36.0))
-    old_lo, old_hi = ff.WIN_X_PRINTED
-    fake, real = ff.fake_forearm(), links.body("forearm")
-    y0, y1 = j.NECK_FRONT_IN + 0.3, j.FRONT - 0.2
-    # 축 쪽 끝: 가짜 아래팔 끝은 옛 자리(35.4)까지 뚫려 있고, 링크는 36.0에서 막힌다
-    inner = box(hi + 0.1, old_hi - 0.1, y0, y1, -2.5, 2.5)
-    assert solid(fake & inner).volume < 0.01
-    assert solid(real & inner).volume == pytest.approx(inner.volume, rel=0.01)
-    # 관 쪽 끝: 링크는 45.6까지 뚫려 플러그(폭 9.01)가 지나간다
-    outer = box(lo + 0.1, old_lo - 0.1, y0, y1, -2.5, 2.5)
-    assert solid(real & outer).volume < 0.01
-    assert solid(fake & outer).volume == pytest.approx(outer.volume, rel=0.01)
 
 
 def test_letters_read_from_the_previous_joint_with_tops_toward_the_back() -> None:

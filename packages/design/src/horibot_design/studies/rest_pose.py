@@ -37,6 +37,7 @@ J4_LIMIT = 340.0  # J4의 프로그램 한계 [°]
 J4_MARGIN = 10.0  # 늘어진 손목이 한계 안쪽으로 남겨야 하는 각
 REST_GAP = 10.0  # 쉬는 자세에서 팔과 베이스 쪽 것들 사이 [mm]
 WORK_GAP = 2.0  # 작업 자세에서 선반·파이와 팔 사이 [mm] (0017의 움직이는 틈)
+J6_TURNS = (0.0, 45.0, 90.0, 135.0)  # 쉬는 자세에서 토크 없는 J6가 돌 몫으로 놓아 보는 각 [°]
 ARM = (
     "위팔",
     "아래팔",
@@ -162,14 +163,18 @@ def group_gaps(
 
 def rest_gaps(
     parts: Sequence[pl.ArmPart] | None = None,
+    j6s: Sequence[float] = J6_TURNS,
 ) -> dict[tuple[str, str], tuple[float, str, str]]:
-    """쉬는 자세의 틈: J4를 늘어지는 각 둘레로 ±10°, J6를 여러 각으로 놓은 것 가운데 가장 좁은 값."""
+    """쉬는 자세의 틈: J4를 늘어지는 각 둘레로 ±10°, J6를 j6s의 각으로 놓은 것 가운데 가장 좁은 값.
+
+    시험은 J6 각마다 따로 불러 여러 프로세스에 나눈다 (한 번에 다 보면 3분 넘게 걸렸다).
+    """
     parts = scene() if parts is None else parts
     hang = hang_j4(True) + hang_j4(False)
     j4s = sorted({rs.REST_J4, *hang, min(hang) - 10.0, max(hang) + 10.0})
     out: dict[tuple[str, str], tuple[float, str, str]] = {}
     for a in j4s:
-        for j6 in (0.0, 45.0, 90.0, 135.0):
+        for j6 in j6s:
             q = (rs.REST_J1, rs.REST_J2, rs.REST_J3, a, rs.REST_J5, j6)
             for key, hit in group_gaps(parts, q, 30.0).items():
                 if hit[0] < out.get(key, (1e9, "", ""))[0]:
@@ -183,7 +188,7 @@ def lowest_rest_point(parts: Sequence[pl.ArmPart] | None = None) -> tuple[float,
     arm = [p for p in parts if _group(p.name) in ARM]
     best = (1e9, "")
     for a in hang_j4(True):
-        for j6 in (0.0, 45.0, 90.0, 135.0):
+        for j6 in J6_TURNS:
             q = (rs.REST_J1, rs.REST_J2, rs.REST_J3, a, rs.REST_J5, j6)
             for p, s in pl.place(arm, np.radians(q)):
                 z = s.bounding_box().min.Z

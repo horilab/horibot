@@ -10,6 +10,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="실물 서보·카메라를 쓰는 테스트도 돌린다. 실물이 움직이므로 확인을 받은 뒤에만 쓴다",
     )
+    parser.addoption(
+        "--rerun-design",
+        action="store_true",
+        default=False,
+        help="설계 시험을 지난 통과와 상관없이 다 돌린다 (뽑기 전이나 결과가 의심될 때)",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:

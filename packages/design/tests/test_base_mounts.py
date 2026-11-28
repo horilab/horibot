@@ -205,12 +205,16 @@ def test_hanging_wrist_stays_inside_the_j4_range() -> None:
 
 
 @pytest.mark.slow
-def test_rest_pose_clears_everything_around_the_base() -> None:
-    gaps = rp.rest_gaps()
+@pytest.mark.parametrize("j6", rp.J6_TURNS)
+def test_rest_pose_clears_everything_around_the_base(j6: float) -> None:
+    gaps = rp.rest_gaps(j6s=(j6,))
     seat = gaps.pop(("아래팔", "선반"))
     assert seat[0] == pytest.approx(rs.PAD_GAP, abs=0.1)
     for key, (d, a, f) in gaps.items():
         assert d >= rp.REST_GAP, (key, d, a, f)
+
+
+def test_rest_pose_keeps_the_lowest_point_off_the_desk() -> None:
     assert rp.lowest_rest_point()[0] >= rp.REST_GAP
 
 
