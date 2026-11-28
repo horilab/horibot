@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::feetech::bus::{check_id, check_ram_write};
+use crate::feetech::bus::{TRIAL_REGISTERS, check_id, check_ram_write};
 use crate::feetech::registers::{Fault, Register};
 use crate::feetech::{Error, LinkStats, Reply, ServoBus, SyncRead};
 
@@ -285,6 +285,13 @@ impl ServoBus for SimBus {
     }
 
     fn write_trial(&mut self, id: u8, values: &[(Register, i32)]) -> Result<(), Error> {
+        // 실물 버스와 같은 것만 받는다: 시뮬레이션에서 지난 순서가 실물에서 막히지 않게 (2026-11-29, 0042)
+        if let Some((register, _)) = values.iter().find(|(r, _)| !TRIAL_REGISTERS.contains(r)) {
+            return Err(Error::Invalid(format!(
+                "{}은 잠근 채 바꿔 보지 않는다 (TRIAL_REGISTERS만)",
+                register.name
+            )));
+        }
         let pairs: Vec<(&str, i32)> = values.iter().map(|(r, v)| (r.name, *v)).collect();
         self.servo_request(id, &json!({"op": "write_trial", "id": id, "values": pairs}))
             .map(|_| ())

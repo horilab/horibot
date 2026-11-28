@@ -235,6 +235,47 @@ fn write_trial_applies_now_and_is_lost_at_power_off() {
     );
 }
 
+/// 떨림을 고를 때 바꿔 보는 마찰 설정 (0042의 순서 5의 C). 2026-11-29 실물에서 허용 목록에 없어 순서가 섰다.
+#[test]
+fn write_trial_takes_the_friction_settings() {
+    let mut bus = open_fake_bus([FakeServo::new(3)]);
+    let before = [
+        reg::MIN_STARTING_TORQUE,
+        reg::DEAD_ZONE_POSITIVE,
+        reg::DEAD_ZONE_NEGATIVE,
+    ]
+    .map(|register| bus.wire().servos[0].get(register));
+    bus.write_trial(
+        3,
+        &[
+            (reg::MIN_STARTING_TORQUE, 40),
+            (reg::DEAD_ZONE_POSITIVE, 2),
+            (reg::DEAD_ZONE_NEGATIVE, 3),
+        ],
+    )
+    .unwrap();
+    let servo = &mut bus.wire().servos[0];
+    assert_eq!(
+        (
+            servo.get(reg::MIN_STARTING_TORQUE),
+            servo.get(reg::DEAD_ZONE_POSITIVE),
+            servo.get(reg::DEAD_ZONE_NEGATIVE)
+        ),
+        (40, 2, 3)
+    );
+    assert_eq!(servo.eeprom_saves, 0);
+    servo.power_cycle();
+    assert_eq!(
+        [
+            reg::MIN_STARTING_TORQUE,
+            reg::DEAD_ZONE_POSITIVE,
+            reg::DEAD_ZONE_NEGATIVE
+        ]
+        .map(|register| servo.get(register)),
+        before
+    );
+}
+
 #[test]
 fn write_trial_locks_first_so_values_never_persist() {
     let mut servo = FakeServo::new(3);

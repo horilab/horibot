@@ -19,12 +19,16 @@ use std::time::{Duration, Instant};
 use crate::feetech::packet;
 use crate::feetech::registers::{self as reg, Area, Fault, OutOfRange, Register};
 
-/// 잠근 채 바꿔 볼 수 있는 레지스터: P·I·D, 응답 지연(7번), 그리고 맨 서보 확인에서 서보의 동작을 보려고
-/// 잠깐 바꾸는 각도 한계, 전압 하한, 힘을 빼는 조건, 위치 오프셋, 과부하 보호 설정.
-pub const TRIAL_REGISTERS: [Register; 12] = [
+/// 잠근 채 바꿔 볼 수 있는 레지스터: P·I·D, 최소 기동 토크와 불감대(떨림을 고를 때, 0042), 응답 지연(7번),
+/// 그리고 맨 서보 확인에서 서보의 동작을 보려고 잠깐 바꾸는 각도 한계, 전압 하한, 힘을 빼는 조건, 위치 오프셋,
+/// 과부하 보호 설정.
+pub const TRIAL_REGISTERS: [Register; 15] = [
     reg::P_GAIN,
     reg::I_GAIN,
     reg::D_GAIN,
+    reg::MIN_STARTING_TORQUE,
+    reg::DEAD_ZONE_POSITIVE,
+    reg::DEAD_ZONE_NEGATIVE,
     reg::RESPONSE_DELAY,
     reg::MIN_ANGLE_LIMIT,
     reg::MAX_ANGLE_LIMIT,
