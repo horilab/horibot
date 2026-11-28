@@ -57,6 +57,7 @@
 ```
 
 - 응용은 이동 명령을 보내고, 컨트롤러가 IK와 블렌드로 관절 궤적을 만들어 실행 루프가 일정한 주기로 실행한다. 응용은 상대가 시뮬레이션인지 실물인지 모른다. 경계, API, 조종권, 펜던트는 [0023](decisions/0023-robot-controller.md), 실행 루프와 안전은 [0009](decisions/0009-control-architecture.md)에 있다.
+- 컨트롤러가 늘 도는 서비스가 될 때의 속 층(손님 → 조종권 → 동작 층 → 실행 루프)은 [0023](decisions/0023-robot-controller.md)의 9에, 그 빈 곳(켜고 끄는 흐름, 메시지 정의, 설정의 자리, 로봇 모델, 카메라, 기록)은 [0044](decisions/0044-controller-structure.md)에 있다. 새 기능은 이 층 어디에 들어가는지와 나중에 누가 같이 쓰는지부터 정한다.
 - 관절은 이름으로 부르고, 단위는 rad와 s다. 서보 값과 rad 사이 변환은 관절 층에서만 한다 (실물과 시뮬레이션이 같이 쓴다).
 - 컨트롤러는 Rust로 짜고(`crates/controller`, 서보 버스는 `crates/servo`) 로봇 옆 컨트롤러 파이에서 돈다. 개발과 시뮬레이션은 PC에서 같은 프로그램으로 한다 ([0025](decisions/0025-controller-on-pi.md)). 로봇 설정과 부딪힘 검사의 형상은 data/에서만 읽는다.
 - 안전 검사(시작 절차, 한계, 통신 오류, 서보 보호, 막힘과 부하, 온도, 정지)는 실행 루프에 있다 ([0032](decisions/0032-run-loop.md)). 자기 충돌과 안전 평면은 실행 전에 궤적을 통째로 검사한다 (`crates/controller/src/collision.rs`, [0041](decisions/0041-collision-checking.md)). 형상은 설계가 만든 `data/collision/`이고, 지금은 실행 명령(`run`)이 움직이기 전에 순서의 이동을 모두 거른다. 실물을 처음 움직이기 전에 통과할 시험은 [0009](decisions/0009-control-architecture.md)에 있다.
