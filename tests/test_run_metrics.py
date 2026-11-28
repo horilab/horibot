@@ -226,3 +226,44 @@ def test_runs_are_compared_against_the_first(
     found = json.loads(out.read_text(encoding="utf-8"))
     assert found["tried"]["trial"]["written"]["j1"]["p_gain"]["trial"] == 48
     assert found["base"]["joints"]["j1"]["overshoot_max"] == 3.0
+
+
+def test_hunting_counts_back_and_forth_but_not_a_one_way_approach() -> None:
+    # 처짐 보정이나 서보 I로 목표에 한 방향으로 다가가기만 하면 헌팅이 아니다 (2026-11-28 첫 측정)
+    assert rm.back_and_forth([8] * 50 + [6] * 50 + [4] * 50 + [2] * 50) == 0.0
+    # 목표에 닿은 뒤 마찰을 넘으며 한 번에 지나치면 그 양이다
+    assert rm.back_and_forth([-7] * 30 + [0] * 30 + [-1] * 100 + [4] * 40) == 4.0
+    # 목표에 닿지 않고 오가면 오르내린 폭이다. 한 박자 튄 값(1 % 미만)은 거른다
+    swinging = ([-3] * 20 + [-7] * 20) * 5 + [-12]
+    assert rm.back_and_forth(swinging) == 4.0
+
+
+def test_a_record_is_split_at_its_trial_steps() -> None:
+    # 한 판에 설정 여럿 (0042): 1-trial(P 48) → 2-hold → 3-trial(처음 값으로) → 4-hold
+    labels = ["1-trial"] + ["2-hold"] * 200 + ["3-trial"] + ["4-hold"] * 200
+    n = len(labels)
+    series = rm.Series(
+        position=[2048] * n, reference=[2048] * n, load=[0] * n, temperature=[30] * n, direction=1
+    )
+    record = rm.Record(
+        folder=Path("2026-11-29_000000_run-hori1"),
+        meta={},
+        t=[k * 0.01 for k in range(n)],
+        labels=labels,
+        modes=[0] * n,
+        servos={"j1": series},
+        has_target=True,
+        script_steps=[{"trial": ["j1:p_gain=48"]}, {"hold_s": 2}, {"trial": []}, {"hold_s": 2}],
+        script_speed=50.0,
+        max_speed_deg_s=30.0,
+    )
+    parts = rm.split_by_trials(record)
+    assert [part.folder.name for part in parts] == [
+        "2026-11-29_000000_run-hori1 #1",
+        "2026-11-29_000000_run-hori1 #2",
+    ]
+    assert [part.setting for part in parts] == [
+        "순서의 시험 값: j1:p_gain=48",
+        "순서의 시험 값: 처음 값으로",
+    ]
+    assert [len(part.t) for part in parts] == [201, 201]

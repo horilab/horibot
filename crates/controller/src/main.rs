@@ -2013,7 +2013,10 @@ fn drive_loop<B: ServoBus>(
         .collect();
     let servo_values = trial::servo_values(&mut run, &servos);
     let applied = job.trials.apply(&mut run).map_err(fail)?;
-    if !applied.is_empty() {
+    if let Some(seconds) = job.trials.lead {
+        run.set_lead(seconds);
+    }
+    if !applied.is_empty() || job.trials.lead.is_some() {
         let text = format!("{}를 썼다", job.trials.describe());
         console.say(&text);
         push_event(records, dropped, 0.0, "start", text);
@@ -2088,8 +2091,25 @@ fn drive_loop<B: ServoBus>(
             last_t = tick(&mut run, "settle", &mut stats);
         }
     }
-    // 시험 값을 되돌린다: 다음 실행이 물려받지 않고, 버틸 때 흔들려 세웠으면 처음 값으로 돌아간다
-    let restored = (!applied.is_empty()).then(|| applied.restore(&mut run));
+    // 시험 값을 되돌린다: 다음 실행이 물려받지 않고, 버틸 때 흔들려 세웠으면 처음 값으로 돌아간다. 순서의 trial
+    // 단계에서 쓴 것(그 앞의 값으로)을 먼저, 실행 명령의 --trial을 뒤에 되돌린다
+    let from_script = runner.restore_trials(&mut run);
+    let from_command = (!applied.is_empty()).then(|| applied.restore(&mut run));
+    let restored = match (from_script, from_command) {
+        (None, None) => None,
+        (first, second) => {
+            let failed: Vec<String> = [first, second]
+                .into_iter()
+                .flatten()
+                .filter_map(Result::err)
+                .collect();
+            Some(if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(failed.join("\n"))
+            })
+        }
+    };
     if let Some(result) = &restored {
         let text = match result {
             Ok(()) => "시험 값을 처음 값으로 되돌렸다".to_owned(),

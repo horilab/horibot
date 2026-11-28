@@ -67,9 +67,17 @@ pub const MAX_FAILURES: u64 = 3;
 /// (2026-11-13 실물: 오프셋을 쓰고 2 ms 뒤에는 옛 값, 4 ms 뒤에는 새 값).
 pub const CAPS_SETTLE: Duration = Duration::from_millis(20);
 
-/// 로봇 관절에서 잠근 채 바꿔 볼 수 있는 레지스터 (게인을 고를 때, 통신 시간을 잴 때). 한계와 보호 설정은
-/// 맨 서보에서만 바꿔 본다.
-const JOINT_TRIALS: [Register; 4] = [reg::P_GAIN, reg::I_GAIN, reg::D_GAIN, reg::RESPONSE_DELAY];
+/// 로봇 관절에서 잠근 채 바꿔 볼 수 있는 레지스터 (게인과 마찰 설정을 고를 때, 통신 시간을 잴 때). 한계와 보호
+/// 설정은 맨 서보에서만 바꿔 본다.
+const JOINT_TRIALS: [Register; 7] = [
+    reg::P_GAIN,
+    reg::I_GAIN,
+    reg::D_GAIN,
+    reg::MIN_STARTING_TORQUE,
+    reg::DEAD_ZONE_POSITIVE,
+    reg::DEAD_ZONE_NEGATIVE,
+    reg::RESPONSE_DELAY,
+];
 
 /// 움직일 서보 하나.
 #[derive(Debug, Clone, PartialEq)]

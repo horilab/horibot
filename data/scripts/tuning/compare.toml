@@ -1,0 +1,265 @@
+# 떨림·처짐 재기: 설정 여럿을 한 판에 견준다 (docs/decisions/0042의 첫 측정 뒤, 2026-11-28)
+# 순서의 trial 단계마다 시험 값을 바꾸고(앞의 것은 되돌린다), 설정마다 홈 자세에서 J1 ~ J3을 하나씩 ±20° 왕복한다
+# (7.5°/s, 실행 루프 한계의 25%. 끝마다 5초 버틴다. J3만 가운데가 90°). 15°/s는 첫 측정에서 떨림이 비슷해 뺐다. 설정은 다섯이다:
+# 서보 I, 처짐 보정(1칸 불감대)에 J1 P 32와 16, 거기에 최소 기동 토크(순서 5의 C)와 목표 앞당김(D).
+# 처짐 보정을 내려도 쌓인 보정은 남아서(지우면 목표가 뛴다) 처짐 보정을 켜는 설정을 뒤에 둔다. 끝나면 시험 값을
+# 모두 처음 값으로 되돌린다. 6분쯤 걸리고, 사람은 시작할 때와 끝에 선반에 앉았을 때만 A를 누른다.
+# 기록은 tools/run_metrics.py가 trial 단계마다 나눠 설정 하나처럼 견준다.
+# 준비: 팔 둘레 60 cm 안의 책상 위를 비운다. B는 닿을 것 같거나 흔들림이 점점 커질 때만 누른다 (움직일 때의 잔떨림은
+# 재는 것이다).
+name = "떨림·처짐 재기: 설정 다섯 견주기"
+joints = ["j1", "j2", "j3", "j4", "j5", "j6"]
+speed_percent = 50
+start = "rest"
+
+[[steps]]
+move = "rest_above" # 쉬는 자세는 J2만 세워 떠난다 (0037)
+
+# 설정 1: J1 P 16·I 1, J2·J3 P 48·I 3 (서보 I로 처짐, 처짐 보정 없음)
+[[steps]]
+trial = ["j1:p_gain=16", "j1:i_gain=1", "j2,j3:p_gain=48", "j2,j3:i_gain=3"]
+[[steps]]
+move = "home"
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = -5.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 25
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 50
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 70.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 25
+
+# 설정 2: J1 P 32, J2·J3 P 48, 처짐 보정 2/s (1칸 불감대)
+[[steps]]
+trial = ["j2,j3:p_gain=48", "sag_gain_per_s=2"]
+[[steps]]
+move = "home"
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = -5.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 25
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 50
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 70.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 25
+
+# 설정 3: J1 P 16, J2·J3 P 48, 처짐 보정 2/s
+[[steps]]
+trial = ["j1:p_gain=16", "j2,j3:p_gain=48", "sag_gain_per_s=2"]
+[[steps]]
+move = "home"
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = -5.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 25
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 50
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 70.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 25
+
+# 설정 4: 설정 3 + J1 ~ J3 최소 기동 토크 4 % (0042 순서 5의 C)
+[[steps]]
+trial = ["j1:p_gain=16", "j2,j3:p_gain=48", "sag_gain_per_s=2", "j1,j2,j3:min_starting_torque=40"]
+[[steps]]
+move = "home"
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = -5.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 25
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 50
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 70.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 25
+
+# 설정 5: 설정 3 + 목표 앞당김 0.1초 (0042 순서 5의 D)
+[[steps]]
+trial = ["j1:p_gain=16", "j2,j3:p_gain=48", "sag_gain_per_s=2", "lead_s=0.1"]
+[[steps]]
+move = "home"
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = -5.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 25
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 50
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 70.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 5
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 25
+
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"
+[[steps]]
+release = true

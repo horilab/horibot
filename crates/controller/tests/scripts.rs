@@ -73,7 +73,7 @@ fn first_power() -> Vec<(String, String)> {
     scripts_in("first-power")
 }
 
-/// 떨림·처짐 재기의 순서 셋: J1 ~ J3 왕복, 짐을 든 처짐, J4 ~ J6 왕복
+/// 떨림·처짐 재기의 순서 넷: J1 ~ J3 왕복, 설정 넷 견주기, 짐을 든 처짐, J4 ~ J6 왕복
 fn tuning() -> Vec<(String, String)> {
     scripts_in("tuning")
 }
@@ -115,7 +115,7 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
     assert_eq!(first.len(), 3, "{:?}", names(&first));
     assert_eq!(
         names(&tuning),
-        ["arm.toml", "sag.toml", "wrist.toml"],
+        ["arm.toml", "compare.toml", "sag.toml", "wrist.toml"],
         "떨림·처짐 재기 순서"
     );
     for (name, text) in first.iter().chain(&tuning) {
@@ -214,6 +214,31 @@ fn the_way_back_to_rest_passes_from_the_holding_and_measuring_poses() {
             }
         }
     }
+}
+
+/// 선반에 앉은 채 J1과 손목이 돌아간 자리(2026-11-28 실물에서 읽은 각)에서 쉬는 자세로 돌아가는 순서
+/// (from-shelf-to-rest.toml)가 부딪힘 검사를 지난다. 그 자리에서 쉬는 자세 위로 곧게 가는 길(to-rest.toml)은 손목을
+/// 돌리는 동안 D405 받침이 위팔을 스쳐 막힌다.
+#[test]
+fn the_way_from_the_shelf_passes_when_the_wrist_was_turned() {
+    let settings = settings();
+    let model = Model::load(&data().join("collision"), &settings, Fingers::Swept)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let read = |name: &str| {
+        let text = std::fs::read_to_string(data().join("scripts").join(name)).unwrap();
+        parse(name, &text, &settings)
+    };
+    let (shelf, direct) = (read("from-shelf-to-rest.toml"), read("to-rest.toml"));
+    assert!(shelf.start.is_none(), "어디서든 돈다");
+    let turned = [-12.7, 50.8, 153.7, 15.9, 16.4, 92.4].map(f64::to_radians);
+    let summary = shelf
+        .check_collisions(&model, &turned)
+        .unwrap_or_else(|e| panic!("{e}"));
+    println!("from-shelf-to-rest.toml: {summary}");
+    assert!(
+        direct.check_collisions(&model, &turned).is_err(),
+        "곧은 길은 손목을 돌리다 위팔을 스친다"
+    );
 }
 
 /// 왕복 순서(J1 ~ J3, J4 ~ J6)는 홈 자세에서 관절 하나씩, 가운데(홈 자세에서 20° 안)에서 ±20°를 7.5°/s(25%)와
@@ -429,6 +454,10 @@ fn run_on_simulation(
         status != Status::Done || runner.released(),
         "토크를 끄고 끝난다"
     );
+    // 실행 명령처럼 순서의 trial 단계에서 쓴 것을 먼저, --trial을 뒤에 되돌린다
+    if let Some(restored) = runner.restore_trials(&mut run) {
+        restored.unwrap();
+    }
     applied.restore(&mut run).unwrap();
     assert_eq!(
         trial::servo_values(&mut run, &named),

@@ -32,7 +32,7 @@ use rsruckig::prelude::*;
 
 use crate::joints::{Joints, MAX_FAILURES, Snapshot};
 use crate::kinematics::Kinematics;
-use crate::settings::{GripperSettings, LoopSettings};
+use crate::settings::{GripperSettings, LoopSettings, RAD_PER_STEP};
 
 /// 조그 명령이 이 시간 [s] 안에 다시 오지 않으면 멈춘다 (펜던트나 게임패드가 누르는 동안 거듭 보낸다).
 /// 임시 값이다: 펜던트 기기에서 파이까지 왕복 시간을 잰 뒤 정한다 (0023)
@@ -49,6 +49,10 @@ const STEP_ALLOWANCE: f64 = 1.5;
 const SPEED_TOLERANCE: f64 = 1e-9;
 /// 그리퍼가 막혀 멈췄다고 보는 박자 수 (위치가 한 칸 안에서 그대로)
 const GRIP_STILL_TICKS: u32 = 3;
+/// 처짐 보정이 쌓지 않는 차이 [서보 칸]: 읽은 위치가 목표(서보 값으로 반올림하면 1칸 안)에 들면 더 밀지 않는다.
+/// 1칸 안의 차이까지 쌓으면 보정이 정지 마찰을 넘을 때까지 커졌다가 한 번에 뛰어 목표를 지나친다 (2026-11-28 첫
+/// 측정에서 J1이 -1칸에서 +4칸으로 뛰었다, 0042). 처짐 기준(1칸)과 같은 폭이다
+const SAG_DEADBAND_STEPS: f64 = 1.5;
 /// 서보 온도와 전압은 최근 이만큼의 박자(100 Hz에서 약 1초)에 읽은 값의 가운데 값으로 보고, 창이 다 찬 뒤에야
 /// 판단한다. 둘 다 한두 박자씩 튀어 읽힌다:
 ///
@@ -190,8 +194,12 @@ pub struct RunLoop<B: ServoBus> {
     gripper: Option<Gripper>,
     /// 지금 따르는 목표 [rad] (관절 순서)
     targets: Vec<f64>,
-    /// 처짐 보정 [rad]: 서보에 쓰는 목표는 targets + corrections다
+    /// 처짐 보정 [rad]: 서보에 쓰는 목표는 targets + corrections (+ 앞당김)다
     corrections: Vec<f64>,
+    /// 이번 박자에 목표가 움직인 속도 [rad/s] (관절 순서. 붙잡고 있으면 0)
+    velocities: Vec<f64>,
+    /// 목표 앞당김 [s]: 움직이는 동안 서보에 쓰는 목표를 속도 × 이 시간만큼 앞에 둔다 (0042의 D). 0이면 끈다
+    lead: f64,
     /// 마지막 박자에 읽은 상태
     states: Vec<(u8, Snapshot)>,
     /// 서보마다 최근에 읽은 온도와 전압
@@ -276,6 +284,8 @@ impl<B: ServoBus> RunLoop<B> {
             gripper,
             targets: Vec::new(),
             corrections: Vec::new(),
+            velocities: Vec::new(),
+            lead: 0.0,
             states: Vec::new(),
             readings: Vec::new(),
             temperatures: Vec::new(),
@@ -323,6 +333,29 @@ impl<B: ServoBus> RunLoop<B> {
     /// 지금 따르는 목표 [rad] (관절 순서). 처짐 보정은 빠져 있다.
     pub fn targets(&self) -> &[f64] {
         &self.targets
+    }
+
+    /// 처짐 보정 이득 [1/s].
+    pub fn sag_gain(&self) -> f64 {
+        self.settings.sag_gain
+    }
+
+    /// 처짐 보정 이득을 바꾼다 (0042의 시험 값). 쌓인 보정은 그대로 둔다: 지우면 서보에 쓰는 목표가 그만큼 뛴다.
+    /// 이득을 0으로 내리면 보정은 그 값에서 더 쌓이지 않는다.
+    pub fn set_sag_gain(&mut self, gain: f64) {
+        self.settings.sag_gain = gain;
+    }
+
+    /// 목표 앞당김 [s].
+    pub fn lead(&self) -> f64 {
+        self.lead
+    }
+
+    /// 목표 앞당김을 바꾼다 (0042의 시험 값 `lead_s`): 움직이는 동안 서보에 쓰는 목표를 이번 박자의 목표 속도 ×
+    /// 이 시간만큼 앞에 둔다. 서보가 차이에 비례해 힘을 내서 마찰만큼 뒤처지다 미끄러지는 것을, 미리 그만큼 앞에 두어
+    /// 줄이려는 것이다. 속도는 궤적을 따라 매끄럽게 오르내려서 앞당김도 그렇다. 버틸 때는 0이다.
+    pub fn set_lead(&mut self, seconds: f64) {
+        self.lead = seconds;
     }
 
     /// 마지막 박자에 읽은 상태.
@@ -461,6 +494,9 @@ impl<B: ServoBus> RunLoop<B> {
         if let Err(e) = advanced.and_then(|()| self.check_step(&before, dt)) {
             self.fault(e);
             return &self.mode;
+        }
+        for ((velocity, now), was) in self.velocities.iter_mut().zip(&self.targets).zip(&before) {
+            *velocity = (now - was) / dt;
         }
         self.correct_sag(dt);
         self.advance_gripper(dt);
@@ -690,13 +726,24 @@ impl<B: ServoBus> RunLoop<B> {
         self.joints.read(id, registers)
     }
 
-    /// 서보 하나의 게인(P, I, D)과 서보 안 가속 상한(41)을 바꾼다: 0042의 시험 값([`crate::trial`])과 그 되돌리기.
-    /// 게인은 잠근 채 쓰고(서보 전원을 끄면 처음 값으로 돌아간다, 0024), 가속 상한은 RAM이다. 다른 레지스터는 하나라도
-    /// 있으면 아무것도 쓰지 않는다. 받는 범위와 때(움직이지 않을 때)는 부르는 쪽이 본다.
+    /// 서보 하나의 게인(P, I, D), 마찰 설정(최소 기동 토크, 불감대)과 서보 안 가속 상한(41)을 바꾼다: 0042의 시험
+    /// 값([`crate::trial`])과 그 되돌리기. 게인과 마찰 설정은 잠근 채 쓰고(서보 전원을 끄면 처음 값으로 돌아간다,
+    /// 0024), 가속 상한은 RAM이다. 다른 레지스터는 하나라도 있으면 아무것도 쓰지 않는다. 받는 범위와 때(움직이지 않을
+    /// 때)는 부르는 쪽이 본다.
     pub fn set_servo_values(&mut self, id: u8, values: &[(Register, i32)]) -> Result<(), String> {
-        if let Some((register, _)) = values.iter().find(|(register, _)| {
-            ![reg::P_GAIN, reg::I_GAIN, reg::D_GAIN, reg::ACCELERATION].contains(register)
-        }) {
+        const ALLOWED: [Register; 7] = [
+            reg::P_GAIN,
+            reg::I_GAIN,
+            reg::D_GAIN,
+            reg::MIN_STARTING_TORQUE,
+            reg::DEAD_ZONE_POSITIVE,
+            reg::DEAD_ZONE_NEGATIVE,
+            reg::ACCELERATION,
+        ];
+        if let Some((register, _)) = values
+            .iter()
+            .find(|(register, _)| !ALLOWED.contains(register))
+        {
             return Err(format!("{}은 실행 중에 바꾸지 않는다", register.name));
         }
         let gains: Vec<(Register, i32)> = values
@@ -792,6 +839,7 @@ impl<B: ServoBus> RunLoop<B> {
         }
         self.lagging = vec![0.0; targets.len()];
         self.straining = vec![0.0; targets.len()];
+        self.velocities = vec![0.0; targets.len()];
         self.corrections = corrections;
         self.targets = targets;
         self.states = states;
@@ -1004,7 +1052,8 @@ impl<B: ServoBus> RunLoop<B> {
         Ok(())
     }
 
-    /// 붙잡고 있는 동안 서보가 읽은 위치와 목표의 차이를 쌓아 처짐을 보정한다 (0012).
+    /// 붙잡고 있는 동안 서보가 읽은 위치와 목표의 차이를 쌓아 처짐을 보정한다 (0012). 차이가
+    /// [`SAG_DEADBAND_STEPS`] 안이면 쌓지 않고 보정을 그대로 둔다.
     fn correct_sag(&mut self, dt: f64) {
         let (gain, max) = (self.settings.sag_gain, self.settings.sag_max);
         if gain <= 0.0 || self.mode != Mode::Holding {
@@ -1015,6 +1064,9 @@ impl<B: ServoBus> RunLoop<B> {
                 continue;
             };
             let error = self.targets[index] - measured;
+            if error.abs() <= SAG_DEADBAND_STEPS * RAD_PER_STEP {
+                continue;
+            }
             self.corrections[index] =
                 (self.corrections[index] + gain * error * dt).clamp(-max, max);
         }
@@ -1099,10 +1151,11 @@ impl<B: ServoBus> RunLoop<B> {
     /// 위층의 잘못이라 고장), 처짐 보정을 더한 값만 한계 안으로 자른다.
     fn goals(&self) -> Result<Vec<(u8, i32)>, String> {
         let mut goals = Vec::with_capacity(self.ids.len() + 1);
-        for (&id, (&angle, &correction)) in self
+        for ((&id, (&angle, &correction)), &velocity) in self
             .ids
             .iter()
             .zip(self.targets.iter().zip(&self.corrections))
+            .zip(&self.velocities)
         {
             let servo = self.joints.servo(id)?;
             if !servo.reaches(angle) {
@@ -1112,7 +1165,7 @@ impl<B: ServoBus> RunLoop<B> {
                 ));
             }
             let raw = servo
-                .raw_at(angle + correction)
+                .raw_at(angle + correction + self.lead * velocity)
                 .ok_or_else(|| format!("{}: 처짐 보정이 수가 아니다", servo.name))?;
             goals.push((id, raw.clamp(servo.min_raw, servo.max_raw)));
         }
@@ -2018,8 +2071,15 @@ mod tests {
         for _ in 0..300 {
             run.tick(DT);
         }
-        assert_eq!(position(&mut run, 0), 2048); // 서보가 읽는 위치가 목표에 닿았다
-        assert_eq!(fake(&mut run, 0).get(reg::GOAL_POSITION), 2058);
+        // 서보가 읽는 위치가 목표(2048)에서 1칸 안에 들면 더 밀지 않고, 보정을 그대로 둔다
+        let reached = position(&mut run, 0);
+        assert!((2047..=2048).contains(&reached), "{reached}");
+        let goal = fake(&mut run, 0).get(reg::GOAL_POSITION);
+        assert_eq!(goal, reached + 10);
+        for _ in 0..300 {
+            run.tick(DT);
+        }
+        assert_eq!(fake(&mut run, 0).get(reg::GOAL_POSITION), goal);
         assert_eq!(run.targets()[0], 0.0); // 따르는 목표는 그대로다
         // 처짐 보정이 꺼져 있으면 처진 채 둔다
         let mut run = two_joints();
@@ -2028,6 +2088,26 @@ mod tests {
             run.tick(DT);
         }
         assert_eq!(position(&mut run, 0), 2038);
+    }
+
+    /// 목표 앞당김(0042의 D): 움직이는 동안 서보에 쓰는 목표가 목표 속도 × 앞당김만큼 앞서고, 버틸 때는 목표 그대로다.
+    #[test]
+    fn the_lead_puts_the_goal_ahead_only_while_moving() {
+        let mut run = two_joints();
+        run.set_lead(0.1);
+        assert_eq!(run.lead(), 0.1);
+        run.submit(line([0.5, 0.0], 1.0)).unwrap(); // 0.5 rad/s
+        for _ in 0..50 {
+            run.tick(DT);
+        }
+        let goal = fake(&mut run, 0).get(reg::GOAL_POSITION);
+        let ahead = f64::from(goal - steps(run.targets()[0])) * RAD_PER_STEP;
+        assert!((ahead - 0.05).abs() < 1.5 * RAD_PER_STEP, "{ahead}");
+        // 움직이지 않는 관절은 앞당기지 않는다
+        assert_eq!(fake(&mut run, 1).get(reg::GOAL_POSITION), 2048);
+        until_holding(&mut run);
+        run.tick(DT);
+        assert_eq!(fake(&mut run, 0).get(reg::GOAL_POSITION), steps(0.5));
     }
 
     /// J3과 그리퍼(ID 11, 닫은 자리 2048)

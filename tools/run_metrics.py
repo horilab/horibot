@@ -3,8 +3,9 @@
     uv run tools/run_metrics.py <기록 폴더> [<기록 폴더> ...] [--json <파일>]
     ssh hori1 'python3 - /var/lib/horilab/records/run/<기록> ...' < tools/run_metrics.py   (컨트롤러 파이에서)
 
-기록을 여럿 주면 기록마다 지표를 보이고, 첫 기록을 기준(보통 지금 설정)으로 놓고 관절마다 견준다. 표준 라이브러리만
-써서 컨트롤러 파이의 python3로도 돈다 (기록을 PC로 받기 전에 본다).
+기록을 여럿 주면 기록마다 지표를 보이고, 첫 기록을 기준(보통 지금 설정)으로 놓고 관절마다 견준다. 순서에 trial
+단계(한 판에 설정 여럿)가 있으면 단계마다 나눈 조각을 기록 하나처럼 본다. 표준 라이브러리만 써서 컨트롤러 파이의
+python3로도 돈다 (기록을 PC로 받기 전에 본다).
 
 지표 (관절마다. 한 칸은 서보 값 1, 0.088°):
 - 떨림: 관절 하나만 움직인 움직이기에서, 움직이는 동안 1초 창마다 (읽은 위치 - 목표)에서 0.2초 이동 평균을 뺀 값의
@@ -13,8 +14,10 @@
   움직이기에서 가장 큰 값. 기준은 없다 (따라가기 오차 기준을 고를 때 쓴다).
 - 처짐: 버티기 단계에서 자리 잡은 뒤(시작에서 1초 뒤부터) 읽은 위치 - 목표의 가운데 값 (부호는 운동학의 관절 각).
   기준: 1칸 안.
-- 헌팅: 같은 동안 읽은 위치의 폭. 한두 박자 튀어 읽힌 값은 거른다 (1 %와 99 % 자리 사이의 폭: 처음 전원의 어깨
-  버티기에서 J2가 4초에 한 박자만 한 칸 더 읽혔다). 기준: 1칸 안.
+- 헌팅: 같은 동안 오간 폭. 한 방향으로 목표에 다가가기만 한 것(처짐 보정이나 서보 I)은 세지 않고, 오르내린 폭과
+  목표에 닿은 뒤 다시 벗어난 양 가운데 큰 것이다 (2026-11-28 첫 측정에서 다가가는 움직임을 5 ~ 7칸 헌팅으로 셌다).
+  드물게(1 % 미만) 읽힌 값은 튄 값으로 거른다 (처음 전원의 어깨 버티기에서 J2가 4초에 한 박자만 한 칸 더 읽혔다).
+  기준: 1칸 안.
 - 넘침: 움직임이 끝난 뒤 버티는 동안, 움직이던 쪽으로 목표와 자리 잡은 위치 가운데 먼 쪽을 넘은 가장 큰 양 (두 박자
   넘게 이어진 것. 처짐이 움직이던 쪽이면 처짐은 넘침에 넣지 않는다). 기준: 2칸 안.
 - 열과 부하: 온도(처음 1초와 끝 1초의 가운데 값, 1초 가운데 값의 가장 큰 것: 한두 박자씩 튀어 읽히는 값을 거른다),
@@ -34,6 +37,7 @@ import json
 import statistics
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +80,7 @@ class Record:
     script_steps: list[dict[str, Any]]
     script_speed: float  # [%]
     max_speed_deg_s: float
+    setting: str | None = None  # 순서의 trial 단계로 나눈 조각이면 그 단계의 시험 값
 
 
 @dataclass
@@ -167,6 +172,52 @@ def segments(labels: list[str]) -> list[Segment]:
     return found
 
 
+def split_by_trials(record: Record) -> list[Record]:
+    """순서의 trial 단계(0042: 한 판에 설정 여럿을 잰다)마다 기록을 나눈다. trial 단계가 없으면 그대로다. 조각의
+    이름은 `<기록> #<번호>`이고, 설정은 그 단계에 적은 시험 값이다 (첫 조각은 실행 명령의 시험 값뿐이다). 움직이기와
+    버티기가 없는 조각은 뺀다."""
+    starts = [s for s in segments(record.labels) if s.kind == "trial"]
+    if not starts:
+        return [record]
+    bounds = [0, *(s.start for s in starts), len(record.t)]
+    parts: list[Record] = []
+    for k, (i, j) in enumerate(itertools.pairwise(bounds)):
+        labels = record.labels[i:j]
+        if not any(label.endswith(("-move", "-hold")) for label in labels):
+            continue
+        setting = None
+        if k > 0:
+            number = starts[k - 1].number
+            step = record.script_steps[number - 1] if number else {}
+            asked = step.get("trial") or []
+            setting = "순서의 시험 값: " + (", ".join(asked) if asked else "처음 값으로")
+        parts.append(
+            Record(
+                folder=record.folder.with_name(f"{record.folder.name} #{k}"),
+                meta=record.meta,
+                t=record.t[i:j],
+                labels=labels,
+                modes=record.modes[i:j],
+                servos={
+                    name: Series(
+                        position=s.position[i:j],
+                        reference=s.reference[i:j],
+                        load=s.load[i:j],
+                        temperature=s.temperature[i:j],
+                        direction=s.direction,
+                    )
+                    for name, s in record.servos.items()
+                },
+                has_target=record.has_target,
+                script_steps=record.script_steps,
+                script_speed=record.script_speed,
+                max_speed_deg_s=record.max_speed_deg_s,
+                setting=setting,
+            )
+        )
+    return parts
+
+
 def moving_average(values: list[int], half: int) -> list[float]:
     """가운데에 놓인 이동 평균 (끝에서는 있는 값만)."""
     prefix = [0.0]
@@ -180,11 +231,22 @@ def moving_average(values: list[int], half: int) -> list[float]:
     return out
 
 
-def spread(values: list[int]) -> float:
-    """1 %와 99 % 자리 사이의 폭: 한두 박자 튀어 읽힌 값을 거른다."""
-    ordered = sorted(values)
-    n = len(ordered)
-    return float(ordered[round(0.99 * (n - 1))] - ordered[round(0.01 * (n - 1))])
+def back_and_forth(errors: list[int]) -> float:
+    """버티는 동안 (읽은 위치 - 목표)가 오간 폭. 드물게(1 % 미만) 읽힌 값은 튄 값으로 거른다. 한 방향으로 목표에
+    다가가기만 하면(처짐 보정이나 서보 I) 0이다. 오르내렸으면 가장 낮은 곳에서 오른 양과 가장 높은 곳에서 내린 양
+    가운데 작은 것, 목표에 닿거나 지나친 뒤 다시 벗어났으면 그 가장 큰 양이고, 둘 가운데 큰 것을 낸다."""
+    counts = Counter(errors)
+    kept = [v for v in errors if counts[v] * 100 >= len(errors)]
+    if not kept:
+        return 0.0
+    low = high = kept[0]
+    rise = fall = 0
+    for v in kept:
+        low, high = min(low, v), max(high, v)
+        rise, fall = max(rise, v - low), max(fall, high - v)
+    reached = next((k for k, v in enumerate(kept) if v == 0 or v * kept[0] < 0), None)
+    past = 0 if reached is None else max(abs(v) for v in kept[reached:])
+    return float(max(min(rise, fall), past))
 
 
 def lasting_peak(values: list[int]) -> int:
@@ -276,7 +338,7 @@ def analyze(record: Record) -> dict[str, JointMetrics]:
                 e = errors[name]
                 # + 0.0: 처짐이 0이면 방향을 곱해도 -0이 아니게
                 sag = statistics.median(e[k] for k in settled) * s.direction + 0.0
-                hunting = spread([s.position[k] for k in settled])
+                hunting = back_and_forth([e[k] for k in settled])
                 metrics[name].holds.append((segment.label, float(sag), hunting))
                 metrics[name].load_holding.extend(abs(s.load[k]) for k in settled)
     for name, s in record.servos.items():
@@ -326,6 +388,9 @@ def trial_text(meta: dict[str, Any]) -> str:
     gain = asked.get("sag_gain_per_s")
     if gain is not None:
         parts.append(f"처짐 보정 이득 {gain:g}/s")
+    lead = asked.get("lead_s")
+    if lead is not None:
+        parts.append(f"목표 앞당김 {lead:g} s")
     if trial.get("restored") not in (None, True):
         parts.append(f"되돌리지 못했다: {trial['restored']}")
     return " | ".join(parts) if parts else "없음 (지금 설정)"
@@ -338,8 +403,14 @@ def servo_values_text(meta: dict[str, Any]) -> str:
         if "error" in v:
             parts.append(f"{joint} 못 읽음")
         else:
+            friction = ""
+            if "min_starting_torque" in v:
+                friction = (
+                    f" 기동{v.get('min_starting_torque')} "
+                    f"불감대{v.get('dead_zone_positive')}/{v.get('dead_zone_negative')}"
+                )
             parts.append(
-                f"{joint} P{v.get('p_gain')} D{v.get('d_gain')} I{v.get('i_gain')} "
+                f"{joint} P{v.get('p_gain')} D{v.get('d_gain')} I{v.get('i_gain')}{friction} "
                 f"가속{v.get('acceleration')}"
             )
     return " | ".join(parts)
@@ -351,6 +422,8 @@ def report(record: Record, metrics: dict[str, JointMetrics]) -> list[str]:
         f"== {record.folder.name}: {meta.get('script_name', '?')} (끝: {meta.get('end', '?')})",
         f"   시험 값: {trial_text(meta)}",
     ]
+    if record.setting:
+        lines.append(f"   {record.setting}")
     servo_values = servo_values_text(meta)
     if servo_values:
         lines.append(f"   서보 값(시험 값을 쓰기 전): {servo_values}")
@@ -516,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("records", nargs="+", type=Path, help="records/run/의 기록 폴더")
     parser.add_argument("--json", type=Path, help="지표를 이 파일에 JSON으로 쓴다")
     args = parser.parse_args(argv)
-    records = [load_record(folder) for folder in args.records]
+    records = [part for folder in args.records for part in split_by_trials(load_record(folder))]
     summaries: list[dict[str, dict[str, Any]]] = []
     lines: list[str] = []
     for record in records:

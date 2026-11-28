@@ -9,14 +9,19 @@
 //! | `p_gain` | 서보 게인 P(21) | 16 ~ 64 |
 //! | `d_gain` | 서보 게인 D(22) | 32 ~ 64 |
 //! | `i_gain` | 서보 게인 I(23) | 0 ~ 4 |
+//! | `min_starting_torque` | 최소 기동 토크(24, 0.1 %): 차이가 불감대를 넘으면 적어도 이만큼 낸다 | 0 ~ 80 |
+//! | `dead_zone_positive`, `dead_zone_negative` | 불감대(26, 27, 칸): 차이가 이 안이면 힘을 내지 않는다 | 0 ~ 3 |
 //! | `acceleration` | 서보 안 가속 상한(41, 100 step/s²) | 0(서보의 최대), 또는 토크를 켤 때 쓰는 값([`Caps::for_loop`]) ~ 254 |
 //! | `sag_gain_per_s` | 실행 루프의 처짐 보정 이득 [1/s] (관절을 적지 않는다) | 0 ~ 5 |
+//! | `lead_s` | 실행 루프의 목표 앞당김 [s]: 움직이는 동안 서보 목표를 목표 속도 × 이 시간만큼 앞에 쓴다 (관절을 적지 않는다) | 0 ~ 0.3 |
 //!
 //! - 받는 범위는 0042의 재는 순서(P 32 → 48 → 64, D 32 → 64, I 게인 둘쯤, 처짐 보정 이득 셋쯤)를 덮는 만큼이다. 팔을
 //!   망가뜨리지 않으려고 좁게 둔다: P를 크게 올리면 버틸 때 흔들리고(헌팅) 서보가 뜨거워질 수 있고, 낮추면 짐을 못
 //!   버틴다. D는 지금 값(32) 밑으로 내리지 않는다: 흔들림을 잡는 몫이라 낮추면 흔들리기 쉬워진다. I 게인은 메모리 표에
 //!   크기의 단위가 없어 1부터 올린다. 가속 상한을 토크를 켤 때 쓰는 값보다 낮추면 서보가 궤적을 늦게 따라가서 받지
-//!   않는다. 넓힐 때는 0042와 같이 고친다.
+//!   않는다. 최소 기동 토크는 정지 마찰을 넘는 데 드는 출력(J1 약 7 %, 2026-11-28 처음 전원)을 조금 넘는 8 %까지만
+//!   받는다: 크면 1칸 차이에도 툭툭 친다. 불감대는 3칸(0.26°)까지다: 크면 그만큼 덜 맞춰 선다. 넓힐 때는 0042와 같이
+//!   고친다.
 //! - 게인은 토크를 켜고 지금 자리를 붙잡은 뒤 잠근 채 쓴다 (바로 듣고, 서보 전원을 끄면 사라진다, 0024). 토크를 켤
 //!   때 서보의 EEPROM 값을 로봇 설정(값 적용의 목표)과 견주므로([`Joints::enable`]) 먼저 쓰면 켜지 않는다. 가속
 //!   상한은 토크를 켤 때 쓰는 값 위에 쓴다.
@@ -36,19 +41,34 @@ use crate::joints::Joints;
 use crate::runloop::RunLoop;
 use crate::settings::Settings;
 
-/// 서보 게인의 받는 범위: (레지스터, 가장 작은 값, 가장 큰 값). 이름은 레지스터 이름이다
-const GAINS: [(Register, i32, i32); 3] = [
+/// 서보 게인과 마찰 설정의 받는 범위: (레지스터, 가장 작은 값, 가장 큰 값). 이름은 레지스터 이름이다
+const GAINS: [(Register, i32, i32); 6] = [
     (reg::P_GAIN, 16, 64),
     (reg::D_GAIN, 32, 64),
     (reg::I_GAIN, 0, 4),
+    (reg::MIN_STARTING_TORQUE, 0, 80),
+    (reg::DEAD_ZONE_POSITIVE, 0, 3),
+    (reg::DEAD_ZONE_NEGATIVE, 0, 3),
 ];
 /// 처짐 보정 이득의 가장 큰 값 [1/s]: 시간 상수 0.2초(박자 20개). 처짐 보정은 서보 바깥의 느린 고리라, 너무 빠르면
 /// 서보와 맞물려 흔들릴 수 있다
 const MAX_SAG_GAIN: f64 = 5.0;
 /// 처짐 보정 이득의 이름 (로봇 설정의 키와 같다)
 const SAG_GAIN: &str = "sag_gain_per_s";
+/// 목표 앞당김의 이름과 가장 큰 값 [s]. 첫 측정(2026-11-28)에서 움직일 때 뒤처진 양이 목표 속도의 0.05 ~ 0.15초
+/// 몫이었다 (J1 7.5°/s에 0.44°, J3 7.5°/s에 1.05°): 그보다 조금 넉넉히 받는다. 크면 서보가 목표를 앞질러 넘친다
+const LEAD: &str = "lead_s";
+const MAX_LEAD_S: f64 = 0.3;
 /// 실행 기록에 남기는 서보 값
-const RECORDED: [Register; 4] = [reg::P_GAIN, reg::D_GAIN, reg::I_GAIN, reg::ACCELERATION];
+const RECORDED: [Register; 7] = [
+    reg::P_GAIN,
+    reg::D_GAIN,
+    reg::I_GAIN,
+    reg::MIN_STARTING_TORQUE,
+    reg::DEAD_ZONE_POSITIVE,
+    reg::DEAD_ZONE_NEGATIVE,
+    reg::ACCELERATION,
+];
 
 /// 서보 하나에 쓸 시험 값.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +85,8 @@ pub struct Trials {
     pub servos: Vec<ServoTrial>,
     /// 실행 루프의 처짐 보정 이득 [1/s]
     pub sag_gain: Option<f64>,
+    /// 실행 루프의 목표 앞당김 [s]
+    pub lead: Option<f64>,
 }
 
 /// 서보 값 하나의 이름과 받는 범위를 본다. 맞으면 레지스터를 낸다. `lowest_acceleration`은 토크를 켤 때 쓰는 가속
@@ -88,7 +110,8 @@ fn servo_register(name: &str, value: i32, lowest_acceleration: i32) -> Result<Re
         };
     }
     Err(format!(
-        "모르는 이름이다: {name} (p_gain, d_gain, i_gain, acceleration, {SAG_GAIN})"
+        "모르는 이름이다: {name} (p_gain, d_gain, i_gain, min_starting_torque, dead_zone_positive, \
+         dead_zone_negative, acceleration, {SAG_GAIN}, {LEAD})"
     ))
 }
 
@@ -125,6 +148,21 @@ impl Trials {
                         }
                     }
                     _ => problem(format!("{SAG_GAIN}는 0 ~ {MAX_SAG_GAIN}다: {value}")),
+                }
+                continue;
+            }
+            if name == LEAD {
+                if names.is_some() {
+                    problem("목표 앞당김은 실행 루프 하나라 관절을 적지 않는다".to_owned());
+                    continue;
+                }
+                match value.parse::<f64>() {
+                    Ok(seconds) if (0.0..=MAX_LEAD_S).contains(&seconds) => {
+                        if trials.lead.replace(seconds).is_some() {
+                            problem(format!("{LEAD}를 두 번 적었다"));
+                        }
+                    }
+                    _ => problem(format!("{LEAD}는 0 ~ {MAX_LEAD_S}다: {value}")),
                 }
                 continue;
             }
@@ -188,7 +226,7 @@ impl Trials {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.servos.is_empty() && self.sag_gain.is_none()
+        self.servos.is_empty() && self.sag_gain.is_none() && self.lead.is_none()
     }
 
     /// 사람이 볼 한 줄.
@@ -207,6 +245,9 @@ impl Trials {
             .collect();
         if let Some(gain) = self.sag_gain {
             parts.push(format!("처짐 보정 이득 {gain}/s"));
+        }
+        if let Some(seconds) = self.lead {
+            parts.push(format!("목표 앞당김 {seconds} s"));
         }
         format!(
             "시험 값 (이번 실행에만, 끝나면 되돌린다): {}",
@@ -231,6 +272,7 @@ impl Trials {
         let mut found = Map::new();
         found.insert("servos".to_owned(), Value::Object(servos));
         found.insert(SAG_GAIN.to_owned(), json!(self.sag_gain));
+        found.insert(LEAD.to_owned(), json!(self.lead));
         Value::Object(found)
     }
 
@@ -429,6 +471,50 @@ mod tests {
         );
         assert_eq!(trials.to_json()["servos"]["j3"]["p_gain"], 48);
         assert!(Trials::parse(&[], &["j3"], &settings).unwrap().is_empty());
+        // 마찰 설정 (0042의 순서 5): 최소 기동 토크와 불감대
+        let friction = Trials::parse(
+            &args(&[
+                "min_starting_torque=60",
+                "dead_zone_positive=2",
+                "dead_zone_negative=2",
+            ]),
+            &["j3"],
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(
+            friction.servos[0].values,
+            [
+                (reg::MIN_STARTING_TORQUE, 60),
+                (reg::DEAD_ZONE_POSITIVE, 2),
+                (reg::DEAD_ZONE_NEGATIVE, 2)
+            ]
+        );
+        // 목표 앞당김 (0042의 D): 실행 루프 하나라 관절을 적지 않는다
+        let lead = Trials::parse(&args(&["lead_s=0.1"]), &["j3"], &settings).unwrap();
+        assert_eq!(lead.lead, Some(0.1));
+        assert!(lead.describe().contains("목표 앞당김 0.1 s") && !lead.is_empty());
+        assert_eq!(lead.to_json()["lead_s"], 0.1);
+        let error = Trials::parse(
+            &args(&[
+                "min_starting_torque=81",
+                "dead_zone_positive=4",
+                "j3:lead_s=0.1",
+                "lead_s=0.5",
+            ]),
+            &["j3"],
+            &settings,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("lead_s는 0 ~ 0.3다: 0.5") && error.contains("목표 앞당김은"),
+            "{error}"
+        );
+        assert!(
+            error.contains("min_starting_torque는 0 ~ 80다: 81")
+                && error.contains("dead_zone_positive는 0 ~ 3다: 4"),
+            "{error}"
+        );
         // 받는 범위 밖, 모르는 이름, 순서에 없는 관절, 두 번, 관절을 붙인 처짐 보정 이득
         let lowest = Caps::for_loop(&settings.run_loop).acceleration;
         let error = Trials::parse(
@@ -531,6 +617,7 @@ mod tests {
                 },
             ],
             sag_gain: None,
+            lead: None,
         };
         run.joints_for_test().wire().servos[1].faults.silent = true;
         let error = trials.apply(&mut run).unwrap_err();

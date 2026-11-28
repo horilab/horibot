@@ -18,6 +18,9 @@
 //! [[steps]]
 //! hold_s = 600              # 버틴다. 온도가 알림 기준에 닿으면 일찍 끝낸다
 //! [[steps]]
+//! trial = ["j1:p_gain=16", "sag_gain_per_s=2"]  # 시험 값을 바꾼다 (실행 명령의 --trial과 같은 꼴, 0042): 앞의
+//!                           # trial 단계에서 쓴 값은 먼저 되돌린다. 빈 목록은 처음 값으로. 순서가 끝나면 되돌린다
+//! [[steps]]
 //! move = { j2 = 0.0 }
 //! hot_return = true         # 뜨거울 때 돌아갈 곳 (move 단계 하나에만): 아래 설명
 //! [[steps]]
@@ -62,6 +65,7 @@ use crate::plan::move_joints;
 use crate::plan::{MotionLimits, Planner};
 use crate::runloop::{Grip, Mode, RunLoop};
 use crate::settings::{JOINT_NAMES, Joint, LoopSettings, Settings};
+use crate::trial::{Applied, Trials};
 
 /// 시작 자세에서 받는 차이의 기본값 [°]
 const START_TOLERANCE_DEG: f64 = 5.0;
@@ -99,6 +103,7 @@ struct StepFile {
     grip: Option<f64>,
     release: Option<bool>,
     hot_return: Option<bool>,
+    trial: Option<Vec<String>>,
 }
 
 /// 단계 하나.
@@ -118,6 +123,10 @@ pub enum Step {
     Grip(f64),
     /// 모든 관절의 토크를 끈다
     Release,
+    /// 시험 값을 바꾼다 (0042: 한 판에 설정 여럿을 잰다). 앞의 trial 단계에서 쓴 값은 먼저 되돌리고 이 값을 쓴다:
+    /// 값마다 그 단계 앞의 값(실행 명령의 `--trial`을 줬으면 그 값)에서 바꾼 것이다. 빈 목록은 그 값으로 되돌린다.
+    /// 순서가 끝나면 되돌린다
+    Trial(Trials),
 }
 
 /// 시작 자세: 토크를 켠 자리가 이 자세에서 받는 차이 안이어야 움직인다.
@@ -278,17 +287,26 @@ impl Script {
         let mut steps = Vec::new();
         let mut hot_return = None;
         let last = file.steps.len().saturating_sub(1);
+        let names: Vec<&'static str> = joints.iter().map(|joint| joint.name).collect();
         for (n, step) in file.steps.iter().enumerate() {
             let at = format!("{}번째 단계", n + 1);
             let kinds = usize::from(step.pause.is_some())
                 + usize::from(step.move_to.is_some())
                 + usize::from(step.hold_s.is_some())
                 + usize::from(step.grip.is_some())
-                + usize::from(step.release.is_some());
+                + usize::from(step.release.is_some())
+                + usize::from(step.trial.is_some());
             if kinds != 1 {
                 problems.push(format!(
-                    "{at}: pause, move, hold_s, grip, release 가운데 하나만 적는다"
+                    "{at}: pause, move, hold_s, grip, release, trial 가운데 하나만 적는다"
                 ));
+                continue;
+            }
+            if let Some(args) = &step.trial {
+                match Trials::parse(args, &names, settings) {
+                    Ok(trials) => steps.push(Step::Trial(trials)),
+                    Err(e) => problems.push(format!("{at}: {e}")),
+                }
                 continue;
             }
             if let Some(flag) = step.hot_return {
@@ -528,6 +546,8 @@ impl Script {
                     format!("그리퍼: 열림 폭 {width} mm로 (가다 막혀 서면 잡은 것)")
                 }
                 Step::Release => "토크 끄기: 모든 관절".to_owned(),
+                Step::Trial(trials) if trials.is_empty() => "시험 값: 처음 값으로".to_owned(),
+                Step::Trial(trials) => trials.describe(),
             };
             lines.push(format!("  {}. {text}", n + 1));
         }
@@ -577,6 +597,8 @@ pub struct Runner {
     returned: bool,
     /// 첫 움직이기를 마쳤다: 그 전에는 돌아가지 않는다 (시작 자세에서 곧게 가는 길은 검사하지 않았다)
     left_start: bool,
+    /// trial 단계에서 쓴 시험 값과 그 앞의 처짐 보정 이득, 목표 앞당김 (끝날 때 되돌린다)
+    trial_applied: Option<(Applied, f64, f64)>,
 }
 
 impl Runner {
@@ -614,7 +636,46 @@ impl Runner {
             checked_start: false,
             returned: false,
             left_start: false,
+            trial_applied: None,
         }
+    }
+
+    /// trial 단계의 시험 값으로 바꾼다: 앞의 trial 단계에서 쓴 것을 먼저 되돌리고 쓴다. 쓰다 실패하면 그 단계에서 쓴
+    /// 것은 [`Trials::apply`]가 되돌린다.
+    fn change_trials<B: ServoBus>(
+        &mut self,
+        run: &mut RunLoop<B>,
+        trials: &Trials,
+    ) -> Result<(), String> {
+        if let Some((applied, gain, lead)) = &self.trial_applied {
+            applied.restore(run)?;
+            run.set_sag_gain(*gain);
+            run.set_lead(*lead);
+        }
+        let (base_gain, base_lead) = self.trial_applied.as_ref().map_or_else(
+            || (run.sag_gain(), run.lead()),
+            |(_, gain, lead)| (*gain, *lead),
+        );
+        let applied = trials.apply(run)?;
+        if let Some(gain) = trials.sag_gain {
+            run.set_sag_gain(gain);
+        }
+        if let Some(seconds) = trials.lead {
+            run.set_lead(seconds);
+        }
+        self.trial_applied = Some((applied, base_gain, base_lead));
+        Ok(())
+    }
+
+    /// trial 단계에서 쓴 시험 값을 그 앞의 값으로 되돌린다 (순서가 끝난 뒤 실행 명령이 부른다). 쓴 적이 없으면 없다.
+    pub fn restore_trials<B: ServoBus>(
+        &mut self,
+        run: &mut RunLoop<B>,
+    ) -> Option<Result<(), String>> {
+        let (applied, gain, lead) = self.trial_applied.take()?;
+        run.set_sag_gain(gain);
+        run.set_lead(lead);
+        Some(applied.restore(run))
     }
 
     /// 서보 온도가 알림 기준에 닿았고 뜨거울 때 돌아갈 곳이 아직 앞에 있으면 그 단계로 건너뛴다. 건너뛰었으면
@@ -664,6 +725,7 @@ impl Runner {
                     Step::Hold(_) => "hold",
                     Step::Grip(_) => "grip",
                     Step::Release => "release",
+                    Step::Trial(_) => "trial",
                 };
                 format!("{}-{kind}", self.index + 1)
             }
@@ -940,6 +1002,20 @@ impl Runner {
                         }
                     };
                 }
+                (Phase::Begin, Step::Trial(trials)) => {
+                    if let Err(e) = self.change_trials(run, &trials) {
+                        let text = format!("[{}] 시험 값을 쓰지 못했다: {e}", self.label());
+                        self.note(console, text.clone());
+                        return Status::Stopped(text);
+                    }
+                    let text = if trials.is_empty() {
+                        format!("[{}] 시험 값을 처음 값으로 되돌렸다", self.label())
+                    } else {
+                        format!("[{}] {}를 썼다", self.label(), trials.describe())
+                    };
+                    self.note(console, text);
+                    self.next();
+                }
                 // 단계마다 시작할 때만 Begin이고, 진행 상태는 그 단계의 종류와 짝이 맞는다
                 (_, _) => {
                     self.phase = Phase::Begin;
@@ -1100,6 +1176,67 @@ mod tests {
         let error = Script::parse(good, &uncalibrated).unwrap_err();
         assert!(error.contains("영점"), "{error}");
         assert!(Script::parse("name = \"t\"\njoints = [\"j3\"]\nwhat = 1\n", &settings).is_err());
+    }
+
+    /// 한 판에 설정 여럿을 잰다 (0042): trial 단계마다 앞의 시험 값을 되돌리고 새 값을 쓰며, 끝나면 되돌린다.
+    #[test]
+    fn trial_steps_change_servo_values_within_one_run() {
+        let settings = settings();
+        let text = "name = \"t\"\njoints = [\"j3\"]\n\
+                    [[steps]]\ntrial = [\"p_gain=48\", \"sag_gain_per_s=2\", \"lead_s=0.1\"]\n\
+                    [[steps]]\nhold_s = 0.2\n\
+                    [[steps]]\ntrial = [\"d_gain=64\"]\n\
+                    [[steps]]\nhold_s = 0.2\n\
+                    [[steps]]\ntrial = []\n\
+                    [[steps]]\nhold_s = 0.2\n\
+                    [[steps]]\ntrial = [\"p_gain=64\"]\n";
+        let script = Script::parse(text, &settings).unwrap();
+        let description = script.describe();
+        assert!(
+            description.contains("j3 p_gain 48") && description.contains("시험 값: 처음 값으로"),
+            "{description}"
+        );
+        let mut run = run_loop(&settings);
+        let base_gain = run.sag_gain();
+        let mut runner = Runner::new(script, &settings.run_loop, DT);
+        let mut seen = Vec::new();
+        let status = drive(
+            &mut run,
+            &mut runner,
+            &mut Keys::default(),
+            500,
+            |run, _| {
+                let values = run.read_servo(3, &[reg::P_GAIN, reg::D_GAIN]).unwrap();
+                let value = (values[0].1, values[1].1, run.sag_gain(), run.lead());
+                if seen.last() != Some(&value) {
+                    seen.push(value);
+                }
+            },
+        );
+        assert_eq!(status, Status::Done);
+        assert_eq!(
+            seen,
+            [
+                (32, 32, base_gain, 0.0),
+                (48, 32, 2.0, 0.1),
+                (32, 64, base_gain, 0.0),
+                (32, 32, base_gain, 0.0)
+            ]
+        );
+        // 끝날 때 마지막 trial 단계(P 64)를 되돌린다
+        let values = run.read_servo(3, &[reg::P_GAIN]).unwrap();
+        assert_eq!(values[0].1, 64);
+        assert_eq!(runner.restore_trials(&mut run), Some(Ok(())));
+        let values = run.read_servo(3, &[reg::P_GAIN, reg::D_GAIN]).unwrap();
+        assert_eq!((values[0].1, values[1].1), (32, 32));
+        assert_eq!(runner.restore_trials(&mut run), None);
+        // 받는 범위 밖은 순서를 읽을 때 막는다
+        let bad = "name = \"t\"\njoints = [\"j3\"]\n[[steps]]\ntrial = [\"p_gain=99\"]\n";
+        let error = Script::parse(bad, &settings).unwrap_err();
+        assert!(
+            error.contains("1번째 단계") && error.contains("p_gain는 16 ~ 64다"),
+            "{error}"
+        );
     }
 
     #[test]
