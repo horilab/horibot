@@ -81,7 +81,10 @@ STALL_STEPS = 3  # 그동안 목표가 이만큼(칸) 넘게 갔다
 SETTLED_STEPS = 1  # 자리 잡기: 읽은 위치가 목표에서 이만큼(칸) 안에
 SETTLED_HOLD_S = 0.3  # 이만큼 머물면 자리 잡았다
 TURN_STEPS = 2  # 오감: 위치가 이만큼(칸) 넘게 되돌아가면 한 번
-JOG_STILL_S = 0.5  # 조그에서 목표가 이만큼 넘게 서 있으면 멈춘 것이다
+JOG_STILL_S = 0.5  # 조그에서 팔 전체의 목표가 이만큼 넘게 서 있으면 멈춘 것이다
+JOG_GRACE_S = (
+    0.6  # 조그 멈춤: 팔 전체가 서기 이만큼 앞까지 움직이던 관절을 그 멈춤의 관절로 본다 (감속 꼬리)
+)
 SHAKE_HZ = (1.2, 12.0)  # 흔들림을 찾는 주파수 [Hz]
 SHAKE_STEP_HZ = 0.1  # 흔들림을 찾는 간격 [Hz]
 SHAKE_ROWS = 100  # 흔들림은 고르게 가는 구간이 이만큼(박자) 넘을 때만 본다
@@ -445,27 +448,53 @@ def note_settling(
         m.stop_turns.append((label, turned))
 
 
-def jog_stops(m: JointMetrics, segment: Segment, t: list[float], e: list[int], s: Series) -> None:
-    """조그 단계에서 관절의 목표가 0.3초 동안 MOVED_STEPS 넘게 간 뒤 JOG_STILL_S 넘게 선 곳마다 자리 잡기를 본다.
-    이름은 `<단계> <시각>s`다."""
-    reference = s.reference
-    k = segment.start + 30
-    while k < segment.end:
-        stopped = (
-            reference[k] == reference[k - 1] != reference[k - 2]
-            and abs(reference[k - 1] - reference[k - 30]) >= MOVED_STEPS
-        )
-        if not stopped:
-            k += 1
-            continue
-        still = []
-        n = k
-        while n < segment.end and reference[n] == reference[k] and t[n] - t[k] <= STOP_S:
-            still.append(n)
+def jog_stops(
+    metrics: dict[str, JointMetrics],
+    segment: Segment,
+    t: list[float],
+    errors: dict[str, list[int]],
+    servos: dict[str, Series],
+) -> None:
+    """조그 단계에서 팔 전체(`servos`의 목표)가 JOG_STILL_S 넘게 선 곳마다, 그 앞 JOG_GRACE_S 안까지 움직이던 관절
+    (선 박자 앞 0.3초 동안 MOVED_STEPS 넘게 간 관절)의 자리 잡기를 본다. 자리 잡기를 보는 동안은 그 관절이 선 때부터
+    어느 목표든 다시 움직이기 전까지(STOP_S까지)다. 다른 관절이 아직 움직이거나 바로 다시 민 때의 흔들림은 그 관절의
+    멈춤이 아니다: 관절마다 따로 보니 2026-11-29 둘째 실물 조그에서 J1이 15번 가운데 6번 오갔다고 냈는데, 모든 목표가
+    선 멈춤만 보면 11번 가운데 1번이었다. 이름은 `<단계> <시각>s`(그 관절이 선 때)다."""
+    references = [s.reference for s in servos.values()]
+
+    def changed(n: int) -> bool:
+        return any(r[n] != r[n - 1] for r in references)
+
+    n = segment.start + 30
+    while n < segment.end:
+        # n: 팔 전체가 선 첫 박자 (바로 앞 박자에 어느 목표가 바뀌었다)
+        if not changed(n - 1) or changed(n):
             n += 1
-        if t[still[-1]] - t[k] >= JOG_STILL_S:
-            note_settling(m, f"{segment.label} {t[k]:.1f}s", t, e, s.position, k - 1, still)
-        k = n
+            continue
+        quiet = n
+        while quiet < segment.end and not changed(quiet) and t[quiet] - t[n] <= STOP_S:
+            quiet += 1
+        if t[quiet - 1] - t[n] >= JOG_STILL_S:
+            for name, s in servos.items():
+                r = s.reference
+                # 이 관절의 목표가 마지막으로 바뀐 박자 (팔이 서기 JOG_GRACE_S 앞까지)
+                last = n - 1
+                while (
+                    last > segment.start
+                    and r[last] == r[last - 1]
+                    and t[n] - t[last] <= JOG_GRACE_S
+                ):
+                    last -= 1
+                k = last + 1  # 이 관절의 목표가 선 첫 박자
+                if r[last] == r[last - 1] or k - 30 < segment.start:
+                    continue  # 그 앞에 서 있었다
+                if abs(r[k - 1] - r[k - 30]) < MOVED_STEPS:
+                    continue
+                label = f"{segment.label} {t[k]:.1f}s"
+                note_settling(
+                    metrics[name], label, t, errors[name], s.position, k - 1, list(range(k, quiet))
+                )
+        n = quiet + 1
 
 
 def seconds_text(value: float) -> str:
@@ -649,9 +678,8 @@ def analyze(record: Record) -> dict[str, JointMetrics]:
                 metrics[name].holds.append((segment.label, float(sag), hunting))
                 metrics[name].load_holding.extend(abs(s.load[k]) for k in settled)
         elif segment.kind == "jog":
-            for name, s in record.servos.items():
-                if name != GRIPPER:
-                    jog_stops(metrics[name], segment, t, errors[name], s)
+            arm = {name: s for name, s in record.servos.items() if name != GRIPPER}
+            jog_stops(metrics, segment, t, errors, arm)
     for name, s in record.servos.items():
         temperature = s.temperature
         if len(temperature) >= READING_ROWS:

@@ -175,6 +175,9 @@ pub struct Script {
     pub steps: Vec<Step>,
     /// 뜨거울 때 돌아갈 단계 (움직이기 단계의 번호, 0부터)
     pub hot_return: Option<usize>,
+    /// 그리퍼 서보를 같이 켠다: 그리퍼 단계가 있거나, 조그 단계가 있고 로봇 설정에 닫은 자리를 잰 그리퍼가 있다
+    /// (조그는 RT로 쥐고 편다, 0043)
+    gripper: bool,
 }
 
 /// 자세를 순서의 관절마다 (관절 번호, 각 [rad])로 푼다. 이름 붙은 자세는 순서의 모든 관절을 정한다. 소프트
@@ -249,9 +252,10 @@ fn blocked_text(model: &Model, what: &str, blocked: &crate::collision::Blocked) 
 }
 
 impl Script {
-    /// 그리퍼 단계가 있다 (실행 루프에 그리퍼 서보를 같이 켠다).
+    /// 실행 루프에 그리퍼 서보를 같이 켠다: 그리퍼 단계가 있거나, 조그 단계가 있고 로봇 설정에 닫은 자리를 잰 그리퍼가
+    /// 있다 (조그는 RT로 쥐고 편다, 0043). 참이면 로봇 설정에 그리퍼가 있다.
     pub fn uses_gripper(&self) -> bool {
-        self.steps.iter().any(|step| matches!(step, Step::Grip(_)))
+        self.gripper
     }
 
     /// 시험 순서를 읽고 로봇 설정과 맞춰 본다. 관절은 영점이 있어야 하고, 목표는 소프트 한계 안이어야 하고(실행
@@ -424,6 +428,12 @@ impl Script {
         if !problems.is_empty() {
             return Err(problems.join("\n"));
         }
+        let calibrated = settings
+            .gripper
+            .as_ref()
+            .is_some_and(|gripper| gripper.joint.calibration.is_some());
+        let gripper = steps.iter().any(|step| matches!(step, Step::Grip(_)))
+            || (steps.contains(&Step::Jog) && calibrated);
         Ok(Self {
             name: file.name,
             joints: joints.iter().map(|joint| joint.name).collect(),
@@ -431,6 +441,7 @@ impl Script {
             start,
             steps,
             hot_return,
+            gripper,
         })
     }
 

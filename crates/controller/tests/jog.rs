@@ -1,7 +1,7 @@
 //! 게임패드 조그 (docs/decisions/0043)를 시뮬레이션에서 본다: 조그 순서(data/scripts/jog.toml)를 사람 대신 정해 둔
 //! 게임패드 입력으로 끝까지 돌린다. LT를 쥐고 J1을 밀고, 직교 조그(빠름)로 바꿔 도구를 책상 쪽으로 밀면 지킴이가
 //! 느리게 하며 톡톡 떨다가 여유 앞에서 세우고, 홈 버튼으로 홈 자세에 가고, +로 끝내면 남은 움직이기를 다시 보고
-//! 쉬는 자세에 앉아 토크를 끈다.
+//! 쉬는 자세에 앉아 토크를 끈다. 정밀 조그(툭 밀 때마다 한 걸음)와 RT의 그리퍼도 본다.
 
 mod common;
 
@@ -11,7 +11,7 @@ use common::start_server;
 use horibot_controller::check::Console;
 use horibot_controller::collision::{Fingers, Model, WINDOW_MM};
 use horibot_controller::gamepad::{Buzz, PadState, button};
-use horibot_controller::jog::{Command, Guard, JogKit, PadJog, assess};
+use horibot_controller::jog::{Command, Guard, JogKit, PadJog, approach_window, assess};
 use horibot_controller::joints::{Caps, Joints, Servo};
 use horibot_controller::runloop::RunLoop;
 use horibot_controller::runner::{Runner, Script, Status};
@@ -138,12 +138,12 @@ fn held(f: impl Fn(&mut PadState)) -> PadState {
 fn plan(t: f64) -> PadState {
     match t {
         t if t < 0.4 => PadState::default(),
-        // 관절 조그, 느림(2°/s): LT를 쥐고(스틱 가운데) 왼 스틱 오른쪽 끝으로 J1 +. LT를 쥘 때 스틱이 기울어
+        // 관절 조그, 이동 느림(5°/s): LT를 쥐고(스틱 가운데) 왼 스틱 오른쪽 끝으로 J1 +. LT를 쥘 때 스틱이 기울어
         // 있으면 가운데로 돌아올 때까지 움직이지 않는다
         t if t < 0.5 => held(|_| {}),
         t if t < 2.5 => held(|pad| pad.left[0] = 1.0),
         t if t < 3.0 => PadState::default(),
-        // LT를 뗀 채 Y로 직교 조그, RB 두 번으로 빠름(30 mm/s)
+        // LT를 뗀 채 Y로 직교 조그, RB 두 번으로 빠름(60 mm/s)
         t if t < 3.1 => press(button::Y, 0.0),
         t if t < 3.2 => PadState::default(),
         t if t < 3.3 => press(button::RB, 0.0),
@@ -267,6 +267,7 @@ fn the_guard_slows_and_stops_before_the_desk() {
                 &home_for_self,
                 &qd,
                 settings.run_loop.max_acceleration,
+                WINDOW_MM,
                 1,
             );
             assert!(
@@ -280,7 +281,7 @@ fn the_guard_slows_and_stops_before_the_desk() {
     let kinematics = &settings.kinematics;
     let accel = settings.run_loop.max_acceleration;
     let home = *settings.pose("home").unwrap();
-    let still = assess(&model, &home, &[0.0; 6], accel, 1);
+    let still = assess(&model, &home, &[0.0; 6], accel, WINDOW_MM, 1);
     assert!(still.stop.is_none() && still.scale == 1.0, "{still:?}");
     // 도구 끝점을 30 mm/s로 아래로: 관절 속도
     let down = |q: &[f64; 6], sign: f64| {
@@ -292,7 +293,7 @@ fn the_guard_slows_and_stops_before_the_desk() {
     let mut stopped = None;
     for step in 0..2000 {
         let qd = down(&q, 1.0);
-        let watch = assess(&model, &q, &qd, accel, step);
+        let watch = assess(&model, &q, &qd, accel, WINDOW_MM, step);
         if watch.approaching && watch.scale < 1.0 {
             slowed = true;
         }
@@ -316,8 +317,13 @@ fn the_guard_slows_and_stops_before_the_desk() {
         "{stopped:?}"
     );
     // 그 자리에서 위로는 세우지 않는다
-    let up = assess(&model, &q, &down(&q, -1.0), accel, 9999);
+    let up = assess(&model, &q, &down(&q, -1.0), accel, WINDOW_MM, 9999);
     assert!(up.stop.is_none(), "{up:?}");
+    // 창은 도구 끝 빠르기에 비례한다: 30 mm/s에서 30 mm, 60 mm/s에서 60 mm, 멈춰 있으면 30 mm
+    let window = |speed: f64| approach_window(kinematics, &home, &down(&home, speed / 0.03));
+    assert!((window(0.03) - 30.0).abs() < 0.1, "{}", window(0.03));
+    assert!((window(0.06) - 60.0).abs() < 0.1, "{}", window(0.06));
+    assert_eq!(approach_window(kinematics, &home, &[0.0; 6]), WINDOW_MM);
 }
 
 /// 조그 순서를 시뮬레이션에서 끝까지 돌린 결과.
@@ -336,11 +342,15 @@ fn play_on_simulation(player: &mut Player) -> Played {
     let settings = settings();
     let mut script = script(&settings);
     script.cap_holds(2.0);
-    let joints: Vec<_> = script
+    let mut joints: Vec<_> = script
         .joints
         .iter()
         .map(|name| settings.joint(name).unwrap())
         .collect();
+    // 조그 순서는 그리퍼 서보도 켠다 (RT로 쥐고 편다): 실행 명령처럼
+    assert!(script.uses_gripper());
+    let gripper = settings.gripper.as_ref().unwrap();
+    joints.push(&gripper.joint);
     let sim: Vec<SimServo> = joints
         .iter()
         .map(|joint| SimServo {
@@ -373,7 +383,7 @@ fn play_on_simulation(player: &mut Player) -> Played {
         })
         .collect();
     let joints = Joints::open(bus, servos, Caps::for_loop(&settings.run_loop)).unwrap();
-    let mut run = RunLoop::start(joints, settings.run_loop, None).unwrap();
+    let mut run = RunLoop::start(joints, settings.run_loop, Some(gripper)).unwrap();
     run.set_kinematics(settings.kinematics.clone()).unwrap();
     let home_speed = script.speed;
     let mut runner = Runner::new(script, &settings.run_loop, DT);
@@ -445,10 +455,11 @@ fn a_jog_session_runs_on_the_simulation() {
         );
     }
     assert!(!said.iter().any(|text| text.contains("버튼 Y")));
-    // 관절 조그(느림 2°/s)로 J1이 2초 동안 + 쪽으로 갔다 (가속과 감속 몫을 빼면 3 ~ 4°)
+    // 관절 조그(이동 느림 5°/s)로 J1이 2초 동안 + 쪽으로 갔다 (가속과 감속이 저크 한계로 붙어 오가는 몫이 같아
+    // 10°쯤, 지킴이의 계산 몫만큼 덜 갈 수 있다)
     let at = |t: f64| poses.iter().find(|(time, _)| *time >= t).unwrap().1;
     let turned = (at(3.0)[0] - at(0.5)[0]).to_degrees();
-    assert!((3.0..=4.2).contains(&turned), "J1이 {turned}° 갔다");
+    assert!((9.0..=10.5).contains(&turned), "J1이 {turned}° 갔다");
     // 직교 조그로 책상 쪽으로 밀면 느려지며 톡톡 떨다가 세웠다
     let stopped = player
         .said("부딪힐 것 같아 조그를 세웠다")
@@ -516,6 +527,110 @@ fn a_jog_session_runs_on_the_simulation() {
         })
         .collect();
     assert_eq!(&counts[..3], [1, 2, 3], "{counts:?}");
+}
+
+/// 정밀 조그와 그리퍼: −로 정밀(작게)로 바꿔 왼 스틱을 두 번 툭 밀고(J1 두 걸음, 밀고 있는 동안은 한 걸음),
+/// 십자 키 위를 한 번(J4 한 걸음), 직교로 바꾸고 RB로 중간 걸음을 골라 오른 스틱 위를 툭(도구 끝 위로 한 걸음).
+/// LT를 쥔 채 RT를 두 번 눌러 그리퍼를 움직이고, +로 끝낸다.
+fn plan_steps(t: f64) -> PadState {
+    match t {
+        t if t < 0.4 => PadState::default(),
+        t if t < 0.5 => press(button::MINUS, 0.0),
+        t if t < 0.6 => PadState::default(),
+        t if t < 0.7 => held(|_| {}),
+        t if t < 1.5 => held(|pad| pad.left[0] = 1.0),
+        t if t < 1.6 => held(|_| {}),
+        t if t < 1.7 => held(|pad| pad.left[0] = 0.8),
+        t if t < 2.5 => held(|_| {}),
+        t if t < 2.6 => held(|pad| pad.dpad[1] = 1),
+        t if t < 3.5 => held(|_| {}),
+        t if t < 3.6 => PadState::default(),
+        t if t < 3.7 => press(button::Y, 0.0),
+        t if t < 3.8 => PadState::default(),
+        t if t < 3.9 => press(button::RB, 0.0),
+        t if t < 4.0 => PadState::default(),
+        t if t < 4.1 => held(|_| {}),
+        t if t < 4.2 => held(|pad| pad.right[1] = 1.0),
+        t if t < 5.5 => held(|_| {}),
+        // 그리퍼: LT를 쥔 채 RT 두 번 (쥐었다가 편다, 처음이 닫혀 있으면 폈다가 쥔다)
+        t if t < 5.6 => held(|pad| pad.rt = 1.0),
+        t if t < 9.0 => held(|_| {}),
+        t if t < 9.1 => held(|pad| pad.rt = 1.0),
+        t if t < 12.5 => held(|_| {}),
+        t if t < 13.0 => PadState::default(),
+        t if t < 13.1 => press(button::PLUS, 0.0),
+        _ => PadState::default(),
+    }
+}
+
+/// 정밀 조그: 툭 밀 때마다 정한 걸음만큼 가서 서고(목표는 걸음만큼 정확히), 걸음마다 톡 떤다. 직교 걸음은 도구 끝이
+/// 그 쪽으로만 간다. RT는 그리퍼를 쥐고 편다 (시뮬레이션에는 쥘 것이 없어 빈손으로 닫힌다).
+#[test]
+fn a_step_jog_session_runs_on_the_simulation() {
+    let settings = settings();
+    let mut player = Player::new(plan_steps);
+    let Played {
+        status,
+        poses,
+        events,
+        released,
+    } = play_on_simulation(&mut player);
+    let said: Vec<&str> = player.said.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(status, Status::Done, "{said:#?}");
+    assert!(released);
+    let at = |t: f64| poses.iter().find(|(time, _)| *time >= t).unwrap().1;
+    let [_, _, small] = settings.jog.steps[0];
+    let [medium, _, _] = settings.jog.steps[1];
+    // J1: 두 걸음 (밀고 있던 0.8초 동안은 한 걸음뿐)
+    let j1 = |t: f64| at(t)[0] - at(0.6)[0];
+    assert!((j1(1.5) - small).abs() < 1e-9, "{}°", j1(1.5).to_degrees());
+    assert!(
+        (j1(2.5) - 2.0 * small).abs() < 1e-9,
+        "{}°",
+        j1(2.5).to_degrees()
+    );
+    // J4: 십자 키 위 한 번
+    let j4 = at(3.5)[3] - at(2.5)[3];
+    assert!((j4 - small).abs() < 1e-9, "{}°", j4.to_degrees());
+    // 직교 중간 걸음: 도구 끝이 위로 2 mm, 옆으로는 가지 않는다
+    let tcp = |t: f64| settings.kinematics.tool_pose(&at(t)).position;
+    let (before, after) = (tcp(4.0), tcp(5.5));
+    let moved: Vec<f64> = (0..3).map(|k| (after[k] - before[k]) * 1e3).collect();
+    assert!(
+        moved[0].abs() < 1e-6 && moved[1].abs() < 1e-6 && (moved[2] - medium * 1e3).abs() < 1e-6,
+        "{moved:?} mm"
+    );
+    // 걸음마다 톡: 넷
+    let ticks = player
+        .buzzes
+        .iter()
+        .filter(|(_, buzz)| *buzz == Buzz::Tick)
+        .count();
+    assert_eq!(ticks, 4, "{events:#?}");
+    // −로 정밀 2번, Y로 직교 1번, RB로 중간 2번
+    let counts: Vec<u8> = player
+        .buzzes
+        .iter()
+        .filter_map(|(_, buzz)| match buzz {
+            Buzz::Count(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(&counts[..3], [2, 1, 2], "{counts:?}");
+    for part in [
+        "걸음 J1 +0.1°",
+        "걸음 J4 +0.1°",
+        "걸음 끝점 z +2.0 mm",
+        "그리퍼를 쥔다",
+        "그리퍼를 편다",
+        "그리퍼: 빈손으로 닫혔다",
+        "그리퍼: 폈다",
+    ] {
+        assert!(
+            events.iter().any(|text| text.contains(part)),
+            "기록에 {part}가 없다: {events:#?}"
+        );
+    }
 }
 
 /// LT를 쥐고 J1을 밀다가 1초에 게임패드가 끊기고 2초에 다시 붙는다 (2026-11-29 동글이 혼자 끊겼다가 다시 잡혔다).

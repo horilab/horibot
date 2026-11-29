@@ -70,31 +70,38 @@ pub struct Settings {
     pub jog: JogSettings,
 }
 
-/// 게임패드 조그 (docs/decisions/0043-gamepad-jog.md): 사람이 팔을 보는 방향과 단마다 빠르기. 펜던트의 설치 설정을
-/// 만들면 사람이 서는 쪽은 그리로 옮긴다 (0044의 3).
+/// 게임패드 조그 (docs/decisions/0043-gamepad-jog.md): 사람이 팔을 보는 방향, 이동(연속 조그)의 단마다 빠르기, 정밀
+/// (걸음 조그)의 단마다 걸음. 펜던트의 설치 설정을 만들면 사람이 서는 쪽은 그리로 옮긴다 (0044의 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JogSettings {
     /// 사람이 팔을 보는 방향 [rad]: 베이스 x에서 z 둘레로 잰 각. 직교 조그(베이스 기준)의 왼쪽·오른쪽·멀리·가까이가 이
     /// 방향 기준이다
     pub facing: f64,
-    /// 단(느림, 보통, 빠름)마다 [직선 m/s, 돌림 rad/s, 관절 rad/s]
+    /// 이동의 단(느림, 보통, 빠름)마다 [직선 m/s, 돌림 rad/s, 관절 rad/s]
     pub speeds: [[f64; 3]; 3],
+    /// 정밀의 단(작게, 중간, 크게)마다 한 걸음 [직선 m, 돌림 rad, 관절 rad]
+    pub steps: [[f64; 3]; 3],
 }
 
 impl Default for JogSettings {
-    /// 0043의 처음 값: 책상 앞(+x)에 서서 팔(-x)을 본다. 느림 5 mm/s·3°/s·관절 2°/s, 보통 15·10·8, 빠름 30·20·20
+    /// 0043의 값: 책상 앞(+x)에 서서 팔(-x)을 본다. 이동은 느림 10 mm/s·5°/s·관절 5°/s, 보통 30·15·10, 빠름
+    /// 60·30·20. 정밀은 작게 0.5 mm·0.5°·관절 0.1°, 중간 2·2·0.5, 크게 10·5·2
     fn default() -> Self {
         Self {
             facing: std::f64::consts::PI,
-            speeds: [[5.0, 3.0, 2.0], [15.0, 10.0, 8.0], [30.0, 20.0, 20.0]].map(jog_speeds),
+            speeds: [[10.0, 5.0, 5.0], [30.0, 15.0, 10.0], [60.0, 30.0, 20.0]].map(jog_row),
+            steps: [[0.5, 0.5, 0.1], [2.0, 2.0, 0.5], [10.0, 5.0, 2.0]].map(jog_row),
         }
     }
 }
 
-/// 빠르기 표의 한 줄 [mm/s, °/s, °/s] → [m/s, rad/s, rad/s]
-fn jog_speeds([linear, rotation, joint]: [f64; 3]) -> [f64; 3] {
+/// 빠르기 표와 걸음 표의 한 줄 [mm(/s), °(/s), °(/s)] → [m(/s), rad(/s), rad(/s)]
+fn jog_row([linear, rotation, joint]: [f64; 3]) -> [f64; 3] {
     [linear * 1e-3, rotation.to_radians(), joint.to_radians()]
 }
+
+/// 정밀 조그의 한 걸음이 받는 가장 큰 값 [mm, °, °]: 적은 값이 틀려 한 번에 크게 뛰지 않게 좁게 둔다
+const JOG_STEP_CAPS: [f64; 3] = [20.0, 10.0, 5.0];
 
 /// 부딪힘 검사의 기준 (docs/decisions/0041-collision-checking.md).
 #[derive(Debug, Clone, PartialEq)]
@@ -625,13 +632,27 @@ impl Settings {
                 )
             })
             .collect();
+        let steps: Vec<String> = self
+            .jog
+            .steps
+            .iter()
+            .map(|[linear, rotation, joint]| {
+                format!(
+                    "{} mm·{}·관절 {}",
+                    (linear * 1e4).round() / 10.0,
+                    deg(*rotation),
+                    deg(*joint)
+                )
+            })
+            .collect();
         lines.push(format!(
-            "도구 끝점: 플랜지에서 ({}, {}, {}) mm | 조그: 사람이 보는 방향 {}, 빠르기 {}",
+            "도구 끝점: 플랜지에서 ({}, {}, {}) mm | 조그: 사람이 보는 방향 {}, 이동 빠르기 {}, 정밀 걸음 {}",
             tcp[0],
             tcp[1],
             tcp[2],
             deg(self.jog.facing),
-            speeds.join(" / ")
+            speeds.join(" / "),
+            steps.join(" / ")
         ));
         lines.join("\n") + "\n"
     }
@@ -675,19 +696,33 @@ struct ToolFile {
 #[serde(deny_unknown_fields)]
 struct JogFile {
     facing_deg: f64,
-    /// 단마다 [직선 mm/s, 돌림 °/s, 관절 °/s]
+    /// 이동의 단마다 [직선 mm/s, 돌림 °/s, 관절 °/s]
     speeds: [[f64; 3]; 3],
+    /// 정밀의 단마다 한 걸음 [직선 mm, 돌림 °, 관절 °]
+    steps: [[f64; 3]; 3],
 }
 
 impl JogFile {
-    /// 수가 맞는지, 빠르기가 0보다 크고 실행 루프의 한계(손끝 속도, 손끝 돌림, 관절 속도) 안인지 본다.
+    /// 수가 맞는지, 빠르기가 0보다 크고 실행 루프의 한계(손끝 속도, 손끝 돌림, 관절 속도) 안인지, 걸음이 0보다 크고
+    /// [`JOG_STEP_CAPS`] 안인지 본다.
     fn check(&self, limits: Option<&LoopSettings>) -> Result<JogSettings, Vec<String>> {
         let mut problems = Vec::new();
         if !self.facing_deg.is_finite() {
             problems.push(format!("jog.facing_deg가 수가 아니다: {}", self.facing_deg));
         }
-        let speeds = self.speeds.map(jog_speeds);
         let names = ["직선", "돌림", "관절"];
+        for (level, row) in self.steps.iter().enumerate() {
+            for (k, (value, cap)) in row.iter().zip(JOG_STEP_CAPS).enumerate() {
+                if !(value.is_finite() && *value > 0.0 && *value <= cap) {
+                    problems.push(format!(
+                        "jog.steps의 {}번째 단 {}은 0보다 크고 {cap} 이하다: {value}",
+                        level + 1,
+                        names[k]
+                    ));
+                }
+            }
+        }
+        let speeds = self.speeds.map(jog_row);
         for (level, row) in speeds.iter().enumerate() {
             for (k, value) in row.iter().enumerate() {
                 if !(value.is_finite() && *value > 0.0) {
@@ -721,6 +756,7 @@ impl JogFile {
             Ok(JogSettings {
                 facing: self.facing_deg.to_radians(),
                 speeds,
+                steps: self.steps.map(jog_row),
             })
         } else {
             Err(problems)

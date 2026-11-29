@@ -505,6 +505,11 @@ impl<B: ServoBus> RunLoop<B> {
         Some((width, gripper.state))
     }
 
+    /// 그리퍼의 가장 큰 열림 폭 [mm]. 그리퍼가 없으면 없다.
+    pub fn gripper_max_width(&self) -> Option<f64> {
+        self.gripper.as_ref().map(|gripper| gripper.max_width)
+    }
+
     /// 그리퍼를 열림 폭 `width` [mm]로 움직인다. 가는 길에 막혀 부하가 오르면 잡은 것이다 (박스를 안에서
     /// 벌려 잡을 때도 같다, 0030). 고장이면 받지 않는다.
     pub fn grip(&mut self, width: f64) -> Result<(), String> {

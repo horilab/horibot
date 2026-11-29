@@ -105,6 +105,36 @@ impl Kinematics {
         out
     }
 
+    /// 도구 끝점을 베이스 좌표계로 `step`([dx, dy, dz] m와 회전 벡터 [rx, ry, rz] rad)만큼 옮기고 끝점 둘레로 돌린
+    /// 자세의 관절 각 (정밀 조그의 한 걸음, 0043). IK 해 가운데 관절마다의 차이(가장 큰 것)가 지금 각 `q`에서 가장
+    /// 작은 것을 고르고, 각은 `q`에 가까운 쪽으로 낸다 (J4처럼 π를 넘어 쓰는 관절). 닿지 않으면 없다.
+    pub fn moved_tool(&self, q: &[f64; 6], step: &[f64; 6]) -> Option<[f64; 6]> {
+        let now = self.tool_pose(q);
+        let w = [step[3], step[4], step[5]];
+        let angle = dot(w, w).sqrt();
+        let turn = if angle < EPS {
+            IDENTITY
+        } else {
+            rot(w.map(|c| c / angle), angle)
+        };
+        let rotation = mat_mul(&turn, &now.rotation);
+        let position = add(now.position, [step[0], step[1], step[2]]);
+        let flange = Pose {
+            position: sub(position, mat_vec(&rotation, &self.tool)),
+            rotation,
+        };
+        let spread = |s: &[f64; 6]| {
+            s.iter()
+                .zip(q)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max)
+        };
+        self.inverse(&flange)
+            .into_iter()
+            .map(|s| std::array::from_fn(|k| q[k] + wrap(s[k] - q[k])))
+            .min_by(|a, b| spread(a).total_cmp(&spread(b)))
+    }
+
     /// 관절마다 부모 좌표계에서 본 원점 [m]. 관절 k의 원점이 링크 k 좌표계의 원점이다.
     pub fn origins(&self) -> &[Vec3; 6] {
         &self.origins
@@ -244,6 +274,18 @@ impl Kinematics {
             }
         }
         jacobian
+    }
+
+    /// 관절 속도 `qd`에서 도구 끝점의 빠르기 [m/s] (선속도의 크기: 플랜지 선속도 + ω × 플랜지에서 끝점까지).
+    pub fn tool_speed(&self, q: &[f64; 6], qd: &[f64; 6]) -> f64 {
+        let j = self.jacobian(q);
+        let twist: [f64; 6] = std::array::from_fn(|row| (0..6).map(|k| j[row][k] * qd[k]).sum());
+        let r = mat_vec(&self.forward(q).rotation, &self.tool);
+        let v = add(
+            [twist[0], twist[1], twist[2]],
+            cross([twist[3], twist[4], twist[5]], r),
+        );
+        dot(v, v).sqrt()
     }
 
     /// 손끝 속도 [vx, vy, vz, wx, wy, wz]에 맞는 관절 속도 (감쇠 최소 제곱: q̇ = Jᵀ (J Jᵀ + λ² I)⁻¹ x). 특이 자세
@@ -508,6 +550,60 @@ mod tests {
         // 도구가 없으면 플랜지다
         assert_eq!(arm().tool_pose(&q), arm().forward(&q));
         assert_eq!(arm().flange_twist(&q, &twist), twist);
+    }
+
+    /// 정밀 조그의 한 걸음 (0043): 끝점을 베이스 좌표계로 옮기면 방향은 그대로이고, 돌리면 끝점이 그 자리에 있다.
+    /// 해는 지금 각에 가장 가까운 것이고, π를 넘어 쓰는 관절은 그 쪽으로 낸다.
+    #[test]
+    fn a_tool_step_moves_the_tool_point_and_keeps_the_branch() {
+        let kinematics = arm().with_tool([0.0, 0.0, 0.0904]);
+        let q = [0.3, 0.4, 1.2, 0.5 + 2.0 * PI, 1.1, 0.2];
+        let start = kinematics.tool_pose(&q);
+        let shifted = kinematics
+            .moved_tool(&q, &[0.002, -0.001, 0.0005, 0.0, 0.0, 0.0])
+            .unwrap();
+        let after = kinematics.tool_pose(&shifted);
+        let moved = sub(after.position, start.position);
+        assert!(
+            [0.002, -0.001, 0.0005]
+                .iter()
+                .zip(moved)
+                .all(|(a, b)| (a - b).abs() < 1e-9),
+            "{moved:?}"
+        );
+        assert!(same_pose(
+            &Pose {
+                position: start.position,
+                rotation: after.rotation
+            },
+            &start
+        ));
+        // 가까운 해: 관절마다 몇 도 안이고, J4는 2π 넘은 쪽 그대로다
+        assert!(
+            shifted.iter().zip(&q).all(|(a, b)| (a - b).abs() < 0.05),
+            "{shifted:?}"
+        );
+        // 끝점 둘레로 0.5° 돌리기 (베이스 z 둘레)
+        let turned = kinematics
+            .moved_tool(&q, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.5f64.to_radians()])
+            .unwrap();
+        let after = kinematics.tool_pose(&turned);
+        let gap = sub(after.position, start.position);
+        assert!(gap.iter().all(|v| v.abs() < 1e-9), "{gap:?}");
+        let want = mat_mul(&rot(Z, 0.5f64.to_radians()), &start.rotation);
+        assert!(same_pose(
+            &after,
+            &Pose {
+                position: after.position,
+                rotation: want
+            }
+        ));
+        // 닿지 않는 걸음은 없다
+        assert!(
+            kinematics
+                .moved_tool(&q, &[5.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+                .is_none()
+        );
     }
 
     #[test]

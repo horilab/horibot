@@ -284,11 +284,42 @@ def test_jog_stops_are_found_where_the_target_rests() -> None:
     )
     errors = [p - r for p, r in zip(position, reference, strict=True)]
     m = rm.JointMetrics()
-    rm.jog_stops(m, rm.Segment("3-jog", 3, "jog", 0, count), t, errors, series)
+    segment = rm.Segment("3-jog", 3, "jog", 0, count)
+    rm.jog_stops({"j1": m}, segment, t, {"j1": errors}, {"j1": series})
     # 목표가 선 박자(1.02초)의 앞 박자부터 1칸 안에 든 120번째 박자까지 0.19초, 넘어갔다 돌아온 것이 한 번
     assert [label for label, _ in m.settles] == ["3-jog 1.0s"]
     assert m.settles[0][1] == pytest.approx(0.19, abs=1e-6)
     assert m.stop_turns == [("3-jog 1.0s", 1)]
+
+
+def test_jog_stops_wait_until_the_whole_arm_rests() -> None:
+    """직교 조그처럼 관절 둘이 같이 간다. J1은 1초에 서고 J2는 3초까지 가다 선다: J1의 1초 멈춤은 팔이 아직
+    움직여서 보지 않고, 3초 멈춤은 J2만 본다 (J1은 그 앞 2초 동안 서 있었다). 다음에 둘이 0.2초 차이로 서면 둘 다
+    본다."""
+    count = 800
+    t = [k * 0.01 for k in range(count)]
+
+    def ramp(stops: list[tuple[int, int]]) -> list[int]:
+        """(시작, 끝) 박자 동안 박자마다 1칸씩 간다."""
+        value, out = 0, []
+        for k in range(count):
+            if any(a <= k < b for a, b in stops):
+                value += 1
+            out.append(value)
+        return out
+
+    references = {"j1": ramp([(0, 100), (500, 600)]), "j2": ramp([(0, 300), (500, 620)])}
+    servos = {
+        name: rm.Series(
+            position=list(r), reference=r, load=[0] * count, temperature=[30] * count, direction=1
+        )
+        for name, r in references.items()
+    }
+    metrics = {name: rm.JointMetrics() for name in servos}
+    errors = {name: [0] * count for name in servos}
+    rm.jog_stops(metrics, rm.Segment("3-jog", 3, "jog", 0, count), t, errors, servos)
+    assert [label for label, _ in metrics["j1"].settles] == ["3-jog 6.0s"]
+    assert [label for label, _ in metrics["j2"].settles] == ["3-jog 3.0s", "3-jog 6.2s"]
 
 
 def test_a_joint_that_stops_past_the_target_is_timed_until_it_comes_back() -> None:

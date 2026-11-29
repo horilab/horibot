@@ -5,10 +5,15 @@
 //!
 //! - LT(데드맨)를 반 넘게 쥔 동안만 움직인다. 쥘 때 스틱이나 십자 키가 가운데가 아니면, 모두 가운데로 돌아올
 //!   때까지 움직이지 않는다 (누르자마자 튀지 않게).
-//! - 종류(관절, 직교), 기준(베이스, 도구), 빠르기(느림, 보통, 빠름)는 LT를 뗀 동안에만 바뀐다. 바꾸면 바뀐 상태의
-//!   순번만큼 짧게 떨고, LT를 쥔 채 누르면 받지 않고 길게 두 번 떤다. 처음은 관절, 베이스, 느림이다.
-//! - 스틱은 가운데 [`DEAD_ZONE`]을 0으로 두고, 기운 만큼 제곱 곡선으로 빠르다 (조금 기울이면 아주 느리다). 십자
-//!   키는 그 단 빠르기의 1/3로 일정하다.
+//! - 종류(관절, 직교), 기준(베이스, 도구), 모드(이동, 정밀)와 그 단(이동은 빠르기 느림·보통·빠름, 정밀은 걸음
+//!   작게·중간·크게)은 스틱과 십자 키를 놓은 동안 바뀐다 (LT를 쥔 채로도). 바꾸면 바뀐 상태의 순번만큼 짧게 떨고,
+//!   LT를 쥐고 미는 동안 누르면 받지 않고 길게 두 번 떤다. 처음은 관절, 베이스, 이동 느림, 정밀 작게다.
+//! - 이동(연속 조그): 스틱은 가운데 [`DEAD_ZONE`]을 0으로 두고, 기운 만큼 제곱 곡선으로 빠르다 (조금 기울이면 아주
+//!   느리다). 십자 키는 그 단 빠르기의 1/3로 일정하다.
+//! - 정밀(걸음 조그): 스틱을 [`FLICK_ON`] 넘게 툭 밀거나 십자 키를 한 번 누를 때마다 그 단의 걸음만큼 가서 선다.
+//!   밀고 있어도 한 걸음이고, 스틱을 [`FLICK_OFF`] 안으로 돌리거나 십자 키를 놓아야 다음 걸음을 받는다. 아주 느린
+//!   연속 움직임에서 서보가 섰다 뛰어서(0042), 마지막 맞춤은 정한 만큼 가는 걸음으로 한다 (산업용 펜던트의 증분 이동).
+//! - RT는 LT를 쥔 채 누를 때 그리퍼를 쥐거나 편다 (다 열려 있으면 쥐고, 아니면 다 연다).
 //! - 홈 버튼은 LT를 쥔 채 누를 때만, +(조그 끝)는 LT를 뗀 채 누를 때만 받는다. A는 언제든 지금 자세를 남긴다.
 //! - 아래팔이 선반에 앉아 있으면 움직이는 키를 받지 않는다 (홈 버튼으로 일어난다).
 //!
@@ -28,15 +33,28 @@ use crate::collision::{Model, WINDOW_MM};
 use crate::gamepad::{Buzz, PadState, button, button_names};
 use crate::kinematics::{Kinematics, Mat3, wrap};
 use crate::plan::Planner;
-use crate::runloop::{Mode, RunLoop};
+use crate::runloop::{Grip, Mode, RunLoop};
 use crate::settings::JogSettings;
 
-/// LT를 이만큼 넘게 쥐면 쥔 것으로 본다 (0 ~ 1)
+/// LT(와 RT)를 이만큼 넘게 쥐면 쥔 것으로 본다 (0 ~ 1)
 pub const DEADMAN: f64 = 0.5;
 /// 스틱의 가운데 이만큼은 0이다: 스틱이 조금 쏠려 있어도 움직이지 않는다
 pub const DEAD_ZONE: f64 = 0.15;
 /// 십자 키는 그 단 빠르기의 이만큼이다
 pub const DPAD_SHARE: f64 = 1.0 / 3.0;
+/// 정밀 조그: 스틱을 이만큼 넘게 밀면 한 걸음이다
+pub const FLICK_ON: f64 = 0.5;
+/// 정밀 조그: 한 걸음 뒤 스틱이 이만큼 안으로 돌아와야 다음 걸음을 받는다 (가운데 근처에서 떨려도 두 번 가지 않게)
+pub const FLICK_OFF: f64 = 0.25;
+/// 정밀 조그의 한 걸음을 가는 빠르기: 실행 루프의 한계(속도, 가속, 저크)에 곱한다. 짧게 빨리 가서 서보가 섰다 뛰는
+/// 아주 느린 빠르기를 거치지 않는다
+pub const STEP_SPEED: f64 = 0.5;
+/// 직교 조그의 한 걸음에서 한 관절이 이보다 크게 바뀌면 받지 않는다 [rad]: 특이 자세 가까이에서 IK의 갈래가 바뀐 것이다
+const STEP_JUMP: f64 = 10.0 * std::f64::consts::PI / 180.0;
+/// 그리퍼가 가장 큰 열림 폭에서 이만큼 안이면 열려 있다고 보고 RT로 쥔다 [mm] (아니면 RT는 다 연다)
+const OPEN_WITHIN_MM: f64 = 2.0;
+/// 조그 종류, 기준, 이동·정밀과 그 단을 바꾸는 버튼
+const CHANGES: u32 = button::Y | button::X | button::MINUS | button::RB | button::LB;
 /// 관절 조그에서 키(스틱 ↑, →와 십자 키 ↑, →)가 미는 관절의 쪽 (J1 ~ J6). 홈 자세에서 팔의 움직임이 직교 조그의
 /// 같은 키와 맞게 고른다 (0043): 왼 스틱 → J1은 도구 끝이 오른쪽, 오른 스틱 ↑ J3은 위, 십자 키 ↑ J4는 도구 끝이
 /// 멀리, → J5는 도구 끝이 오른쪽, 오른 스틱 → J6은 위에서 볼 때 시계 방향. 왼 스틱 ↑ J2는 위팔을 든다 (도구 끝은
@@ -62,12 +80,79 @@ pub enum Frame {
     Tool,
 }
 
-/// 빠르기의 단.
+/// 빠르기의 단 (이동).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Speed {
     Slow,
     Normal,
     Fast,
+}
+
+/// 조그의 모드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JogMode {
+    /// 이동 (연속 조그): 미는 동안 빠르기 단대로 간다
+    Move,
+    /// 정밀 (걸음 조그): 툭 밀거나 십자 키를 한 번 누를 때마다 걸음 단만큼 가서 선다
+    Step,
+}
+
+/// 걸음의 단 (정밀).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StepSize {
+    Small,
+    Medium,
+    Large,
+}
+
+impl JogMode {
+    /// 손으로 알릴 순번 (이동 1, 정밀 2)
+    fn number(self) -> u8 {
+        match self {
+            JogMode::Move => 1,
+            JogMode::Step => 2,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            JogMode::Move => "이동",
+            JogMode::Step => "정밀",
+        }
+    }
+}
+
+impl StepSize {
+    /// 손으로 알릴 순번 (작게 1, 중간 2, 크게 3), 로봇 설정의 걸음 표의 줄
+    fn index(self) -> usize {
+        match self {
+            StepSize::Small => 0,
+            StepSize::Medium => 1,
+            StepSize::Large => 2,
+        }
+    }
+
+    fn up(self) -> Self {
+        match self {
+            StepSize::Small => StepSize::Medium,
+            StepSize::Medium | StepSize::Large => StepSize::Large,
+        }
+    }
+
+    fn down(self) -> Self {
+        match self {
+            StepSize::Large => StepSize::Medium,
+            StepSize::Medium | StepSize::Small => StepSize::Small,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            StepSize::Small => "작게",
+            StepSize::Medium => "중간",
+            StepSize::Large => "크게",
+        }
+    }
 }
 
 impl Kind {
@@ -142,19 +227,24 @@ impl Speed {
 pub struct JogStatus {
     pub kind: Kind,
     pub frame: Frame,
+    pub mode: JogMode,
+    /// 이동의 빠르기 단
     pub speed: Speed,
+    /// 정밀의 걸음 단
+    pub step: StepSize,
 }
 
 impl JogStatus {
-    /// 화면에 보일 한 줄 (예: "관절 조그, 느림", "직교 조그 (도구 기준), 보통")
+    /// 화면에 보일 한 줄 (예: "관절 조그, 이동 느림", "직교 조그 (도구 기준), 정밀 중간")
     pub fn describe(&self) -> String {
+        let level = match self.mode {
+            JogMode::Move => self.speed.name(),
+            JogMode::Step => self.step.name(),
+        };
+        let mode = format!("{} {level}", self.mode.name());
         match self.kind {
-            Kind::Joint => format!("관절 조그, {}", self.speed.name()),
-            Kind::Cartesian => format!(
-                "직교 조그 ({} 기준), {}",
-                self.frame.name(),
-                self.speed.name()
-            ),
+            Kind::Joint => format!("관절 조그, {mode}"),
+            Kind::Cartesian => format!("직교 조그 ({} 기준), {mode}", self.frame.name()),
         }
     }
 }
@@ -168,6 +258,10 @@ pub enum Command {
     Joint([f64; 6]),
     /// 도구 끝점의 선속도 [m/s]와 각속도 [rad/s] (베이스 좌표계, [vx, vy, vz, wx, wy, wz])
     Tool([f64; 6]),
+    /// 정밀 조그의 한 걸음: 관절마다 옮길 각 [rad] (J1 ~ J6)
+    StepJoint([f64; 6]),
+    /// 정밀 조그의 한 걸음: 도구 끝점을 옮길 거리 [m]와 끝점 둘레로 돌릴 회전 벡터 [rad] (베이스 좌표계)
+    StepTool([f64; 6]),
     /// 홈 자세로 간다 (LT를 쥔 채 홈 버튼)
     Home,
     /// 조그를 끝낸다 (LT를 뗀 채 +)
@@ -192,6 +286,8 @@ pub struct Update {
     pub mark: bool,
     /// 받지 않은 까닭 (화면에 쓴다)
     pub refused: Option<&'static str>,
+    /// LT를 쥔 채 RT를 눌렀다: 그리퍼를 쥐거나 편다
+    pub grip: bool,
 }
 
 /// 게임패드 상태 → 조그 명령.
@@ -205,23 +301,32 @@ pub struct PadJog {
     armed: bool,
     /// 지난 박자에 누르고 있던 버튼
     buttons: u32,
+    /// 지난 박자에 RT를 쥐고 있었다
+    rt: bool,
+    /// 정밀 조그에서 한 걸음을 낸 입력 (왼 스틱 가로·세로, 오른 스틱 가로·세로, 십자 키 가로·세로): 돌아올 때까지
+    /// 다시 걸음을 내지 않는다
+    flicked: [bool; 6],
     /// 선반에 앉은 채 민 것을 받지 않고 떨었다 (입력이 가운데로 돌아올 때까지 다시 떨지 않는다)
     refused_seated: bool,
 }
 
 impl PadJog {
-    /// 처음 상태: 관절 조그, 베이스 기준, 느림 (0043: 다시 잡으면 느림에서 시작한다).
+    /// 처음 상태: 관절 조그, 베이스 기준, 이동 느림, 정밀 작게 (0043: 다시 잡으면 느림에서 시작한다).
     pub fn new(settings: JogSettings) -> Self {
         Self {
             settings,
             status: JogStatus {
                 kind: Kind::Joint,
                 frame: Frame::Base,
+                mode: JogMode::Move,
                 speed: Speed::Slow,
+                step: StepSize::Small,
             },
             held: false,
             armed: false,
             buttons: 0,
+            rt: false,
+            flicked: [false; 6],
             refused_seated: false,
         }
     }
@@ -230,12 +335,14 @@ impl PadJog {
         self.status
     }
 
-    /// 게임패드가 다시 붙어 이어 갈 때: 지금 누르고 있는 버튼은 누름으로 보지 않고, LT는 다시 쥐어야(스틱
-    /// 가운데) 움직인다. 종류, 기준, 빠르기는 그대로다.
+    /// 게임패드가 다시 붙어 이어 갈 때: 지금 누르고 있는 버튼과 RT는 누름으로 보지 않고, LT는 다시 쥐어야(스틱
+    /// 가운데) 움직인다. 종류, 기준, 모드와 단은 그대로다.
     pub fn forget(&mut self, pad: &PadState) {
         self.buttons = pad.buttons;
+        self.rt = pad.rt > DEADMAN;
         self.held = false;
         self.armed = false;
+        self.flicked = [false; 6];
         self.refused_seated = false;
     }
 
@@ -244,12 +351,16 @@ impl PadJog {
     pub fn update(&mut self, pad: &PadState, seated: bool, tool: &Mat3) -> Update {
         let pressed = pad.buttons & !self.buttons;
         self.buttons = pad.buttons;
+        let rt = pad.rt > DEADMAN;
+        let rt_pressed = rt && !self.rt;
+        self.rt = rt;
         let held = pad.lt > DEADMAN;
         let mut update = Update {
             command: Command::Hold,
             feels: Vec::new(),
             mark: pressed & button::A != 0,
             refused: None,
+            grip: false,
         };
         fn refuse(update: &mut Update, why: &'static str) {
             update.feels.push(Feel::Refused);
@@ -258,49 +369,37 @@ impl PadJog {
         if !held {
             self.held = false;
             self.armed = false;
+            self.flicked = [false; 6];
             self.refused_seated = false;
-            if pressed & button::Y != 0 {
-                self.status.kind = match self.status.kind {
-                    Kind::Cartesian => Kind::Joint,
-                    Kind::Joint => Kind::Cartesian,
-                };
-                update.feels.push(Feel::Count(self.status.kind.number()));
-            }
-            if pressed & button::X != 0 {
-                self.status.frame = match self.status.frame {
-                    Frame::Base => Frame::Tool,
-                    Frame::Tool => Frame::Base,
-                };
-                update.feels.push(Feel::Count(self.status.frame.number()));
-            }
-            if pressed & button::RB != 0 {
-                self.status.speed = self.status.speed.up();
-            }
-            if pressed & button::LB != 0 {
-                self.status.speed = self.status.speed.down();
-            }
-            if pressed & (button::RB | button::LB) != 0 {
-                let n = u8::try_from(self.status.speed.index() + 1).unwrap_or(1);
-                update.feels.push(Feel::Count(n));
-            }
+            self.change(pressed, &mut update);
             if pressed & button::HOME != 0 {
                 refuse(&mut update, "홈 자세로 가려면 LT를 쥔 채 홈 버튼을 누른다");
+            }
+            if rt_pressed {
+                refuse(&mut update, "그리퍼는 LT를 쥔 채 RT로 쥐고 편다");
             }
             if pressed & button::PLUS != 0 {
                 update.command = Command::Finish;
             }
             return update;
         }
-        // LT를 쥔 동안
-        if pressed & (button::Y | button::X | button::RB | button::LB) != 0 {
-            refuse(
-                &mut update,
-                "조그 종류, 기준, 빠르기는 LT를 뗀 동안에만 바꾼다",
-            );
+        // LT를 쥔 동안: 바꾸기는 스틱과 십자 키를 놓았을 때만 받는다 (미는 동안 쪽이나 빠르기가 바뀌지 않게).
+        // 처음에는 LT를 뗀 동안에만 받았는데, 2026-11-29 실물 조그에서 사용자가 쥔 물건을 정밀로 들다가 LT를 쥔 채
+        // −와 RB를 여섯 번 눌러 모두 받지 않았다
+        if pressed & CHANGES != 0 {
+            if centered(pad) {
+                self.change(pressed, &mut update);
+            } else {
+                refuse(
+                    &mut update,
+                    "조그 종류, 기준, 이동·정밀과 그 단은 스틱과 십자 키를 놓은 뒤 바꾼다",
+                );
+            }
         }
         if pressed & button::PLUS != 0 {
             refuse(&mut update, "조그를 끝내려면 LT를 뗀 뒤 +를 누른다");
         }
+        update.grip = rt_pressed;
         if pressed & button::HOME != 0 {
             update.command = Command::Home;
             return update;
@@ -327,51 +426,142 @@ impl PadJog {
             }
             return update;
         }
-        update.command = self.command(pad, tool);
+        update.command = match self.status.mode {
+            JogMode::Move => self.command(pad, tool),
+            JogMode::Step => self.step(pad, tool),
+        };
         update
     }
 
-    /// 스틱과 십자 키 → 관절 속도나 도구 끝점 속도.
-    fn command(&self, pad: &PadState, tool: &Mat3) -> Command {
-        let [linear, rotation, joint] = self.settings.speeds[self.status.speed.index()];
-        let (lx, ly) = (shape(pad.left[0]), shape(pad.left[1]));
-        let (rx, ry) = (shape(pad.right[0]), shape(pad.right[1]));
-        let (dx, dy) = (
-            f64::from(pad.dpad[0]) * DPAD_SHARE,
-            f64::from(pad.dpad[1]) * DPAD_SHARE,
-        );
-        match self.status.kind {
-            // 왼 스틱 가로 J1, 세로 J2, 오른 스틱 세로 J3, 가로 J6, 십자 키 세로 J4, 가로 J5 (0043). 쪽은
-            // [`JOINT_SIGNS`]다
-            Kind::Joint => {
-                let keys = [lx, ly, ry, dy, dx, rx];
-                Command::Joint(std::array::from_fn(|k| keys[k] * JOINT_SIGNS[k] * joint))
-            }
-            Kind::Cartesian => {
-                let (right, forward, up) = match self.status.frame {
-                    Frame::Base => {
-                        let (s, c) = self.settings.facing.sin_cos();
-                        ([s, -c, 0.0], [c, s, 0.0], [0.0, 0.0, 1.0])
-                    }
-                    Frame::Tool => {
-                        let column = |k: usize| [tool[0][k], tool[1][k], tool[2][k]];
-                        let z = column(2);
-                        (column(1), column(0), [-z[0], -z[1], -z[2]])
-                    }
-                };
-                let mut twist = [0.0; 6];
-                for k in 0..3 {
-                    // 왼 스틱: 오른쪽·왼쪽, 멀리·가까이. 오른 스틱 세로: 위·아래
-                    twist[k] = (lx * right[k] + ly * forward[k] + ry * up[k]) * linear;
-                    // 오른 스틱 가로: 끝점을 둔 채 수직축 둘레로 (오른쪽으로 밀면 위에서 볼 때 시계 방향).
-                    // 십자 키 세로: 앞뒤로 기울이기 (위를 누르면 도구 끝이 멀리), 가로: 좌우로 기울이기 (오른쪽을
-                    // 누르면 도구 끝이 오른쪽)
-                    twist[k + 3] = (-rx * up[k] + dy * right[k] - dx * forward[k]) * rotation;
-                }
-                Command::Tool(twist)
+    /// Y(관절 ↔ 직교), X(베이스 ↔ 도구), −(이동 ↔ 정밀), RB·LB(지금 모드의 단: 이동은 빠르기, 정밀은 걸음)를
+    /// 바꾸고 바뀐 상태의 순번만큼 떨 것을 더한다.
+    fn change(&mut self, pressed: u32, update: &mut Update) {
+        let status = &mut self.status;
+        if pressed & button::Y != 0 {
+            status.kind = match status.kind {
+                Kind::Cartesian => Kind::Joint,
+                Kind::Joint => Kind::Cartesian,
+            };
+            update.feels.push(Feel::Count(status.kind.number()));
+        }
+        if pressed & button::X != 0 {
+            status.frame = match status.frame {
+                Frame::Base => Frame::Tool,
+                Frame::Tool => Frame::Base,
+            };
+            update.feels.push(Feel::Count(status.frame.number()));
+        }
+        if pressed & button::MINUS != 0 {
+            status.mode = match status.mode {
+                JogMode::Move => JogMode::Step,
+                JogMode::Step => JogMode::Move,
+            };
+            update.feels.push(Feel::Count(status.mode.number()));
+        }
+        if pressed & button::RB != 0 {
+            match status.mode {
+                JogMode::Move => status.speed = status.speed.up(),
+                JogMode::Step => status.step = status.step.up(),
             }
         }
+        if pressed & button::LB != 0 {
+            match status.mode {
+                JogMode::Move => status.speed = status.speed.down(),
+                JogMode::Step => status.step = status.step.down(),
+            }
+        }
+        if pressed & (button::RB | button::LB) != 0 {
+            let index = match status.mode {
+                JogMode::Move => status.speed.index(),
+                JogMode::Step => status.step.index(),
+            };
+            update
+                .feels
+                .push(Feel::Count(u8::try_from(index + 1).unwrap_or(1)));
+        }
     }
+
+    /// 스틱과 십자 키 → 관절 속도나 도구 끝점 속도 (이동).
+    fn command(&self, pad: &PadState, tool: &Mat3) -> Command {
+        let [linear, rotation, joint] = self.settings.speeds[self.status.speed.index()];
+        let keys = [
+            shape(pad.left[0]),
+            shape(pad.left[1]),
+            shape(pad.right[0]),
+            shape(pad.right[1]),
+            f64::from(pad.dpad[0]) * DPAD_SHARE,
+            f64::from(pad.dpad[1]) * DPAD_SHARE,
+        ];
+        match self.status.kind {
+            Kind::Joint => Command::Joint(joint_keys(&keys, joint)),
+            Kind::Cartesian => Command::Tool(self.tool_keys(&keys, tool, linear, rotation)),
+        }
+    }
+
+    /// 정밀: 이번 박자에 툭 민 입력(스틱이 [`FLICK_ON`]을 넘음, 십자 키를 누름)마다 그 쪽으로 한 걸음. 한 걸음을 낸
+    /// 입력은 스틱이 [`FLICK_OFF`] 안으로 돌아오거나 십자 키를 놓아야 다시 걸음을 낸다. 민 것이 없으면 서 있는다.
+    fn step(&mut self, pad: &PadState, tool: &Mat3) -> Command {
+        let values = [
+            pad.left[0],
+            pad.left[1],
+            pad.right[0],
+            pad.right[1],
+            f64::from(pad.dpad[0]),
+            f64::from(pad.dpad[1]),
+        ];
+        let mut keys = [0.0; 6];
+        for (k, value) in values.iter().enumerate() {
+            if self.flicked[k] {
+                self.flicked[k] = value.abs() > FLICK_OFF;
+            } else if value.abs() >= FLICK_ON {
+                self.flicked[k] = true;
+                keys[k] = value.signum();
+            }
+        }
+        if keys == [0.0; 6] {
+            return Command::Hold;
+        }
+        let [linear, rotation, joint] = self.settings.steps[self.status.step.index()];
+        match self.status.kind {
+            Kind::Joint => Command::StepJoint(joint_keys(&keys, joint)),
+            Kind::Cartesian => Command::StepTool(self.tool_keys(&keys, tool, linear, rotation)),
+        }
+    }
+
+    /// 입력 [왼 가로, 왼 세로, 오른 가로, 오른 세로, 십자 가로, 십자 세로] → 도구 끝점의 [선, 돌림] (베이스 좌표계):
+    /// 선은 `linear`, 돌림은 `rotation`을 곱한다. 이동에서는 속도, 정밀에서는 한 걸음이다.
+    fn tool_keys(&self, keys: &[f64; 6], tool: &Mat3, linear: f64, rotation: f64) -> [f64; 6] {
+        let [lx, ly, rx, ry, dx, dy] = *keys;
+        let (right, forward, up) = match self.status.frame {
+            Frame::Base => {
+                let (s, c) = self.settings.facing.sin_cos();
+                ([s, -c, 0.0], [c, s, 0.0], [0.0, 0.0, 1.0])
+            }
+            Frame::Tool => {
+                let column = |k: usize| [tool[0][k], tool[1][k], tool[2][k]];
+                let z = column(2);
+                (column(1), column(0), [-z[0], -z[1], -z[2]])
+            }
+        };
+        let mut out = [0.0; 6];
+        for k in 0..3 {
+            // 왼 스틱: 오른쪽·왼쪽, 멀리·가까이. 오른 스틱 세로: 위·아래
+            out[k] = (lx * right[k] + ly * forward[k] + ry * up[k]) * linear;
+            // 오른 스틱 가로: 끝점을 둔 채 수직축 둘레로 (오른쪽으로 밀면 위에서 볼 때 시계 방향).
+            // 십자 키 세로: 앞뒤로 기울이기 (위를 누르면 도구 끝이 멀리), 가로: 좌우로 기울이기 (오른쪽을
+            // 누르면 도구 끝이 오른쪽)
+            out[k + 3] = (-rx * up[k] + dy * right[k] - dx * forward[k]) * rotation;
+        }
+        out
+    }
+}
+
+/// 입력 [왼 가로, 왼 세로, 오른 가로, 오른 세로, 십자 가로, 십자 세로] → 관절마다 `size`를 곱한 값: 왼 스틱 가로 J1,
+/// 세로 J2, 오른 스틱 세로 J3, 가로 J6, 십자 키 세로 J4, 가로 J5 (0043). 쪽은 [`JOINT_SIGNS`]다.
+fn joint_keys(keys: &[f64; 6], size: f64) -> [f64; 6] {
+    let [lx, ly, rx, ry, dx, dy] = *keys;
+    let order = [lx, ly, ry, dy, dx, rx];
+    std::array::from_fn(|k| order[k] * JOINT_SIGNS[k] * size)
 }
 
 // ===== 조그 중 부딪힘 막기 (0043의 5, 0041) =====
@@ -389,8 +579,18 @@ const APPROACH_MM: f32 = 0.01;
 /// 팔 자기 부품끼리는 이 거리 [mm] 안에서만 다가감을 본다 (느리게 하고 톡톡 떤다). 손목과 팔꿈치의 이웃 부품은
 /// 홈 자세에서 이미 10 ~ 15 mm다 (아래팔 ↔ 손목 2 몸통 10 mm, 손목 1 ↔ 플랜지 원판 11 mm, 손목 1 ↔ 그리퍼 몸통
 /// 15 mm): 30 mm 창으로 보니 2026-11-29 시뮬레이션 조그에서 손목과 팔꿈치를 조금만 움직여도 느려지며 267번
-/// 떨었다. 책상, 벽, 베이스 쪽(밖의 것)은 30 mm 창 그대로다. 서는 검사(여유)는 모든 짝이 같다
+/// 떨었다. 책상, 벽, 베이스 쪽(밖의 것)은 [`approach_window`]다. 서는 검사(여유)는 모든 짝이 같다
 pub const SELF_WINDOW_MM: f32 = 8.0;
+/// 책상, 벽, 베이스 쪽 창 [`WINDOW_MM`](30 mm)을 맞춘 도구 끝 빠르기 [m/s] (0043의 처음 빠름 30 mm/s)
+const WINDOW_SPEED: f64 = 0.03;
+
+/// 책상, 벽, 베이스 쪽에 다가갈 때 느려지기 시작하는 창 [mm]: 도구 끝 빠르기에 비례해 넓히고(끝 30 mm/s에서 30 mm),
+/// [`WINDOW_MM`]보다 좁히지 않는다. 빠르면 서는 길(반응 시간과 감속)이 길어, 같은 창이면 느려지기 전에 선다
+/// (2026-11-29 시뮬레이션: 60 mm/s로 책상 쪽으로 밀면 30 mm 창에서 톡 한 번 뒤 섰다).
+pub fn approach_window(kinematics: &Kinematics, q: &[f64; 6], qd: &[f64; 6]) -> f32 {
+    let speed = kinematics.tool_speed(q, qd);
+    ((f64::from(WINDOW_MM) * speed / WINDOW_SPEED) as f32).max(WINDOW_MM)
+}
 
 /// 지킴이가 본 것.
 #[derive(Debug, Clone, PartialEq)]
@@ -407,15 +607,24 @@ pub struct Watch {
 }
 
 /// 지금 자세 `q`에서 관절 속도 `qd`로 반응 시간만큼 더 가고 가속 한계로 서는 길 위의 자세들이 여유 안에 드는지,
-/// 30 mm 창 안에서 다가가는지 본다. 이미 여유 안에 있으면(예: 서고 난 자리) 멀어지는 쪽은 받는다.
+/// 창 `window` [mm] 안에서 다가가는지 본다 (창은 [`approach_window`]). 이미 여유 안에 있으면(예: 서고 난 자리)
+/// 멀어지는 쪽은 받는다.
 ///
 /// 다가가는지는 짝마다 본다: 가장 가까운 짝 하나만 보면, 움직여도 거리가 그대로인 짝(예: 손목 안의 두 부품,
 /// 11 mm)이 다가오는 책상을 가린다 (2026-11-29 시뮬레이션 시험에서 느려지지 않고 바로 섰다). 팔 자기 부품끼리는
 /// [`SELF_WINDOW_MM`] 안에서만 본다. 느리게 하는 몫은 다가가는 짝마다 (지금 거리 - 여유) / (그 짝의 창 - 여유)이고,
 /// 그 가운데 가장 작은 것이다.
-pub fn assess(model: &Model, q: &[f64; 6], qd: &[f64; 6], acceleration: f64, seq: u64) -> Watch {
-    let now = model.all_within(q, WINDOW_MM);
-    let nearest = now.iter().map(|(_, d)| *d).fold(WINDOW_MM, f32::min);
+pub fn assess(
+    model: &Model,
+    q: &[f64; 6],
+    qd: &[f64; 6],
+    acceleration: f64,
+    window: f32,
+    seq: u64,
+) -> Watch {
+    let window = window.max(WINDOW_MM);
+    let now = model.all_within(q, window);
+    let nearest = now.iter().map(|(_, d)| *d).fold(window, f32::min);
     let mut watch = Watch {
         seq,
         stop: None,
@@ -430,20 +639,20 @@ pub fn assess(model: &Model, q: &[f64; 6], qd: &[f64; 6], acceleration: f64, seq
     let margin = model.margin();
     // 다가가는 짝마다 느리게 할 몫 (지금 그 짝의 창 밖이던 짝은 보지 않는다)
     let closing = model
-        .all_within(&ahead, WINDOW_MM)
+        .all_within(&ahead, window)
         .iter()
         .filter_map(|(contact, later)| {
-            let window = if model.is_self(contact) {
+            let pair_window = if model.is_self(contact) {
                 SELF_WINDOW_MM
             } else {
-                WINDOW_MM
+                window
             };
             let before = now
                 .iter()
                 .find(|(known, _)| known == contact)
-                .map_or(WINDOW_MM, |(_, d)| *d);
-            (before < window && *later < before - APPROACH_MM)
-                .then(|| f64::from((before - margin) / (window - margin)))
+                .map_or(window, |(_, d)| *d);
+            (before < pair_window && *later < before - APPROACH_MM)
+                .then(|| f64::from((before - margin) / (pair_window - margin)))
         })
         .reduce(f64::min);
     watch.approaching = closing.is_some();
@@ -502,8 +711,8 @@ pub struct Guard {
     done: Vec<(u64, Result<String, String>)>,
 }
 
-/// 계산 스레드에 맡기는 일: 가장 최근의 (차례, 자세, 관절 속도)만 남긴다
-type Mailbox = Arc<Mutex<Option<(u64, [f64; 6], [f64; 6])>>>;
+/// 계산 스레드에 맡기는 일: 가장 최근의 (차례, 자세, 관절 속도, 창 [mm])만 남긴다
+type Mailbox = Arc<Mutex<Option<(u64, [f64; 6], [f64; 6], f32)>>>;
 
 enum GuardWork {
     Inline {
@@ -555,8 +764,8 @@ impl Guard {
                     }
                     let job = inbox.lock().ok().and_then(|mut slot| slot.take());
                     match job {
-                        Some((seq, q, qd)) => {
-                            let watch = assess(&model, &q, &qd, acceleration, seq);
+                        Some((seq, q, qd, window)) => {
+                            let watch = assess(&model, &q, &qd, acceleration, window, seq);
                             if let Ok(mut slot) = outbox.lock() {
                                 *slot = Some(watch);
                             }
@@ -584,18 +793,18 @@ impl Guard {
         }
     }
 
-    /// 지금 자세와 조그의 관절 속도를 맡긴다 (기다리지 않는다: 앞서 맡긴 것을 아직 보지 않았으면 새것으로 바꾼다).
-    /// 차례를 돌려준다.
-    pub fn watch(&mut self, q: &[f64; 6], qd: &[f64; 6]) -> u64 {
+    /// 지금 자세와 조그의 관절 속도, 다가갈 때의 창 [mm]([`approach_window`])을 맡긴다 (기다리지 않는다: 앞서 맡긴
+    /// 것을 아직 보지 않았으면 새것으로 바꾼다). 차례를 돌려준다.
+    pub fn watch(&mut self, q: &[f64; 6], qd: &[f64; 6], window: f32) -> u64 {
         self.seq += 1;
         match &mut self.work {
             GuardWork::Inline {
                 model,
                 acceleration,
-            } => self.latest = Some(assess(model, q, qd, *acceleration, self.seq)),
+            } => self.latest = Some(assess(model, q, qd, *acceleration, window, self.seq)),
             GuardWork::Thread { mailbox, .. } => {
                 if let Ok(mut slot) = mailbox.try_lock() {
-                    *slot = Some((self.seq, *q, *qd));
+                    *slot = Some((self.seq, *q, *qd, window));
                 }
             }
         }
@@ -691,6 +900,14 @@ enum Doing {
     },
     /// LT를 놓아 홈 자세로 가다 서는 중
     StoppingHome,
+    /// 정밀 조그의 한 걸음: 가는 길을 부딪힘 검사로 본다
+    CheckingStep { id: u64, goal: [f64; 6] },
+    /// 한 걸음의 궤적을 계산한다
+    PlanningStep { goal: [f64; 6] },
+    /// 한 걸음을 간다
+    MovingStep { goal: [f64; 6] },
+    /// LT를 놓아 걸음을 가다 서는 중
+    StoppingStep,
 }
 
 /// 조그 단계의 한 박자 결과.
@@ -723,6 +940,10 @@ pub struct JogSession {
     notes: Vec<String>,
     /// 지난 박자의 입력 (누름, LT, 다른 버튼 횟수, 움직이는 입력). 처음 박자는 기준으로만 쓴다
     seen: Option<Seen>,
+    /// 한 걸음을 가는 동안 받은 걸음 (더해 두었다가 이 걸음이 끝나면 간다)
+    pending: Option<Command>,
+    /// RT로 그리퍼를 움직이는 중: 쥐는 중이면 참, 펴는 중이면 거짓 (끝나면 알린다)
+    gripping: Option<bool>,
 }
 
 /// 기록할 입력의 지난 상태 ([`JogSession::note_inputs`]).
@@ -759,6 +980,8 @@ impl JogSession {
             ticks: 0,
             notes: Vec::new(),
             seen: None,
+            pending: None,
+            gripping: None,
         }
     }
 
@@ -771,6 +994,7 @@ impl JogSession {
     pub fn pause<B: ServoBus>(&mut self, run: &mut RunLoop<B>) {
         run.stop();
         self.doing = Doing::Jogging;
+        self.pending = None;
         self.guarded = None;
         self.refused_by_loop = false;
     }
@@ -828,8 +1052,9 @@ impl JogSession {
     /// 화면에 보일 첫 안내.
     pub fn intro(&self) -> String {
         format!(
-            "조그 ({}): LT를 쥔 채 스틱과 십자 키로 움직인다. LT를 뗀 채 Y 관절↔직교, X 베이스↔도구, RB·LB 빠르기, \
-             +는 조그 끝. LT를 쥔 채 홈 버튼은 홈 자세로. A는 지금 자세를 남긴다. B는 멈춤",
+            "조그 ({}): LT를 쥔 채 스틱과 십자 키로 움직인다 (정밀은 툭 밀 때마다 한 걸음). 스틱을 놓은 채 Y \
+             관절↔직교, X 베이스↔도구, − 이동↔정밀, RB·LB 빠르기나 걸음. LT를 쥔 채 RT는 그리퍼 쥐기·펴기, 홈 버튼은 \
+             홈 자세로. LT를 뗀 채 +는 조그 끝 (그리퍼를 닫고 쉬는 자세로). A는 지금 자세를 남긴다. B는 멈춤",
             self.shown.describe()
         )
     }
@@ -880,10 +1105,76 @@ impl JogSession {
         if update.mark {
             console.say(&mark_text(&kit.kinematics, &q));
         }
+        if update.grip {
+            self.toggle_gripper(run, console);
+        }
+        self.watch_gripper(run, console);
         let held = pad.lt > DEADMAN;
         match std::mem::replace(&mut self.doing, Doing::Jogging) {
             Doing::Jogging => {
                 return self.jog(run, console, kit, now, &q, on_shelf, update.command);
+            }
+            Doing::CheckingStep { id, goal } => {
+                self.queue_step(console, update.command);
+                if !held {
+                    self.drop_steps(console, "LT를 놓아 걸음을 그만둔다");
+                    return JogOutcome::Running;
+                }
+                match kit.guard.path_result(id) {
+                    None => self.doing = Doing::CheckingStep { id, goal },
+                    Some(Err(why)) => {
+                        self.refuse_step(console, &format!("그 걸음은 막혀 있다: {why}"));
+                    }
+                    Some(Ok(_)) => match planner.request(run.targets(), &goal, STEP_SPEED) {
+                        Ok(()) => self.doing = Doing::PlanningStep { goal },
+                        Err(e) => {
+                            self.refuse_step(console, &format!("걸음의 궤적을 맡기지 못했다: {e}"));
+                        }
+                    },
+                }
+            }
+            Doing::PlanningStep { goal } => {
+                self.queue_step(console, update.command);
+                // 맡긴 계산은 받아 둔다 (받지 않으면 다음 계산을 맡지 않는다)
+                match planner.poll() {
+                    None => self.doing = Doing::PlanningStep { goal },
+                    Some(Err(e)) => {
+                        self.refuse_step(console, &format!("걸음의 궤적을 만들지 못했다: {e}"));
+                    }
+                    Some(Ok(trajectory)) => {
+                        if !held {
+                            self.drop_steps(console, "LT를 놓아 걸음을 그만둔다");
+                        } else if let Err(e) = run.submit(trajectory) {
+                            self.refuse_step(console, &format!("그 걸음은 갈 수 없다: {e}"));
+                        } else {
+                            self.doing = Doing::MovingStep { goal };
+                        }
+                    }
+                }
+            }
+            Doing::MovingStep { goal } => {
+                self.queue_step(console, update.command);
+                if !held {
+                    run.stop();
+                    self.drop_steps(console, "LT를 놓아 걸음을 가다 섰다");
+                    self.doing = Doing::StoppingStep;
+                } else if *run.mode() != Mode::Holding {
+                    self.doing = Doing::MovingStep { goal };
+                } else if !same_pose(&q, &goal) {
+                    let why = run
+                        .resting()
+                        .map_or_else(String::new, |reason| format!(": {reason}"));
+                    self.pending = None;
+                    self.buzz(console, Buzz::End);
+                    console.say(&format!("걸음 끝에 닿기 전에 섰다{why}"));
+                } else if let Some(next) = self.pending.take() {
+                    self.start_step(console, kit, &q, next);
+                }
+            }
+            Doing::StoppingStep => {
+                if *run.mode() != Mode::Holding {
+                    self.doing = Doing::StoppingStep;
+                }
             }
             Doing::CheckingHome { id, waypoints } => {
                 if !held {
@@ -968,9 +1259,22 @@ impl JogSession {
         command: Command,
     ) -> JogOutcome {
         let qd = match command {
+            Command::StepJoint(_) | Command::StepTool(_) => {
+                self.halt(run);
+                self.queue_step(console, command);
+                if let Some(next) = self.pending.take() {
+                    self.start_step(console, kit, q, next);
+                }
+                return JogOutcome::Running;
+            }
             Command::Finish => {
                 if *run.mode() == Mode::Jogging {
                     self.halt(run);
+                    return JogOutcome::Running;
+                }
+                if let Some(why) = self.gripper_busy(run) {
+                    self.buzz(console, Buzz::Refuse);
+                    console.say(why);
                     return JogOutcome::Running;
                 }
                 return JogOutcome::Finish;
@@ -1005,7 +1309,8 @@ impl JogSession {
             let leads = run.leads();
             let ahead: [f64; 6] =
                 std::array::from_fn(|k| q[k] + leads.get(k).copied().unwrap_or(0.0));
-            self.last_seq = kit.guard.watch(&ahead, &qd);
+            let window = approach_window(&kit.kinematics, q, &qd);
+            self.last_seq = kit.guard.watch(&ahead, &qd, window);
         }
         let watch = kit.guard.latest().cloned();
         if let Some(after) = self.guarded {
@@ -1083,6 +1388,161 @@ impl JogSession {
             }
         }
     }
+
+    /// 정밀 조그의 걸음을 받는다: 아주 짧게 톡 떨고(눈으로 보기 어려운 작은 걸음도 받은 것을 손으로 안다) 기록에
+    /// 남기고, 가는 중인 걸음 뒤에 갈 걸음에 더한다. 걸음이 아니면 아무것도 하지 않는다.
+    fn queue_step(&mut self, console: &mut dyn Console, command: Command) {
+        if !matches!(command, Command::StepJoint(_) | Command::StepTool(_)) {
+            return;
+        }
+        let add = |a: [f64; 6], b: [f64; 6]| std::array::from_fn(|k| a[k] + b[k]);
+        let next = match (self.pending.take(), command) {
+            (Some(Command::StepJoint(a)), Command::StepJoint(b)) => Command::StepJoint(add(a, b)),
+            (Some(Command::StepTool(a)), Command::StepTool(b)) => Command::StepTool(add(a, b)),
+            (_, step) => step,
+        };
+        self.buzz(console, Buzz::Tick);
+        self.notes.push(step_text(&command));
+        self.pending = Some(next);
+    }
+
+    /// 가려던 걸음을 그만둔다 (화면에 까닭을 쓴다).
+    fn drop_steps(&mut self, console: &mut dyn Console, why: &str) {
+        self.pending = None;
+        console.say(why);
+    }
+
+    /// 걸음을 갈 수 없다: 길게 두 번 떨고, 기다리던 걸음도 버린다.
+    fn refuse_step(&mut self, console: &mut dyn Console, why: &str) {
+        self.pending = None;
+        self.buzz(console, Buzz::Refuse);
+        console.say(why);
+    }
+
+    /// 지금 목표 `q`에서 한 걸음을 떠난다: 도착 자세를 내고(직교는 지금 각에 가까운 IK 해) 가는 길을 지킴이에 맡긴다.
+    fn start_step(
+        &mut self,
+        console: &mut dyn Console,
+        kit: &mut JogKit,
+        q: &[f64; 6],
+        step: Command,
+    ) {
+        let goal: [f64; 6] = match step {
+            Command::StepJoint(delta) => std::array::from_fn(|k| q[k] + delta[k]),
+            Command::StepTool(delta) => match kit.kinematics.moved_tool(q, &delta) {
+                Some(goal) if goal.iter().zip(q).all(|(a, b)| (a - b).abs() <= STEP_JUMP) => goal,
+                _ => {
+                    self.refuse_step(
+                        console,
+                        "이 자세에서는 그 걸음을 풀지 못한다 (팔이 닿지 않거나 특이 자세 가까이). 관절 조그로 옮긴다",
+                    );
+                    return;
+                }
+            },
+            _ => return,
+        };
+        let id = kit.guard.check_path(vec![*q, goal]);
+        self.doing = Doing::CheckingStep { id, goal };
+    }
+
+    /// RT: 그리퍼가 다 열려 있으면 쥐고(닿을 때까지 닫아 정한 힘으로 버틴다), 아니면 다 연다.
+    fn toggle_gripper<B: ServoBus>(&mut self, run: &mut RunLoop<B>, console: &mut dyn Console) {
+        let (Some((width, _)), Some(max)) = (run.gripper(), run.gripper_max_width()) else {
+            self.buzz(console, Buzz::Refuse);
+            console.say(
+                "그리퍼가 없다 (로봇 설정에 없거나, 닫은 자리를 재지 않았거나, 순서가 켜지 않았다)",
+            );
+            return;
+        };
+        let close = width >= max - OPEN_WITHIN_MM;
+        match run.grip(if close { 0.0 } else { max }) {
+            Ok(()) => {
+                self.gripping = Some(close);
+                let text = if close {
+                    "그리퍼를 쥔다"
+                } else {
+                    "그리퍼를 편다"
+                };
+                self.notes.push(text.to_owned());
+                console.say(text);
+            }
+            Err(e) => {
+                self.buzz(console, Buzz::Refuse);
+                console.say(&format!("그리퍼를 움직이지 못했다: {e}"));
+            }
+        }
+    }
+
+    /// 조그를 끝내지(+) 않을 그리퍼의 까닭: 물건을 쥐고 있다(쥔 채 쉬는 자세로 가면 부딪힘 검사가 그 물건을 모른다),
+    /// 또는 RT로 움직이는 중이다 (잡을지 모른다).
+    fn gripper_busy<B: ServoBus>(&self, run: &RunLoop<B>) -> Option<&'static str> {
+        if self.gripping.is_some() {
+            return Some("그리퍼가 움직이는 중이다: 다 움직인 뒤 +를 누른다");
+        }
+        match run.gripper() {
+            Some((_, Grip::Grasped(_))) => Some(
+                "그리퍼가 물건을 쥐고 있다: 내려놓고 LT를 쥔 채 RT로 편 뒤 +를 누른다 (쥔 채 쉬는 자세로 가면 부딪힘 \
+                 검사가 그 물건을 모른다)",
+            ),
+            _ => None,
+        }
+    }
+
+    /// RT로 움직인 그리퍼가 끝나면 알린다: 잡았으면 짧게 한 번, 빈손으로 닫혔으면 길게 한 번 떤다.
+    fn watch_gripper<B: ServoBus>(&mut self, run: &RunLoop<B>, console: &mut dyn Console) {
+        let Some(closing) = self.gripping else {
+            return;
+        };
+        let text = match run.gripper() {
+            None => {
+                self.gripping = None;
+                return;
+            }
+            Some((_, Grip::Moving | Grip::Idle)) => return,
+            Some((_, Grip::Grasped(width))) => {
+                self.buzz(console, Buzz::Count(1));
+                format!("그리퍼: 잡았다 (열림 폭 {width:.1} mm)")
+            }
+            Some((_, Grip::Reached(width))) if closing => {
+                self.buzz(console, Buzz::End);
+                format!("그리퍼: 빈손으로 닫혔다 (열림 폭 {width:.1} mm)")
+            }
+            Some((_, Grip::Reached(width))) => format!("그리퍼: 폈다 (열림 폭 {width:.1} mm)"),
+        };
+        self.gripping = None;
+        self.notes.push(text.clone());
+        console.say(&text);
+    }
+}
+
+/// 기록에 남길 걸음 한 줄 (예: "걸음 J1 +0.1°", "걸음 끝점 y +0.5 mm", "걸음 끝점 돌림 z -0.5°").
+fn step_text(step: &Command) -> String {
+    let signed = |v: f64| format!("{:+.1}", v + 0.0);
+    let parts: Vec<String> = match step {
+        Command::StepJoint(delta) => delta
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.abs() > 1e-12)
+            .map(|(k, v)| format!("J{} {}°", k + 1, signed(v.to_degrees())))
+            .collect(),
+        Command::StepTool(delta) => {
+            let axes = ["x", "y", "z"];
+            let mut parts: Vec<String> = (0..3)
+                .filter(|&k| delta[k].abs() > 1e-12)
+                .map(|k| format!("끝점 {} {} mm", axes[k], signed(delta[k] * 1e3)))
+                .collect();
+            parts.extend((0..3).filter(|&k| delta[k + 3].abs() > 1e-12).map(|k| {
+                format!(
+                    "끝점 돌림 {} {}°",
+                    axes[k],
+                    signed(delta[k + 3].to_degrees())
+                )
+            }));
+            parts
+        }
+        _ => Vec::new(),
+    };
+    format!("걸음 {}", parts.join(", "))
 }
 
 /// 직교 조그에서 지킴이에 맡길 관절 속도를 셀 때의 감쇠 (실행 루프와 같다)
@@ -1134,9 +1594,14 @@ mod tests {
 
     const HOME_TOOL: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
 
-    /// 로봇 설정의 처음 값 (0043): 책상 앞에서 팔을 보고, 느림 5 mm/s·3°/s·관절 2°/s
+    /// 0043의 값: 책상 앞에서 팔을 보고, 이동 느림 10 mm/s·5°/s·관절 5°/s, 정밀 작게 0.5 mm·0.5°·관절 0.1°
     fn settings() -> JogSettings {
         JogSettings::default()
+    }
+
+    /// 이동 느림의 [직선, 돌림, 관절] 빠르기
+    fn slow() -> [f64; 3] {
+        settings().speeds[0]
     }
 
     fn held(f: impl FnOnce(&mut PadState)) -> PadState {
@@ -1189,16 +1654,13 @@ mod tests {
         // 민 채 LT를 쥐면 움직이지 않는다
         let update = jog.update(&held(pushed), false, &HOME_TOOL);
         assert_eq!(update.command, Command::Hold);
-        // 가운데로 돌아왔다가 밀면 움직인다: 느림의 관절 2°/s로 J1
+        // 가운데로 돌아왔다가 밀면 움직인다: 이동 느림의 관절 빠르기로 J1
         assert_eq!(
             joint(&jog.update(&held(|_| {}), false, &HOME_TOOL)),
             [0.0; 6]
         );
         let v = joint(&jog.update(&held(pushed), false, &HOME_TOOL));
-        assert!(
-            close(&v, &[2f64.to_radians(), 0.0, 0.0, 0.0, 0.0, 0.0]),
-            "{v:?}"
-        );
+        assert!(close(&v, &[slow()[2], 0.0, 0.0, 0.0, 0.0, 0.0]), "{v:?}");
         // LT를 놓으면 선다
         assert_eq!(jog.update(&pad, false, &HOME_TOOL).command, Command::Hold);
     }
@@ -1218,7 +1680,7 @@ mod tests {
             false,
             &HOME_TOOL,
         ));
-        let s = 2f64.to_radians();
+        let s = slow()[2];
         assert!(
             close(&v, &[s, s, -s, -s / 3.0, -s / 3.0, -s]),
             "{:?}",
@@ -1226,9 +1688,10 @@ mod tests {
         );
     }
 
-    /// 종류, 기준, 빠르기는 LT를 뗀 동안에만 바뀌고 순번만큼 떤다. LT를 쥔 채 누르면 길게 두 번.
+    /// 종류, 기준, 빠르기는 스틱과 십자 키를 놓은 동안 바뀌고(LT를 쥔 채로도) 순번만큼 떤다. LT를 쥐고 미는 동안
+    /// 누르면 길게 두 번.
     #[test]
-    fn modes_change_only_while_lt_is_released() {
+    fn modes_change_only_while_no_stick_is_pushed() {
         let mut jog = PadJog::new(settings());
         let press = |jog: &mut PadJog, buttons: u32, lt: f64| {
             let pad = PadState {
@@ -1256,12 +1719,188 @@ mod tests {
         assert_eq!(press(&mut jog, button::RB, 0.0).feels, [Feel::Count(3)]);
         assert_eq!(jog.status().speed, Speed::Fast);
         assert_eq!(press(&mut jog, button::LB, 0.0).feels, [Feel::Count(2)]);
-        // LT를 쥔 채 누르면 받지 않는다
-        let update = press(&mut jog, button::Y, 1.0);
+        // LT를 쥐고 스틱을 미는 동안 누르면 받지 않는다
+        jog.update(&held(|_| {}), false, &HOME_TOOL);
+        let update = jog.update(
+            &held(|pad| {
+                pad.left[0] = 1.0;
+                pad.buttons = button::Y;
+            }),
+            false,
+            &HOME_TOOL,
+        );
         assert_eq!(update.feels, [Feel::Refused]);
         assert!(update.refused.is_some());
         assert_eq!(jog.status().kind, Kind::Cartesian);
-        assert_eq!(jog.status().describe(), "직교 조그 (도구 기준), 보통");
+        assert_eq!(jog.status().describe(), "직교 조그 (도구 기준), 이동 보통");
+        // 스틱을 놓으면 LT를 쥔 채로도 받는다
+        jog.update(&held(|_| {}), false, &HOME_TOOL);
+        assert_eq!(press(&mut jog, button::Y, 1.0).feels, [Feel::Count(2)]);
+        assert_eq!(jog.status().kind, Kind::Joint);
+    }
+
+    /// −는 이동과 정밀을 바꾸고(이동 1, 정밀 2번 떤다), RB·LB는 지금 모드의 단을 바꾼다: 이동은 빠르기, 정밀은 걸음.
+    /// 두 단은 따로 남는다. 스틱을 놓고 있으면 LT를 쥔 채로도 받는다.
+    #[test]
+    fn minus_switches_move_and_step_and_rb_lb_change_its_level() {
+        let mut jog = PadJog::new(settings());
+        let press = |jog: &mut PadJog, buttons: u32, lt: f64| {
+            let update = jog.update(
+                &PadState {
+                    buttons,
+                    lt,
+                    ..PadState::default()
+                },
+                false,
+                &HOME_TOOL,
+            );
+            jog.update(
+                &PadState {
+                    lt,
+                    ..PadState::default()
+                },
+                false,
+                &HOME_TOOL,
+            );
+            update
+        };
+        assert_eq!(press(&mut jog, button::RB, 0.0).feels, [Feel::Count(2)]);
+        assert_eq!(jog.status().speed, Speed::Normal);
+        assert_eq!(press(&mut jog, button::MINUS, 0.0).feels, [Feel::Count(2)]);
+        assert_eq!(jog.status().mode, JogMode::Step);
+        assert_eq!(jog.status().describe(), "관절 조그, 정밀 작게");
+        assert_eq!(press(&mut jog, button::RB, 0.0).feels, [Feel::Count(2)]);
+        assert_eq!(press(&mut jog, button::RB, 0.0).feels, [Feel::Count(3)]);
+        assert_eq!(press(&mut jog, button::LB, 0.0).feels, [Feel::Count(2)]);
+        assert_eq!(jog.status().step, StepSize::Medium);
+        assert_eq!(jog.status().speed, Speed::Normal, "이동의 단은 그대로다");
+        // LT를 쥔 채(스틱은 놓고): 받는다
+        assert_eq!(press(&mut jog, button::MINUS, 1.0).feels, [Feel::Count(1)]);
+        assert_eq!(jog.status().describe(), "관절 조그, 이동 보통");
+        assert_eq!(press(&mut jog, button::RB, 1.0).feels, [Feel::Count(3)]);
+        assert_eq!(jog.status().speed, Speed::Fast);
+    }
+
+    /// 정밀: 스틱을 툭 밀면 한 걸음이고, 밀고 있어도 더 가지 않는다. 가운데 쪽으로 돌아와야 다음 걸음이다. LT를 쥘
+    /// 때 기울어 있으면 가운데로 돌아올 때까지 받지 않는다.
+    #[test]
+    fn a_flick_is_one_step_until_the_stick_comes_back() {
+        let mut jog = PadJog::new(settings());
+        let switch = PadState {
+            buttons: button::MINUS,
+            ..PadState::default()
+        };
+        jog.update(&switch, false, &HOME_TOOL);
+        jog.update(&PadState::default(), false, &HOME_TOOL);
+        let small = settings().steps[0][2];
+        let stick = |value: f64| held(move |pad| pad.left[0] = value);
+        // 민 채 LT를 쥐면 받지 않는다
+        assert_eq!(
+            jog.update(&stick(1.0), false, &HOME_TOOL).command,
+            Command::Hold
+        );
+        jog.update(&stick(0.0), false, &HOME_TOOL);
+        // 반을 넘기기 전에는 서 있다
+        assert_eq!(
+            jog.update(&stick(0.4), false, &HOME_TOOL).command,
+            Command::Hold
+        );
+        let first = jog.update(&stick(0.6), false, &HOME_TOOL).command;
+        assert_eq!(first, Command::StepJoint([small, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        for value in [1.0, 0.6, 0.3, 0.9] {
+            assert_eq!(
+                jog.update(&stick(value), false, &HOME_TOOL).command,
+                Command::Hold,
+                "{value}: 가운데 쪽으로 돌아오지 않았다"
+            );
+        }
+        jog.update(&stick(0.2), false, &HOME_TOOL);
+        // 반대쪽으로: J1 -
+        assert_eq!(
+            jog.update(&stick(-0.8), false, &HOME_TOOL).command,
+            Command::StepJoint([-small, 0.0, 0.0, 0.0, 0.0, 0.0])
+        );
+    }
+
+    /// 정밀: 십자 키는 누를 때마다 한 걸음(이동의 1/3 몫 없이), 직교 조그는 이동과 같은 쪽으로 정한 거리와 각만큼이다.
+    #[test]
+    fn dpad_presses_and_cartesian_flicks_are_steps() {
+        let mut jog = PadJog::new(settings());
+        for buttons in [button::MINUS, button::RB] {
+            jog.update(
+                &PadState {
+                    buttons,
+                    ..PadState::default()
+                },
+                false,
+                &HOME_TOOL,
+            );
+            jog.update(&PadState::default(), false, &HOME_TOOL);
+        }
+        let [linear, rotation, joint] = settings().steps[1];
+        jog.update(&held(|_| {}), false, &HOME_TOOL);
+        // 십자 키 위: J4 +
+        let up = held(|pad| pad.dpad[1] = 1);
+        assert_eq!(
+            jog.update(&up, false, &HOME_TOOL).command,
+            Command::StepJoint([0.0, 0.0, 0.0, joint, 0.0, 0.0])
+        );
+        assert_eq!(jog.update(&up, false, &HOME_TOOL).command, Command::Hold);
+        jog.update(&held(|_| {}), false, &HOME_TOOL);
+        assert_eq!(
+            jog.update(&up, false, &HOME_TOOL).command,
+            Command::StepJoint([0.0, 0.0, 0.0, joint, 0.0, 0.0])
+        );
+        // 직교로 바꿔(LT를 뗀 채 Y) 오른 스틱 위(+z)와 십자 키 위(+y 둘레로 기울이기)
+        jog.update(&PadState::default(), false, &HOME_TOOL);
+        jog.update(
+            &PadState {
+                buttons: button::Y,
+                ..PadState::default()
+            },
+            false,
+            &HOME_TOOL,
+        );
+        jog.update(&PadState::default(), false, &HOME_TOOL);
+        jog.update(&held(|_| {}), false, &HOME_TOOL);
+        let Command::StepTool(step) = jog
+            .update(&held(|pad| pad.right[1] = 0.9), false, &HOME_TOOL)
+            .command
+        else {
+            panic!("직교 걸음이 아니다");
+        };
+        assert!(close(&step, &[0.0, 0.0, linear, 0.0, 0.0, 0.0]), "{step:?}");
+        jog.update(&held(|_| {}), false, &HOME_TOOL);
+        let Command::StepTool(step) = jog.update(&up, false, &HOME_TOOL).command else {
+            panic!("직교 걸음이 아니다");
+        };
+        assert!(
+            close(&step, &[0.0, 0.0, 0.0, 0.0, rotation, 0.0]),
+            "{step:?}"
+        );
+    }
+
+    /// RT는 LT를 쥔 채 누를 때만 그리퍼를 쥐거나 편다 (누를 때 한 번). LT 없이 누르면 길게 두 번 떤다.
+    #[test]
+    fn rt_grips_only_while_lt_is_held() {
+        let mut jog = PadJog::new(settings());
+        let rt = |lt: f64, rt: f64| PadState {
+            lt,
+            rt,
+            ..PadState::default()
+        };
+        let update = jog.update(&rt(0.0, 1.0), false, &HOME_TOOL);
+        assert!(!update.grip);
+        assert_eq!(update.feels, [Feel::Refused]);
+        jog.update(&rt(0.0, 0.0), false, &HOME_TOOL);
+        assert!(jog.update(&rt(1.0, 1.0), false, &HOME_TOOL).grip);
+        assert!(
+            !jog.update(&rt(1.0, 1.0), false, &HOME_TOOL).grip,
+            "누를 때 한 번"
+        );
+        jog.update(&rt(1.0, 0.0), false, &HOME_TOOL);
+        // 선반에 앉아 있어도 그리퍼는 받는다
+        assert!(jog.update(&rt(1.0, 1.0), true, &HOME_TOOL).grip);
     }
 
     /// 홈 버튼은 LT를 쥔 채, +는 LT를 뗀 채 누를 때만 받는다. A는 언제든 자세를 남긴다.
@@ -1338,8 +1977,7 @@ mod tests {
         };
         press(&mut jog, button::Y); // 직교
         jog.update(&held(|_| {}), false, &HOME_TOOL);
-        let lin = 5e-3;
-        let rot = 3f64.to_radians();
+        let [lin, rot, _] = slow();
         /// (미는 입력, 나올 도구 끝점 속도)
         type Case = (fn(&mut PadState), [f64; 6]);
         let cases: [Case; 6] = [
@@ -1382,6 +2020,6 @@ mod tests {
         let turned: Mat3 = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
         jog.update(&held(|_| {}), false, &turned);
         let v = tool(&jog.update(&held(|p| p.left[0] = 1.0), false, &turned));
-        assert!(close(&v, &[5e-3, 0.0, 0.0, 0.0, 0.0, 0.0]), "{v:?}");
+        assert!(close(&v, &[slow()[0], 0.0, 0.0, 0.0, 0.0, 0.0]), "{v:?}");
     }
 }
