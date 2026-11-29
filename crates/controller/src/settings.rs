@@ -30,6 +30,10 @@ pub const RAD_PER_STEP: f64 = TAU / STEPS_PER_TURN as f64;
 /// 목표 앞당김의 가장 큰 값 [s] (로봇 설정의 `lead_s`와 시험 값). 7.5°/s에서 뒤처짐이 목표 속도의 0.14 ~ 0.21초
 /// 몫이었다 (2026-11-29, 0042): 그만큼 받는다. 크면 서보가 궤적을 앞서 간다 (J3는 0.15초에서 앞섰다)
 pub const MAX_LEAD_S: f64 = 0.3;
+/// 출발 밀어 주기의 가장 큰 빠르기 [°/s] (로봇 설정의 `sag_breakaway_deg_s`와 시험 값). 서보가 늦게 따라와 관절이
+/// 움직였다고 알기까지 몇 박자가 들고(2026-11-29 실물 J2는 7박자), 그동안 아는 마찰의 끝까지 옮긴다: 30°/s면
+/// 박자마다 3.4칸이다
+pub const MAX_SAG_BREAKAWAY_DEG_S: f64 = 30.0;
 
 /// 서보 값의 끝. 위치 모드는 0~4095 안에서 움직인다.
 const MAX_RAW: f64 = (STEPS_PER_TURN - 1) as f64;
@@ -51,7 +55,7 @@ pub struct Settings {
     pub boundary_clearance: f64,
     /// 실행 루프의 기준값 (0032)
     pub run_loop: LoopSettings,
-    /// 팔의 기구학 (0009, 0033)
+    /// 팔의 기구학 (0009, 0033). 지금 단 도구의 끝점(`[tool]`)도 여기에 있다 (0044의 4)
     pub kinematics: Kinematics,
     /// 관절 번호 순
     pub joints: Vec<Joint>,
@@ -62,6 +66,34 @@ pub struct Settings {
     pub poses: BTreeMap<String, [f64; 6]>,
     /// 부딪힘 검사 (0041). 형상은 로봇 설정 옆의 `collision/`에 있다
     pub collision: Option<CollisionSettings>,
+    /// 게임패드 조그 (0043). 없으면 [`JogSettings::default`]
+    pub jog: JogSettings,
+}
+
+/// 게임패드 조그 (docs/decisions/0043-gamepad-jog.md): 사람이 팔을 보는 방향과 단마다 빠르기. 펜던트의 설치 설정을
+/// 만들면 사람이 서는 쪽은 그리로 옮긴다 (0044의 3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JogSettings {
+    /// 사람이 팔을 보는 방향 [rad]: 베이스 x에서 z 둘레로 잰 각. 직교 조그(베이스 기준)의 왼쪽·오른쪽·멀리·가까이가 이
+    /// 방향 기준이다
+    pub facing: f64,
+    /// 단(느림, 보통, 빠름)마다 [직선 m/s, 돌림 rad/s, 관절 rad/s]
+    pub speeds: [[f64; 3]; 3],
+}
+
+impl Default for JogSettings {
+    /// 0043의 처음 값: 책상 앞(+x)에 서서 팔(-x)을 본다. 느림 5 mm/s·3°/s·관절 2°/s, 보통 15·10·8, 빠름 30·20·20
+    fn default() -> Self {
+        Self {
+            facing: std::f64::consts::PI,
+            speeds: [[5.0, 3.0, 2.0], [15.0, 10.0, 8.0], [30.0, 20.0, 20.0]].map(jog_speeds),
+        }
+    }
+}
+
+/// 빠르기 표의 한 줄 [mm/s, °/s, °/s] → [m/s, rad/s, rad/s]
+fn jog_speeds([linear, rotation, joint]: [f64; 3]) -> [f64; 3] {
+    [linear * 1e-3, rotation.to_radians(), joint.to_radians()]
 }
 
 /// 부딪힘 검사의 기준 (docs/decisions/0041-collision-checking.md).
@@ -130,6 +162,9 @@ pub struct LoopSettings {
     pub sag_gain: f64,
     /// 처짐 보정의 최대 크기 [rad]
     pub sag_max: f64,
+    /// 출발 밀어 주기 [rad/s]: 움직이기 시작한 관절이 목표를 따라오지 못하면 보정을 그쪽으로 움직여 섰을 때의
+    /// 보정까지 이 빠르기로 옮기고(아직 모르면 밀지 않는다), 관절이 움직이면 멈춘다. 0이면 끈다 (0032, 0042)
+    pub sag_breakaway: f64,
     /// 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다. 0이면 끈다 (0032, 0042)
     pub lead: f64,
     /// 관절의 가속 한계 [rad/s²] (관절 이동, 조그, 직선 이동, 정지)
@@ -374,12 +409,32 @@ impl Settings {
                 None
             }
         };
+        let tool = match &file.tool {
+            None => [0.0; 3],
+            Some(tool) if tool.tcp_mm.iter().all(|v| v.is_finite()) => {
+                tool.tcp_mm.map(|v| v * 1e-3)
+            }
+            Some(tool) => {
+                problems.push(format!(
+                    "tool.tcp_mm에 수가 아닌 값이 있다: {:?}",
+                    tool.tcp_mm
+                ));
+                [0.0; 3]
+            }
+        };
         let kinematics = match file.kinematics.check() {
-            Ok(kinematics) => Some(kinematics),
+            Ok(kinematics) => Some(kinematics.with_tool(tool)),
             Err(problem) => {
                 problems.push(problem);
                 None
             }
+        };
+        let jog = match &file.jog {
+            None => JogSettings::default(),
+            Some(jog) => jog.check(run_loop.as_ref()).unwrap_or_else(|found| {
+                problems.extend(found);
+                JogSettings::default()
+            }),
         };
 
         let mut models: BTreeMap<&str, Vec<(Register, i32)>> = BTreeMap::new();
@@ -449,6 +504,7 @@ impl Settings {
             gripper,
             poses,
             collision,
+            jog,
         })
     }
 
@@ -479,7 +535,16 @@ impl Settings {
         )];
         let r = &self.run_loop;
         let sag = if r.sag_gain > 0.0 {
-            format!("이득 {}/s, 최대 {}", r.sag_gain, deg(r.sag_max))
+            let breakaway = if r.sag_breakaway > 0.0 {
+                format!("출발 밀어 주기 {}/s", deg(r.sag_breakaway))
+            } else {
+                "출발 밀어 주기 꺼짐".to_owned()
+            };
+            format!(
+                "이득 {}/s, 최대 {}, {breakaway}",
+                r.sag_gain,
+                deg(r.sag_max)
+            )
         } else {
             "꺼짐".to_owned()
         };
@@ -543,6 +608,31 @@ impl Settings {
                 f64::from(gripper.joint.torque_limit.unwrap_or_default()) / 10.0
             ));
         }
+        let tcp = self
+            .kinematics
+            .tool()
+            .map(|v| (v * 1e4).round() / 10.0 + 0.0);
+        let speeds: Vec<String> = self
+            .jog
+            .speeds
+            .iter()
+            .map(|[linear, rotation, joint]| {
+                format!(
+                    "{} mm/s·{}/s·관절 {}/s",
+                    (linear * 1e4).round() / 10.0,
+                    deg(*rotation),
+                    deg(*joint)
+                )
+            })
+            .collect();
+        lines.push(format!(
+            "도구 끝점: 플랜지에서 ({}, {}, {}) mm | 조그: 사람이 보는 방향 {}, 빠르기 {}",
+            tcp[0],
+            tcp[1],
+            tcp[2],
+            deg(self.jog.facing),
+            speeds.join(" / ")
+        ));
         lines.join("\n") + "\n"
     }
 }
@@ -568,6 +658,74 @@ struct SettingsFile {
     #[serde(default)]
     poses: BTreeMap<String, [f64; 6]>,
     collision: Option<CollisionFile>,
+    tool: Option<ToolFile>,
+    jog: Option<JogFile>,
+}
+
+/// 지금 단 도구 (0043의 4, 0044의 4).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolFile {
+    /// 끝점(TCP): 플랜지 좌표계에서 본 위치 [mm]
+    tcp_mm: [f64; 3],
+}
+
+/// 게임패드 조그 (0043).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JogFile {
+    facing_deg: f64,
+    /// 단마다 [직선 mm/s, 돌림 °/s, 관절 °/s]
+    speeds: [[f64; 3]; 3],
+}
+
+impl JogFile {
+    /// 수가 맞는지, 빠르기가 0보다 크고 실행 루프의 한계(손끝 속도, 손끝 돌림, 관절 속도) 안인지 본다.
+    fn check(&self, limits: Option<&LoopSettings>) -> Result<JogSettings, Vec<String>> {
+        let mut problems = Vec::new();
+        if !self.facing_deg.is_finite() {
+            problems.push(format!("jog.facing_deg가 수가 아니다: {}", self.facing_deg));
+        }
+        let speeds = self.speeds.map(jog_speeds);
+        let names = ["직선", "돌림", "관절"];
+        for (level, row) in speeds.iter().enumerate() {
+            for (k, value) in row.iter().enumerate() {
+                if !(value.is_finite() && *value > 0.0) {
+                    problems.push(format!(
+                        "jog.speeds의 {}번째 단 {}은 0보다 크다: {}",
+                        level + 1,
+                        names[k],
+                        self.speeds[level][k]
+                    ));
+                }
+            }
+            if let Some(limits) = limits {
+                let caps = [
+                    limits.max_tool_speed,
+                    limits.max_tool_rotation,
+                    limits.max_speed,
+                ];
+                for (k, (value, cap)) in row.iter().zip(caps).enumerate() {
+                    if *value > cap * (1.0 + 1e-9) {
+                        problems.push(format!(
+                            "jog.speeds의 {}번째 단 {}({})이 실행 루프의 한계보다 크다",
+                            level + 1,
+                            names[k],
+                            self.speeds[level][k]
+                        ));
+                    }
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(JogSettings {
+                facing: self.facing_deg.to_radians(),
+                speeds,
+            })
+        } else {
+            Err(problems)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -727,6 +885,7 @@ struct LoopFile {
     voltage_warn_v: f64,
     sag_gain_per_s: f64,
     sag_max_deg: f64,
+    sag_breakaway_deg_s: f64,
     lead_s: f64,
     max_acceleration_deg_s2: f64,
     max_jerk_deg_s3: f64,
@@ -783,6 +942,12 @@ impl LoopFile {
                 self.lead_s
             ));
         }
+        if !(0.0..=MAX_SAG_BREAKAWAY_DEG_S).contains(&self.sag_breakaway_deg_s) {
+            problems.push(format!(
+                "run_loop.sag_breakaway_deg_s는 0 ~ {MAX_SAG_BREAKAWAY_DEG_S}다: {}",
+                self.sag_breakaway_deg_s
+            ));
+        }
         if self.temperature_rest_c <= self.temperature_warn_c {
             problems.push(format!(
                 "run_loop.temperature_rest_c({})는 temperature_warn_c({})보다 높다",
@@ -800,6 +965,7 @@ impl LoopFile {
             voltage_warn: self.voltage_warn_v,
             sag_gain: self.sag_gain_per_s,
             sag_max: self.sag_max_deg.to_radians(),
+            sag_breakaway: self.sag_breakaway_deg_s.to_radians(),
             lead: self.lead_s,
             max_acceleration: self.max_acceleration_deg_s2.to_radians(),
             max_jerk: self.max_jerk_deg_s3.to_radians(),
@@ -1111,6 +1277,7 @@ temperature_rest_c = 55
 voltage_warn_v = 11.0
 sag_gain_per_s = 0
 sag_max_deg = 3
+sag_breakaway_deg_s = 0
 lead_s = 0
 max_acceleration_deg_s2 = 60
 max_jerk_deg_s3 = 300

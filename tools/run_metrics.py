@@ -25,8 +25,20 @@ python3로도 돈다 (기록을 PC로 받기 전에 본다).
   목표에 닿은 뒤 다시 벗어난 양 가운데 큰 것이다 (2026-11-28 첫 측정에서 다가가는 움직임을 5 ~ 7칸 헌팅으로 셌다).
   드물게(1 % 미만) 읽힌 값은 튄 값으로 거른다 (처음 전원의 어깨 버티기에서 J2가 4초에 한 박자만 한 칸 더 읽혔다).
   기준: 1칸 안.
+- 흔들림: 같은 고르게 가는 구간에서 읽은 위치의 2차 맞춤을 뺀 나머지에 한(Hann) 창을 씌워, 1.2 ~ 12 Hz에서 가장 센
+  주파수와 그 크기(진폭). 움직이기마다 낸다. 2026-11-29 기록에서 J1이 무른 서보 위에서 흔들렸는데(P 16에서 2.6 ~
+  2.9 Hz, P를 올리면 빨라졌다), 떨림의 0.2초 이동 평균이 그 흔들림의 일부를 따라가 지워서 떨림과 섰다 뛰기로는 크기를
+  보지 못했다 (0042). 기준은 없다: 설정끼리 견준다.
 - 넘침: 움직임이 끝난 뒤 버티는 동안, 움직이던 쪽으로 목표와 자리 잡은 위치 가운데 먼 쪽을 넘은 가장 큰 양 (두 박자
-  넘게 이어진 것. 처짐이 움직이던 쪽이면 처짐은 넘침에 넣지 않는다). 기준: 2칸 안.
+  넘게 이어진 것. 처짐이 움직이던 쪽이면 처짐은 넘침에 넣지 않는다). 2초보다 짧게 버텨 자리 잡은 위치를 모르면 목표를
+  넘은 양 그대로다. 기준: 2칸 안.
+- 지나쳐 선 뒤 돌아오기: 움직이던 쪽으로 2칸 넘게(두 박자 넘게) 지나쳐 섰으면, 멈춘 때부터 목표의 1칸 안으로
+  돌아오기까지의 시간 (버티는 동안 못 돌아오면 못 돌아온 것으로 센다). 2026-11-29 확인 판의 J4는 2칸 지나쳐 선 뒤
+  5.5초 만에 툭 돌아왔는데, 넘침은 그 자리를 처짐으로 보아 0칸으로 셌다 (0042). 기준은 없다.
+- 자리 잡기: 움직임이 끝난 뒤(움직이기 단계의 끝, 조그에서 목표가 0.5초 넘게 선 곳) 읽은 위치가 목표의 1칸 안에 들어
+  0.3초 머물기까지의 시간, 그리고 그 첫 1초 동안 위치가 2칸 넘게 되돌아간 번수(오감, 1칸 오르내림은 세지 않는다).
+  처짐과 헌팅은 버티기의 1초 뒤부터 보아서, 멈춘 직후의 떨림은 이것으로 본다 (2026-11-29 첫 실물 조그에서 빠름의
+  J1이 멈춘 뒤 1초 안에 3 ~ 5번 오갔다, 0043). 기준은 아직 없다: 다음 실물 조그에서 사람이 느낀 것과 맞춰 정한다.
 - 열과 부하: 온도(처음 1초와 끝 1초의 가운데 값, 1초 가운데 값의 가장 큰 것: 한두 박자씩 튀어 읽히는 값을 거른다),
   |부하|의 평균(관절 하나만 움직일 때, 버틸 때)과 가장 큰 값. 기준은 없다: 첫 기록과 견주어 눈에 띄게 늘었는지 본다.
 
@@ -41,6 +53,7 @@ import argparse
 import csv
 import itertools
 import json
+import math
 import statistics
 import sys
 import tomllib
@@ -65,7 +78,15 @@ STEADY_SHARE = (
 )
 STALL_TICKS = 5  # 섰다 뛰기: 읽은 위치가 이만큼(박자) 넘게 그대로이고
 STALL_STEPS = 3  # 그동안 목표가 이만큼(칸) 넘게 갔다
-HOLDING, MOVING = 0, 1  # 기록의 mode 칸
+SETTLED_STEPS = 1  # 자리 잡기: 읽은 위치가 목표에서 이만큼(칸) 안에
+SETTLED_HOLD_S = 0.3  # 이만큼 머물면 자리 잡았다
+TURN_STEPS = 2  # 오감: 위치가 이만큼(칸) 넘게 되돌아가면 한 번
+JOG_STILL_S = 0.5  # 조그에서 목표가 이만큼 넘게 서 있으면 멈춘 것이다
+SHAKE_HZ = (1.2, 12.0)  # 흔들림을 찾는 주파수 [Hz]
+SHAKE_STEP_HZ = 0.1  # 흔들림을 찾는 간격 [Hz]
+SHAKE_ROWS = 100  # 흔들림은 고르게 가는 구간이 이만큼(박자) 넘을 때만 본다
+PAST_STEPS = 2  # 지나쳐 선 뒤 돌아오기: 움직이던 쪽으로 이만큼(칸) 넘게 지나쳐 선 것
+HOLDING, MOVING, JOGGING = 0, 1, 3  # 기록의 mode 칸
 GRIPPER = "gripper"  # 그리퍼는 온도와 부하만 본다
 
 # 통과 기준 [칸, 섰다 뛰기는 번] (0042)
@@ -127,8 +148,15 @@ class JointMetrics:
     )  # 빠르기 → 움직이기마다 [s]
     lag: dict[float, list[float]] = field(default_factory=dict)  # 빠르기 → 박자마다 |차이|
     lag_all: int = 0  # 모든 움직이기에서 가장 큰 |차이|
+    # 빠르기 → 움직이기마다 (가장 센 주파수 [Hz], 크기 [칸])
+    shakes: dict[float, list[tuple[float, float]]] = field(default_factory=dict)
     holds: list[tuple[str, float, float]] = field(default_factory=list)  # (단계, 처짐, 헌팅)
     overshoots: list[tuple[str, float]] = field(default_factory=list)  # (단계, 넘침)
+    # (단계, 지나쳐 선 뒤 1칸 안으로 돌아오기까지 [s]): 버티는 동안 못 돌아오면 inf
+    late_returns: list[tuple[str, float]] = field(default_factory=list)
+    # (단계, 자리 잡기까지 [s]): STOP_S 안에 못 들면 inf
+    settles: list[tuple[str, float]] = field(default_factory=list)
+    stop_turns: list[tuple[str, int]] = field(default_factory=list)  # (단계, 멈춘 뒤 1초 안 오감)
     temperature: tuple[float, float, float] | None = None  # 처음, 끝, 가장 높은 것 [°C]
     load_moving: list[int] = field(default_factory=list)  # |부하| [0.1 %]
     load_holding: list[int] = field(default_factory=list)
@@ -295,6 +323,155 @@ def lasting_peak(values: list[int]) -> int:
     return max(min(a, b) for a, b in itertools.pairwise(values))
 
 
+def turns(values: list[int], threshold: int = TURN_STEPS) -> int:
+    """값이 한쪽으로 간 뒤 `threshold`칸 넘게 되돌아간 번수 (그보다 작은 오르내림은 세지 않는다)."""
+    count = 0
+    way = 0  # 지금 가는 쪽 (처음 threshold칸 갈 때까지는 모른다)
+    extreme = values[0] if values else 0  # 그쪽으로 가장 멀리 간 값
+    for value in values[1:]:
+        if way == 0:
+            if abs(value - extreme) >= threshold:
+                way = 1 if value > extreme else -1
+                extreme = value
+        elif (value - extreme) * way > 0:
+            extreme = value
+        elif abs(value - extreme) >= threshold:
+            count += 1
+            way = -way
+            extreme = value
+    return count
+
+
+def settling(
+    t: list[float], errors: list[int], positions: list[int], stopped: int, still: list[int]
+) -> tuple[float | None, int | None]:
+    """멈춘 박자 `stopped` 뒤 목표가 서 있는 박자들 `still`에서: 위치가 목표의 1칸 안에 들어 SETTLED_HOLD_S 동안
+    머물기 시작한 때까지의 시간 [s] (STOP_S를 다 보고도 못 들면 inf, 보기 전에 `still`이 끝나면 None)과 첫 SETTLE_S
+    동안의 오감 (그만큼 보지 못하면 None)."""
+    hold = round(SETTLED_HOLD_S * 100)
+    seconds: float | None = None
+    for i, k in enumerate(still):
+        span = still[i : i + hold]
+        if len(span) < hold:
+            break
+        if all(abs(errors[n]) <= SETTLED_STEPS for n in span):
+            seconds = t[k] - t[stopped]
+            break
+    if seconds is None and still and t[still[-1]] - t[stopped] >= STOP_S - 0.05:
+        seconds = float("inf")
+    first = [positions[k] for k in still if t[k] - t[stopped] <= SETTLE_S]
+    covered = bool(still) and t[still[-1]] - t[stopped] >= SETTLE_S - 0.05
+    return seconds, (turns([positions[stopped], *first]) if covered else None)
+
+
+def late_return(
+    t: list[float], errors: list[int], way: int, stopped: int, still: list[int]
+) -> float | None:
+    """멈춘 박자 `stopped` 뒤 버티는 박자들 `still`에서, 움직이던 쪽(`way`)으로 PAST_STEPS칸 넘게(두 박자 넘게)
+    지나쳐 섰으면 목표의 1칸 안으로 돌아오기까지의 시간 [s] (못 돌아오면 inf). 지나치지 않았으면 None."""
+    values = [errors[k] * way for k in still]
+    first = next(
+        (i for i, (a, b) in enumerate(itertools.pairwise(values)) if min(a, b) >= PAST_STEPS),
+        None,
+    )
+    if first is None:
+        return None
+    for k in still[first:]:
+        if abs(errors[k]) <= SETTLED_STEPS:
+            return t[k] - t[stopped]
+    return float("inf")
+
+
+def solve3(a: list[list[float]], b: list[float]) -> list[float]:
+    """3 × 3 연립 방정식 (가우스 소거, 부분 피벗)."""
+    m = [[*row, value] for row, value in zip(a, b, strict=True)]
+    for col in range(3):
+        pivot = max(range(col, 3), key=lambda r: abs(m[r][col]))
+        m[col], m[pivot] = m[pivot], m[col]
+        for r in range(col + 1, 3):
+            f = m[r][col] / m[col][col]
+            for c in range(col, 4):
+                m[r][c] -= f * m[col][c]
+    x = [0.0, 0.0, 0.0]
+    for r in (2, 1, 0):
+        x[r] = (m[r][3] - sum(m[r][c] * x[c] for c in range(r + 1, 3))) / m[r][r]
+    return x
+
+
+def shake(t: list[float], positions: list[int], part: range) -> tuple[float, float] | None:
+    """고르게 가는 구간의 흔들림: 읽은 위치에서 2차 맞춤을 뺀 나머지에 한(Hann) 창을 씌워 SHAKE_HZ 안에서 가장 센
+    주파수 [Hz]와 그 크기(진폭) [칸]. 구간이 SHAKE_ROWS박자보다 짧으면 None."""
+    n = len(part)
+    if n < SHAKE_ROWS:
+        return None
+    xs = [t[k] - t[part.start] for k in part]
+    mid = statistics.fmean(xs)
+    us = [x - mid for x in xs]
+    ys = [float(positions[k]) for k in part]
+    powers = [sum(u**p for u in us) for p in range(5)]
+    sums = [sum(y * u**p for y, u in zip(ys, us, strict=True)) for p in range(3)]
+    a = solve3([powers[0:3], powers[1:4], powers[2:5]], sums)
+    window = [0.5 - 0.5 * math.cos(2 * math.pi * i / (n - 1)) for i in range(n)]
+    weighted = [
+        (y - (a[0] + a[1] * u + a[2] * u * u)) * w for y, u, w in zip(ys, us, window, strict=True)
+    ]
+    total = sum(window)
+    best = (0.0, -1.0)
+    for i in range(round((SHAKE_HZ[1] - SHAKE_HZ[0]) / SHAKE_STEP_HZ) + 1):
+        hz = SHAKE_HZ[0] + i * SHAKE_STEP_HZ
+        w = 2 * math.pi * hz
+        re = sum(v * math.cos(w * x) for v, x in zip(weighted, xs, strict=True))
+        im = sum(v * math.sin(w * x) for v, x in zip(weighted, xs, strict=True))
+        size = 2 * math.hypot(re, im) / total
+        if size > best[1]:
+            best = (round(hz, 1), size)
+    return best
+
+
+def note_settling(
+    m: JointMetrics,
+    label: str,
+    t: list[float],
+    errors: list[int],
+    positions: list[int],
+    stopped: int,
+    still: list[int],
+) -> None:
+    """멈춘 뒤의 자리 잡기와 오감을 지표에 더한다 (볼 만큼 서 있지 않았으면 더하지 않는다)."""
+    seconds, turned = settling(t, errors, positions, stopped, still)
+    if seconds is not None:
+        m.settles.append((label, seconds))
+    if turned is not None:
+        m.stop_turns.append((label, turned))
+
+
+def jog_stops(m: JointMetrics, segment: Segment, t: list[float], e: list[int], s: Series) -> None:
+    """조그 단계에서 관절의 목표가 0.3초 동안 MOVED_STEPS 넘게 간 뒤 JOG_STILL_S 넘게 선 곳마다 자리 잡기를 본다.
+    이름은 `<단계> <시각>s`다."""
+    reference = s.reference
+    k = segment.start + 30
+    while k < segment.end:
+        stopped = (
+            reference[k] == reference[k - 1] != reference[k - 2]
+            and abs(reference[k - 1] - reference[k - 30]) >= MOVED_STEPS
+        )
+        if not stopped:
+            k += 1
+            continue
+        still = []
+        n = k
+        while n < segment.end and reference[n] == reference[k] and t[n] - t[k] <= STOP_S:
+            still.append(n)
+            n += 1
+        if t[still[-1]] - t[k] >= JOG_STILL_S:
+            note_settling(m, f"{segment.label} {t[k]:.1f}s", t, e, s.position, k - 1, still)
+        k = n
+
+
+def seconds_text(value: float) -> str:
+    return f"{value:.2f}초" if value != float("inf") else f"{STOP_S:g}초 넘음"
+
+
 def windows(t: list[float], first: int, last: int) -> list[tuple[int, int]]:
     """[first, last] 안의 1초 창들 [i, j). 끝을 넘는 마지막 창은 버린다."""
     out: list[tuple[int, int]] = []
@@ -386,6 +563,9 @@ def judge_motion(
         return
     residual = [e[k] - average[k] for k in part]
     m.judder_std.setdefault(speed, []).append(statistics.pstdev(residual))
+    found = shake(t, s.position, part)
+    if found is not None:
+        m.shakes.setdefault(speed, []).append(found)
     m.steady_s[speed] = m.steady_s.get(speed, 0.0) + t[part[-1]] - t[part[0]]
     m.stalls[speed] = m.stalls.get(speed, 0) + count_stalls(s, part)
     for i, j in windows(t, part.start, part.stop - 1):
@@ -438,11 +618,20 @@ def analyze(record: Record) -> dict[str, JointMetrics]:
                 while k < len(t) and modes[k] == HOLDING and t[k] - t[last] <= STOP_S:
                     stop.append(k)
                     k += 1
-                settled = [k for k in stop if t[k] - t[last] >= SETTLE_S]
-                if len(settled) * 2 < len(stop) or not settled:
-                    continue  # 자리 잡은 뒤를 볼 만큼 버티지 않았다
-                rest = statistics.median(e[k] * way for k in settled)
+                note_settling(m, segment.label, t, e, s.position, last, stop)
+                if not stop:
+                    continue
+                returned = late_return(t, e, way, last, stop)
+                if returned is not None:
+                    m.late_returns.append((segment.label, returned))
                 peak = lasting_peak([e[k] * way for k in stop])
+                settled = [k for k in stop if t[k] - t[last] >= SETTLE_S]
+                # 자리 잡은 뒤를 볼 만큼 버티지 않았으면 처짐을 가르지 못해 목표를 넘은 양 그대로다
+                rest = (
+                    0.0
+                    if len(settled) * 2 < len(stop) or not settled
+                    else statistics.median(e[k] * way for k in settled)
+                )
                 m.overshoots.append((segment.label, max(0.0, peak - max(rest, 0.0))))
         elif segment.kind == "hold":
             settled = [
@@ -459,6 +648,10 @@ def analyze(record: Record) -> dict[str, JointMetrics]:
                 hunting = back_and_forth([e[k] for k in settled])
                 metrics[name].holds.append((segment.label, float(sag), hunting))
                 metrics[name].load_holding.extend(abs(s.load[k]) for k in settled)
+        elif segment.kind == "jog":
+            for name, s in record.servos.items():
+                if name != GRIPPER:
+                    jog_stops(metrics[name], segment, t, errors[name], s)
     for name, s in record.servos.items():
         temperature = s.temperature
         if len(temperature) >= READING_ROWS:
@@ -576,6 +769,13 @@ def report(record: Record, metrics: dict[str, JointMetrics]) -> list[str]:
                 f"표준편차 가장 큰 {worst:.2f}칸, 1초 폭 가장 큰 {max(widths, default=0.0):.1f}칸, "
                 f"섰다 뛰기 {stalls}번 {judged}"
             )
+        for speed, found in sorted(m.shakes.items()):
+            sizes = [size for _, size in found]
+            hz = statistics.median(hz for hz, _ in found)
+            lines.append(
+                f"  흔들림 {speed_text(speed)}: {len(found)}번, 크기 가운데 "
+                f"{statistics.median(sizes):.2f}칸 ({hz:.1f} Hz), 가장 큰 {max(sizes):.2f}칸"
+            )
         for speed, delays in sorted(m.start_delays.items()):
             lines.append(
                 f"  출발 지연 {speed_text(speed)}: 가운데 {statistics.median(delays):.2f}초, "
@@ -604,6 +804,29 @@ def report(record: Record, metrics: dict[str, JointMetrics]) -> list[str]:
                 f"  넘침: {len(m.overshoots)}번, 가장 큰 {worst:.1f}칸 "
                 f"{verdict(worst, LIMITS['overshoot'])}"
             )
+        if m.late_returns:
+            values = [value for _, value in m.late_returns]
+            never = sum(1 for value in values if value == float("inf"))
+            back = [value for value in values if value != float("inf")]
+            latest = f", 가장 늦은 {max(back):.2f}초" if back else ""
+            lines.append(
+                f"  지나쳐 선 뒤 돌아오기: {len(values)}번{latest}"
+                + (f" (버티는 동안 못 돌아온 것 {never}번)" if never else "")
+            )
+        if m.settles:
+            values = [value for _, value in m.settles]
+            never = sum(1 for value in values if value == float("inf"))
+            lines.append(
+                f"  자리 잡기: {len(values)}번, 가운데 {seconds_text(statistics.median(values))}, "
+                f"가장 긴 {seconds_text(max(values))}"
+                + (f" ({STOP_S:g}초 안에 못 든 것 {never}번)" if never else "")
+            )
+        if m.stop_turns:
+            counts = [count for _, count in m.stop_turns]
+            lines.append(
+                f"  멈춘 뒤 1초 안 오감: {len(counts)}번 가운데 오간 것 "
+                f"{sum(1 for c in counts if c)}번, 가장 많은 {max(counts)}번"
+            )
         parts = []
         if m.temperature:
             start, end, peak = m.temperature
@@ -630,13 +853,38 @@ def summary(m: JointMetrics) -> dict[str, Any]:
         "lag_all_max_deg": m.lag_all * STEP_DEG,
         "holds": [{"step": label, "sag": sag, "hunting": hunt} for label, sag, hunt in m.holds],
         "overshoots": [{"step": label, "overshoot": value} for label, value in m.overshoots],
+        "shake_size": {
+            str(s): statistics.median(size for _, size in v) for s, v in sorted(m.shakes.items())
+        },
+        "shake_hz": {
+            str(s): statistics.median(hz for hz, _ in v) for s, v in sorted(m.shakes.items())
+        },
         "load_peak_percent": m.load_peak / 10,
     }
+    if m.late_returns:
+        # 버티는 동안 못 돌아온 것(inf)은 JSON에 null로 쓴다
+        out["late_returns"] = [
+            {"step": label, "seconds": None if value == float("inf") else value}
+            for label, value in m.late_returns
+        ]
+        out["late_return_never"] = sum(1 for _, value in m.late_returns if value == float("inf"))
+        back = [value for _, value in m.late_returns if value != float("inf")]
+        if back:
+            out["late_return_max_s"] = max(back)
     if m.holds:
         out["sag_max"] = max((abs(sag) for _, sag, _ in m.holds), default=0.0)
         out["hunting_max"] = max(hunt for _, _, hunt in m.holds)
     if m.overshoots:
         out["overshoot_max"] = max(value for _, value in m.overshoots)
+    if m.settles:
+        values = [value for _, value in m.settles]
+        # STOP_S 안에 못 든 것(inf)은 JSON에 null로 쓴다
+        finite = lambda value: None if value == float("inf") else value  # noqa: E731
+        out["settles"] = [{"step": label, "seconds": finite(value)} for label, value in m.settles]
+        out["settle_median_s"] = finite(statistics.median(values))
+        out["settle_max_s"] = finite(max(values))
+    if m.stop_turns:
+        out["stop_turns_max"] = max(count for _, count in m.stop_turns)
     if m.temperature:
         start, end, peak = m.temperature
         out["temperature_c"] = {"start": start, "end": end, "peak": peak}
@@ -700,6 +948,9 @@ def compare(records: list[Record], summaries: list[dict[str, dict[str, Any]]]) -
             stalls = per_speed("stalls", speed, "{:.0f}번", LIMITS["stalls"])
             row(name, f"섰다 뛰기 {float(speed):g}°/s", stalls)
         for speed in speeds:
+            size = per_speed("shake_size", speed, "{:.2f}칸")
+            row(name, f"흔들림 크기 가운데 {float(speed):g}°/s", size)
+        for speed in speeds:
             delay = per_speed("start_delay_max_s", speed, "{:.2f}초")
             row(name, f"출발 지연 가장 큰 {float(speed):g}°/s", delay)
         for speed in speeds:
@@ -713,6 +964,32 @@ def compare(records: list[Record], summaries: list[dict[str, dict[str, Any]]]) -
         row(name, "처짐 가장 큰", judged("sag_max", LIMITS["sag"], 1))
         row(name, "헌팅 가장 큰", judged("hunting_max", LIMITS["hunting"], 0))
         row(name, "넘침 가장 큰", judged("overshoot_max", LIMITS["overshoot"], 1))
+        row(
+            name,
+            "지나쳐 선 뒤 돌아오기",
+            lambda v: (
+                f"{len(v['late_returns'])}번, 가장 늦은 {v.get('late_return_max_s', 0.0):.2f}초, "
+                f"못 돌아온 것 {v['late_return_never']}번"
+                if "late_returns" in v
+                else None
+            ),
+        )
+
+        def settle(key: str) -> Callable[[dict[str, Any]], str | None]:
+            def cell(v: dict[str, Any]) -> str | None:
+                if key not in v:
+                    return None
+                return seconds_text(float("inf") if v[key] is None else v[key])
+
+            return cell
+
+        row(name, "자리 잡기 가운데", settle("settle_median_s"))
+        row(name, "자리 잡기 가장 긴", settle("settle_max_s"))
+        row(
+            name,
+            "멈춘 뒤 오감 가장 많은",
+            lambda v: f"{v['stop_turns_max']}번" if "stop_turns_max" in v else None,
+        )
         row(
             name,
             "온도 오름",

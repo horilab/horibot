@@ -2,6 +2,7 @@
 
 import csv
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -179,6 +180,18 @@ def test_metrics_of_a_known_record(tmp_path: Path) -> None:
     # 넘침: 3칸 넘어갔다 (한 박자 7칸은 거른다). 두 번째 움직이기는 곧바로 선다
     assert j1.overshoots[0] == ("1-move", 3.0)
     assert ("3-move", 0.0) in j1.overshoots
+    # 흔들림: ±1칸 네모 떨림(5 Hz)의 첫 고조파는 4/π칸이다
+    [(hz, size)] = j1.shakes[7.5]
+    assert hz == pytest.approx(5.0)
+    assert size == pytest.approx(4 / 3.141592653589793, rel=0.05)
+    # 지나쳐 선 뒤 돌아오기: 3칸 넘어간 첫 움직이기는 멈추고 0.32초에 1칸 안으로 돌아왔다
+    assert j1.late_returns == [("1-move", pytest.approx(0.32, abs=1e-6))]
+    assert j2.late_returns == []
+    # 자리 잡기: 첫 움직이기는 넘어갔다가 0.3초 뒤에 1칸 안에 든다 (마지막 움직인 박자에서 0.32초). 그동안 오른 뒤
+    # 4칸 되돌아간 것이 한 번이고, 1칸 오르내림은 세지 않는다. 두 번째 움직이기는 다음 박자에 바로 든다
+    assert [label for label, _ in j1.settles] == ["1-move", "3-move"]
+    assert [value for _, value in j1.settles] == pytest.approx([0.32, 0.01], abs=1e-6)
+    assert j1.stop_turns == [("1-move", 1), ("3-move", 0)]
     # 온도: 튄 76 °C는 거르고 30 → 32. 부하: 움직일 때 10 %, 버틸 때 5 %, 가장 큰 30 %
     assert j1.temperature == (30.0, 32.0, 32.0)
     assert sum(j1.load_moving) / len(j1.load_moving) == 100
@@ -190,6 +203,11 @@ def test_metrics_of_a_known_record(tmp_path: Path) -> None:
         "처짐: 버티기 2번, 가장 큰 +0.09° (1.0칸) 통과",
         "헌팅: 가장 큰 1칸 통과",
         "넘침: 2번, 가장 큰 3.0칸 넘음",
+        "흔들림 7.5°/s: 1번, 크기 가운데 1.30칸 (5.0 Hz), 가장 큰 1.30칸",
+        "지나쳐 선 뒤 돌아오기: 1번, 가장 늦은 0.32초",
+        "자리 잡기: 2번,",
+        "가장 긴 0.32초",
+        "멈춘 뒤 1초 안 오감: 2번 가운데 오간 것 1번, 가장 많은 1번",
         "온도 30 → 32 °C",
         "시험 값: 없음 (지금 설정)",
         "서보 값(시험 값을 쓰기 전): j1 P32 D32 I0 가속11",
@@ -231,6 +249,71 @@ def test_runs_are_compared_against_the_first(
     found = json.loads(out.read_text(encoding="utf-8"))
     assert found["tried"]["trial"]["written"]["j1"]["p_gain"]["trial"] == 48
     assert found["base"]["joints"]["j1"]["overshoot_max"] == 3.0
+
+
+def test_turns_count_only_returns_beyond_the_threshold() -> None:
+    # 6까지 오른 뒤 5칸 내려가고(한 번), 1에서 4칸 오른다(두 번). 1칸 오르내림은 세지 않는다
+    assert rm.turns([0, 3, 6, 4, 1, 2, 5, 5]) == 2
+    assert rm.turns([0, 1, 0, 1, 0, 1]) == 0
+    assert rm.turns([10, 10, 10]) == 0
+
+
+def test_jog_stops_are_found_where_the_target_rests() -> None:
+    """조그에서 목표가 1칸/박자로 1초 가다 선다. 위치는 3칸 뒤에서 따라가다, 선 뒤 4칸 넘어갔다가 1칸 모자란
+    자리로 돌아와 선다."""
+    count = 300
+    t = [k * 0.01 for k in range(count)]
+    target = [min(k, 100) for k in range(count)]
+    reference = target[:1] + target[:-1]
+    position = []
+    for k in range(count):
+        if k <= 101:
+            position.append(reference[k] - 3)
+        elif k < 120:
+            position.append(104)
+        elif k < 140:
+            position.append(99)
+        else:
+            position.append(100)
+    series = rm.Series(
+        position=position,
+        reference=reference,
+        load=[0] * count,
+        temperature=[30] * count,
+        direction=1,
+    )
+    errors = [p - r for p, r in zip(position, reference, strict=True)]
+    m = rm.JointMetrics()
+    rm.jog_stops(m, rm.Segment("3-jog", 3, "jog", 0, count), t, errors, series)
+    # 목표가 선 박자(1.02초)의 앞 박자부터 1칸 안에 든 120번째 박자까지 0.19초, 넘어갔다 돌아온 것이 한 번
+    assert [label for label, _ in m.settles] == ["3-jog 1.0s"]
+    assert m.settles[0][1] == pytest.approx(0.19, abs=1e-6)
+    assert m.stop_turns == [("3-jog 1.0s", 1)]
+
+
+def test_a_joint_that_stops_past_the_target_is_timed_until_it_comes_back() -> None:
+    # 2026-11-29 확인 판의 J4처럼 멈춘 뒤 2칸 지나친 채 5초 서 있다가 돌아온다 (0042)
+    t = [k * 0.01 for k in range(700)]
+    errors = [2] * 500 + [0] * 200
+    still = list(range(1, 700))
+    assert rm.late_return(t, errors, 1, 0, still) == pytest.approx(5.0)
+    # 그사이 다음 움직이기가 시작하면 못 돌아온 것이다
+    assert rm.late_return(t, errors, 1, 0, list(range(1, 400))) == float("inf")
+    # 1칸 넘어간 것과, 움직이던 쪽의 반대로(모자라게) 선 것은 지나친 것이 아니다
+    assert rm.late_return(t, [1] * 700, 1, 0, still) is None
+    assert rm.late_return(t, errors, -1, 0, still) is None
+
+
+def test_shake_finds_the_strongest_frequency_and_its_size() -> None:
+    # J1이 고르게 가며 2.7 Hz, ±2칸으로 흔들린다 (읽은 위치는 칸 단위). 2차 맞춤이 고르게 가는 몫을 뺀다
+    t = [k * 0.01 for k in range(300)]
+    positions = [round(100 + 50 * x + 3 * x * x + 2 * math.sin(2 * math.pi * 2.7 * x)) for x in t]
+    found = rm.shake(t, positions, range(300))
+    assert found is not None
+    hz, size = found
+    assert hz == pytest.approx(2.7, abs=0.15)
+    assert size == pytest.approx(2.0, abs=0.3)
+    assert rm.shake(t, positions, range(50)) is None, "구간이 짧으면 보지 않는다"
 
 
 def test_hunting_counts_back_and_forth_but_not_a_one_way_approach() -> None:

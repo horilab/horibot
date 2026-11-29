@@ -13,7 +13,9 @@
 //!   과부하 비트가 켜지고, 힘을 빼는 조건(19)에 과부하가 있으면 힘(부하)이 보호 뒤 토크(34)로 줄어 토크를
 //!   껐다 켤 때까지 목표로 가지 않는다. 토크 스위치와 토크 한도 값은 그대로다. [`FakeServo::set_voltage`]는
 //!   입력 전압 범위 밖에서 전압 비트를 켠다 (토크와 통신은 그대로다).
-//! - `sag`만큼 짐에 눌려 목표보다 처진 자리에서 선다 (처짐 보정 시험).
+//! - `sag`만큼 짐에 눌려 목표보다 처진 자리에서 선다 (처짐 보정 시험). `stiction`과 `kinetic`으로 마찰을 받고,
+//!   `response_delay`만큼 앞에 쓴 목표를 따라 늦게 움직인다 (출발 밀어 주기 시험: 실물은 목표가 바뀐 뒤 첫 칸까지
+//!   5 ~ 7박자였다. 늦음 없이 흉내 낸 시험은 실물 확인 판의 넘침 둘을 잡지 못했다, 2026-11-29).
 //! - 응답 없음, 깨진 응답, 잘린 응답, 상태 바이트의 오류 비트, 같은 ID 둘, 포트 오류를 일부러 낸다.
 //! - 가짜 포트는 기다리지 않아서, 응답 없음 시험도 바로 끝난다. 늦은 응답(`save_reply_delay`)은 버스가
 //!   기다리는 끝(deadline)과 견주어, 그보다 늦으면 받지 못한 것으로 한다.
@@ -26,7 +28,7 @@
 //! 흉내 내지 않는 것: 움직이는 데 걸리는 시간(속도, 가속), 과열과 과전류 보호(실물로 보지 않았다), 전원을 넣고
 //! 처음 토크를 켤 때 속도 상한이 먹지 않던 것(원인을 모른다, 관절 층의 `CAPS_SETTLE`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -75,6 +77,20 @@ pub struct FakeServo {
     overload_latched: bool,
     /// 짐에 눌려 목표보다 처지는 칸 수 (서보 값이 주는 쪽). 위치 서보는 버티는 토크만큼 처진 채 선다
     pub sag: i32,
+    /// 정지 마찰을 넘는 데 드는 차이 [칸]: 갈 자리와 읽는 위치의 차이가 이만큼 안이면 움직이지 않고, 넘으면 이만큼
+    /// 모자란 자리까지 간다 (마찰을 받는 위치 서보는 마찰 폭의 끝에 선다). 0이면 마찰이 없다
+    pub stiction: i32,
+    /// 움직이는 동안의 마찰 [칸]: 정지 마찰을 넘어 움직인 서보는 갈 자리에서 이만큼 모자란 자리를 따라가고, 차이가
+    /// 이만큼 안으로 줄면 선다. 정지 마찰보다 작으면 출발할 때 그 차이만큼 뛴다 (실물의 섰다 뛰기). 없으면 정지
+    /// 마찰과 같다
+    pub kinetic: Option<i32>,
+    /// 지난번에 움직였다 (움직이는 동안의 마찰을 쓴다)
+    moving: bool,
+    /// 목표를 쓴 뒤 이만큼의 목표 쓰기가 지나야 그 목표를 따른다 (토크를 켠 뒤 처음 쓴 목표는 바로 따른다). 0이면
+    /// 쓴 목표를 바로 따른다
+    pub response_delay: usize,
+    /// 토크를 켠 뒤 쓴 최근 목표 (늦음을 흉내 낼 때, 앞이 지금 따르는 목표)
+    recent_goals: VecDeque<i32>,
     /// 잠금을 푼 채 EEPROM 칸에 쓰면 값을 저장한 뒤 이만큼 늦게 답한다
     pub save_reply_delay: Duration,
 }
@@ -98,6 +114,11 @@ impl FakeServo {
             held: false,
             overload_latched: false,
             sag: 0,
+            stiction: 0,
+            kinetic: None,
+            moving: false,
+            response_delay: 0,
+            recent_goals: VecDeque::new(),
             save_reply_delay: Duration::ZERO,
         };
         let defaults = [
@@ -223,8 +244,25 @@ impl FakeServo {
             self.set_status(reg::Fault::OVERLOAD, false);
             self.set(reg::PRESENT_LOAD, 0);
         }
+        if touched(reg::TORQUE_ENABLE) {
+            self.recent_goals.clear();
+        }
+        if touched(reg::GOAL_POSITION) && self.response_delay > 0 {
+            self.recent_goals.push_back(self.get(reg::GOAL_POSITION));
+            while self.recent_goals.len() > self.response_delay + 1 {
+                self.recent_goals.pop_front();
+            }
+        }
         if touched(reg::TORQUE_ENABLE) || touched(reg::GOAL_POSITION) {
             self.follow_goal();
+        }
+    }
+
+    /// 서보가 지금 따르는 목표: 늦음을 흉내 내면 `response_delay`번 앞에 쓴 목표다.
+    fn acting_goal(&self) -> i32 {
+        match self.recent_goals.front() {
+            Some(&goal) if self.response_delay > 0 => goal,
+            _ => self.get(reg::GOAL_POSITION),
         }
     }
 
@@ -307,7 +345,7 @@ impl FakeServo {
         if !self.torque_on() || self.overload_latched {
             return;
         }
-        let goal = self.reachable(self.get(reg::GOAL_POSITION));
+        let goal = self.reachable(self.acting_goal());
         if self.held {
             // 붙잡힌 혼: 목표로 가지 못하고 토크 한도껏 민다
             let pushing = goal != self.get(reg::PRESENT_POSITION);
@@ -319,7 +357,17 @@ impl FakeServo {
             self.set(reg::PRESENT_LOAD, load);
             return;
         }
-        let at = (goal - self.sag).clamp(0, reg::STEPS_PER_TURN as i32 - 1);
+        let wanted = (goal - self.sag).clamp(0, reg::STEPS_PER_TURN as i32 - 1);
+        let present = self.get(reg::PRESENT_POSITION);
+        let gap = wanted - present;
+        let kinetic = self.kinetic.unwrap_or(self.stiction);
+        let band = if self.moving { kinetic } else { self.stiction };
+        let at = if gap.abs() <= band {
+            present
+        } else {
+            wanted - kinetic * gap.signum()
+        };
+        self.moving = at != present;
         self.set(reg::PRESENT_POSITION, at);
         self.set(reg::PRESENT_GOAL, goal);
         self.set(reg::PRESENT_LOAD, 0);

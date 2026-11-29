@@ -73,7 +73,8 @@ fn first_power() -> Vec<(String, String)> {
     scripts_in("first-power")
 }
 
-/// 떨림·처짐 재기의 순서 다섯: J1 ~ J6 왕복 한 판, J1 ~ J3 왕복, 설정 여럿 견주기, 짐을 든 처짐, J4 ~ J6 왕복
+/// 떨림·처짐 재기의 순서 여섯: J1 ~ J6 왕복 한 판, J1 ~ J3 왕복, 설정 여럿 견주기, 짐을 든 처짐, 느린 움직임(설정
+/// 여섯 묶음), J4 ~ J6 왕복
 fn tuning() -> Vec<(String, String)> {
     scripts_in("tuning")
 }
@@ -118,8 +119,11 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
         [
             "all.toml",
             "arm.toml",
+            "breakaway.toml",
             "compare.toml",
+            "damping.toml",
             "sag.toml",
+            "slow.toml",
             "wrist.toml"
         ],
         "떨림·처짐 재기 순서"
@@ -314,6 +318,66 @@ fn the_sweeps_move_one_joint_at_a_time_around_home() {
     }
 }
 
+/// 느린 움직임 재기(slow.toml)는 설정 묶음 여섯(trial 단계 다섯) 안에서 관절 하나씩 정한 빠르기(1, 2, 4, 7.5, 15,
+/// 30°/s)로 움직이고, 묶음 끝마다 쉬는 자세 위 ↔ 홈을 오간다 (0042). 분석은 trial 단계로 묶음을 나누고, 관절 하나만
+/// 움직인 움직이기로 섰다 뛰기를 잰다. 관절마다 가운데는 홈 자세에서 20° 안이고, 거기서 15°보다 멀리 가지 않는다.
+#[test]
+fn the_slow_script_moves_one_joint_at_known_speeds_in_six_settings() {
+    let settings = settings();
+    let home = *settings.pose("home").unwrap();
+    let rest = *settings.pose("rest").unwrap();
+    let text = std::fs::read_to_string(data().join("scripts/tuning/slow.toml")).unwrap();
+    let script = parse("slow.toml", &text, &settings);
+    let trials = script
+        .steps
+        .iter()
+        .filter(|step| matches!(step, Step::Trial(_)))
+        .count();
+    assert_eq!(trials, 5, "설정 묶음 여섯");
+    let max = settings.run_loop.max_speed.to_degrees();
+    let mut q = rest.to_vec();
+    let mut speeds_seen = std::collections::BTreeSet::new();
+    for (n, step) in script.steps.iter().enumerate() {
+        let Step::Move { targets, speed } = step else {
+            continue;
+        };
+        for &(index, angle) in targets {
+            q[index] = angle;
+        }
+        if targets.len() > 1 {
+            // 이름 붙은 자세(쉬는 자세 위, 홈, 쉬는 자세)
+            assert!(
+                [&rest, &home, settings.pose("rest_above").unwrap()]
+                    .iter()
+                    .any(|pose| same(&q, *pose)),
+                "{}번째 단계: 여러 관절은 이름 붙은 자세로만",
+                n + 1
+            );
+            continue;
+        }
+        let (index, angle) = targets[0];
+        let deg_per_s = (speed * max * 10.0).round() / 10.0;
+        speeds_seen.insert((deg_per_s * 10.0) as i32);
+        assert!(
+            [1.0, 2.0, 4.0, 7.5, 15.0, 30.0].contains(&deg_per_s),
+            "{}번째 단계: 빠르기 {deg_per_s}°/s",
+            n + 1
+        );
+        let from_home = (angle - home[index]).to_degrees().abs();
+        assert!(
+            from_home <= 20.0 + 15.0 + 1e-9,
+            "{}번째 단계: j{}가 홈 자세에서 {from_home}°",
+            n + 1,
+            index + 1
+        );
+    }
+    assert_eq!(
+        speeds_seen.into_iter().collect::<Vec<_>>(),
+        [10, 20, 40, 75, 150, 300],
+        "여섯 빠르기를 다 쓴다"
+    );
+}
+
 /// 짐을 든 처짐은 어깨 버티기의 가장 힘든 자세(반지름 30 cm)에서 버틴다: 어깨 버티기의 자세가 설계로 바뀌면 같이
 /// 바꾼다 (어깨 버티기는 tests/test_first_power_scripts.py가 설계의 IK 해와 견준다).
 #[test]
@@ -458,7 +522,8 @@ fn run_on_simulation(
             break status;
         }
         tick += 1;
-        assert!(tick < 200_000, "끝나지 않는다: {:?}", operator.said);
+        // 가장 긴 순서는 느린 움직임 재기(slow.toml, 45분쯤 = 27만 박자)다
+        assert!(tick < 400_000, "끝나지 않는다: {:?}", operator.said);
     };
     assert!(
         status != Status::Done || runner.released(),
@@ -484,7 +549,12 @@ fn scripts_run_to_the_end_on_the_simulation() {
     let rest = *settings.pose("rest").unwrap();
     let none = Trials::default();
     for (name, text) in first_power().into_iter().chain(tuning()) {
-        let script = parse(&name, &text, &settings);
+        let mut script = parse(&name, &text, &settings);
+        // 떨림·처짐 재기는 길어서(느린 움직임 재기는 45분) 움직이기를 10배 빠르게 돌린다: 길과 단계, 시험 값의 쓰고
+        // 되돌리기, 끝자리는 그대로 본다
+        if !first_power().iter().any(|(first, _)| *first == name) {
+            script.speed_up(10.0);
+        }
         let pauses = script
             .steps
             .iter()

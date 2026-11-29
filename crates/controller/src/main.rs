@@ -34,7 +34,8 @@ use horibot_controller::check::{
     self, BENCH_RANGE, Check, Console, SPARE_IDS, STEPS, Terminal, WallClock,
 };
 use horibot_controller::collision::{Fingers, Model};
-use horibot_controller::gamepad::{Buzz, Gamepad, Press};
+use horibot_controller::gamepad::{Buzz, Gamepad, PadShared, PadState, Press};
+use horibot_controller::jog::{Guard, JogKit};
 use horibot_controller::joints::{BENCH_CAPS, Caps, Joints, Servo, Snapshot};
 use horibot_controller::prepare::{self, Change};
 use horibot_controller::record::{self, Log};
@@ -101,8 +102,9 @@ const USAGE: &str = "\
   --hold-max <초>     순서의 버티기를 이 시간까지로 줄인다 (run --sim에서만. 시뮬레이션은 온도를 흉내 내지
                       않아 오래 버텨도 새로 볼 것이 없다. 기록에 남는다)
   --no-gamepad        게임패드 없이 Enter로만 돌린다 (run, 리눅스. 기록에 남는다)
-  --trial <값>        이번 실행에만 서보 게인, 서보 안 가속 상한, 처짐 보정 이득을 바꿔 본다 (run, 여러 번 준다.
-                      예: j2,j3:p_gain=48, acceleration=0, sag_gain_per_s=2. 관절을 적지 않으면 순서의 모든 팔
+  --trial <값>        이번 실행에만 서보 게인, 서보 안 가속 상한, 실행 루프 값(처짐 보정 이득, 목표 앞당김, 출발
+                      밀어 주기)을 바꿔 본다 (run, 여러 번 준다. 예: j2,j3:p_gain=48, acceleration=0,
+                      sag_breakaway_deg_s=0. 관절을 적지 않으면 순서의 모든 팔
                       관절). 토크를 켠 뒤 쓰고 순서가 끝나면 되돌린다. 받는 값은 crates/controller/src/trial.rs (0042)
   --count <n>         동작마다 되풀이할 횟수 (timing, 기본 300)
 ";
@@ -1052,8 +1054,15 @@ fn run_script(options: &Options) -> Result<(), String> {
         let mut bus =
             SimBus::connect_at(address, LOOP_PERIOD, &sim, &start).map_err(|e| e.to_string())?;
         let collision = check_script(&settings, &script, model.as_ref(), &mut bus, true)?;
+        // 시뮬레이션의 서보에는 정지 마찰이 없어, 출발 밀어 주기는 마찰을 넘는 대신 팔을 그만큼 밀어 출렁이게 한다
+        // (2026-11-29 시뮬레이션 조그). 시험 값으로 주면 그 값을 쓴다
+        let mut sim_settings = settings.clone();
+        if sim_settings.run_loop.sag_breakaway > 0.0 {
+            sim_settings.run_loop.sag_breakaway = 0.0;
+            println!("시뮬레이션: 정지 마찰이 없어 출발 밀어 주기를 끈다");
+        }
         let source = Source {
-            settings: &settings,
+            settings: &sim_settings,
             script_text: &text,
             robot_toml: &robot_toml,
             collision,
@@ -1075,6 +1084,7 @@ fn run_script(options: &Options) -> Result<(), String> {
             script,
             Joints::open(bus, servos, caps)?,
             link,
+            model,
         );
     }
     let port = options.port.as_deref().unwrap_or_default();
@@ -1095,6 +1105,7 @@ fn run_script(options: &Options) -> Result<(), String> {
         script,
         Joints::open(bus, servos, caps)?,
         link,
+        model,
     )
 }
 
@@ -1167,13 +1178,15 @@ struct Source<'a> {
     trials: &'a Trials,
 }
 
-/// --yes가 없으면 서보 상태와 게임패드만 보이고, 있으면 실행 루프를 세워 순서를 돌린다.
+/// --yes가 없으면 서보 상태와 게임패드만 보이고, 있으면 실행 루프를 세워 순서를 돌린다. `model`은 부딪힘 검사의
+/// 형상이다 (조그 단계의 부딪힘 지킴이가 쓴다).
 fn start_script<B: ServoBus + Send + 'static>(
     options: &Options,
     source: &Source,
     script: Script,
     mut joints: Joints<B>,
     link: Value,
+    model: Option<Model>,
 ) -> Result<(), String> {
     // 게임패드는 리눅스(컨트롤러 파이)에서만 읽는다. 거기서는 --no-gamepad가 아니면 꼭 있어야 한다: 팔 옆에 선
     // 사람이 쥐는 리모컨이라, 없는 줄 모르고 시작하면 세울 손이 없다 (0034)
@@ -1219,8 +1232,47 @@ fn start_script<B: ServoBus + Send + 'static>(
     if pauses && pad.is_none() && !io::stdin().is_terminal() {
         return Err("멈춤 단계가 있는 순서는 Enter를 눌러야 해서 터미널 창에서 돌린다".to_owned());
     }
-    drive_script(options, source, script, joints, link, pad)
+    // 조그 단계는 게임패드와 부딪힘 검사가 있어야 한다 (0043): 시작하기 전에 거른다
+    if script.steps.contains(&Step::Jog) {
+        if pad.is_none() {
+            return Err(
+                "조그 단계가 있는 순서는 게임패드가 있어야 한다 (컨트롤러 파이에서 --no-gamepad 없이)"
+                    .to_owned(),
+            );
+        }
+        if model.is_none() {
+            return Err(
+                "조그 단계가 있는 순서는 부딪힘 검사를 끄지 않는다 (--no-collision)".to_owned(),
+            );
+        }
+    }
+    drive_script(options, source, script, joints, link, pad, model)
 }
+
+/// 조그 단계에 쓰는 것 (0043): 조그 설정, 도구 끝점을 단 기구학, 쉬는 자세·쉬는 자세 위·홈 자세, 홈으로 갈
+/// 빠르기, 부딪힘 지킴이 스레드. 실행 루프 스레드가 아닌 곳에서 부른다.
+fn jog_kit(settings: &Settings, model: Model, home_speed: f64) -> Result<JogKit, String> {
+    let pose = |name: &str| {
+        settings
+            .pose(name)
+            .copied()
+            .ok_or_else(|| format!("조그에는 로봇 설정의 자세 {name}이 있어야 한다"))
+    };
+    Ok(JogKit {
+        settings: settings.jog,
+        kinematics: settings.kinematics.clone(),
+        rest: pose("rest")?,
+        rest_above: pose("rest_above")?,
+        home: pose("home")?,
+        seat_within: SEAT_WITHIN_DEG.to_radians(),
+        home_speed,
+        guard: Guard::spawn(model, settings.run_loop.max_acceleration)?,
+    })
+}
+
+/// 조그에서 아래팔이 선반에 앉았다고 보는 폭 [°]: J1 ~ J3이 쉬는 자세와 쉬는 자세 위를 잇는 길에서 이만큼 안이면
+/// 움직이는 키를 받지 않는다 (0043). 부딪힘 검사가 앉는 길에서만 닿음을 봐주는 폭(2°)보다 넓게 잡는다
+const SEAT_WITHIN_DEG: f64 = 5.0;
 
 /// 게임패드 이름과 경로, 떨림이 있는지.
 fn pad_label(pad: &Gamepad) -> String {
@@ -1484,6 +1536,8 @@ enum Line {
     /// 멈춤에서 누름을 받아 다음으로 간다
     Resumed,
     Status(String),
+    /// 게임패드를 떨게 한다 (조그의 손으로 알기, 0043)
+    Buzz(Buzz),
 }
 
 /// 게임패드가 낸 서기 요청 ([`LoopConsole`]의 `stop`): 없다, B를 눌렀다, 게임패드가 끊겼다.
@@ -1517,6 +1571,8 @@ struct LoopConsole {
     gone: Arc<OnceLock<String>>,
     /// 멈춤에서 누름을 기다린다
     waiting: bool,
+    /// 게임패드 입력의 지금 상태 (게임패드가 있을 때. 조그 단계가 읽는다)
+    pad: Option<Arc<PadShared>>,
 }
 
 impl Console for LoopConsole {
@@ -1561,6 +1617,99 @@ impl Console for LoopConsole {
                 self.gone.get().map_or("게임패드가 끊겼다", String::as_str)
             )),
         }
+    }
+
+    fn pad(&mut self) -> Option<PadState> {
+        self.pad.as_ref().map(|pad| pad.state())
+    }
+
+    /// 떨림은 터미널 스레드가 게임패드에 튼다 (떨림 효과는 그쪽이 쥐고 있다). 줄이 차면 버린다.
+    fn buzz(&mut self, buzz: Buzz) {
+        let _ = self.lines.try_send(Line::Buzz(buzz));
+    }
+
+    /// 터미널 스레드가 게임패드를 다시 열면 [`STOP_GONE`]을 [`STOP_NONE`]으로 돌린다.
+    fn pad_lost(&mut self) -> bool {
+        self.stop.load(Ordering::Acquire) == STOP_GONE
+    }
+}
+
+/// 게임패드 읽기 스레드를 띄운다: A는 `next`를 세우고, B는 `stop`에 [`STOP_BUTTON`]을 둔다. 끊기면 `gone`에 까닭을
+/// 남기고 `stop`에 [`STOP_GONE`]을 둔다 (B로 세운 것은 덮지 않는다).
+fn spawn_pad_reader(
+    pad: &mut Gamepad,
+    shared: &Arc<PadShared>,
+    next: &Arc<AtomicBool>,
+    stop: &Arc<AtomicU8>,
+    gone: &Arc<OnceLock<String>>,
+) -> Result<(), String> {
+    let (pad_next, pad_stop) = (Arc::clone(next), Arc::clone(stop));
+    let (gone_stop, gone_why) = (Arc::clone(stop), Arc::clone(gone));
+    pad.spawn(
+        Arc::clone(shared),
+        move |press| match press {
+            Press::Next => pad_next.store(true, Ordering::Relaxed),
+            Press::Stop => pad_stop.store(STOP_BUTTON, Ordering::Release),
+        },
+        move |why| {
+            let _ = gone_why.set(why);
+            let _ = gone_stop.compare_exchange(
+                STOP_NONE,
+                STOP_GONE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        },
+    )
+}
+
+/// 게임패드가 끊긴 뒤 다시 열기 시작하기까지 [s]: 실행 루프가 끊긴 것을 본 뒤에 다시 붙인다 (박자 10 ms)
+const PAD_RETRY_AFTER: Duration = Duration::from_millis(500);
+/// 다시 열어 보는 간격
+const PAD_RETRY_EVERY: Duration = Duration::from_millis(500);
+/// 터미널 스레드가 줄을 기다리다 게임패드를 보러 깨는 간격
+const PAD_POLL: Duration = Duration::from_millis(200);
+
+/// 끊긴 게임패드를 다시 찾는다 (2026-11-29 조그 중에 동글이 혼자 끊겼다가 1초 안에 같은 게임패드로 다시 잡혔다).
+/// 찾으면 읽기 스레드를 다시 띄우고 `stop`을 [`STOP_NONE`]으로 돌린다: 조그 단계는 A를 누르면 이어 간다 (0043).
+struct PadReconnect {
+    lost_at: Option<Instant>,
+    tried_at: Option<Instant>,
+}
+
+impl PadReconnect {
+    fn new() -> Self {
+        Self {
+            lost_at: None,
+            tried_at: None,
+        }
+    }
+
+    /// 끊겼으면 때가 됐을 때 다시 연다. 열었으면 새 게임패드를 낸다 (떨림 효과도 새로 올렸다).
+    fn poll(
+        &mut self,
+        shared: &Arc<PadShared>,
+        next: &Arc<AtomicBool>,
+        stop: &Arc<AtomicU8>,
+        gone: &Arc<OnceLock<String>>,
+    ) -> Option<Gamepad> {
+        if stop.load(Ordering::Acquire) != STOP_GONE {
+            self.lost_at = None;
+            return None;
+        }
+        let lost_at = *self.lost_at.get_or_insert_with(Instant::now);
+        let due = self
+            .tried_at
+            .is_none_or(|tried| tried.elapsed() >= PAD_RETRY_EVERY);
+        if lost_at.elapsed() < PAD_RETRY_AFTER || !due {
+            return None;
+        }
+        self.tried_at = Some(Instant::now());
+        let mut found = Gamepad::find().ok()?;
+        spawn_pad_reader(&mut found, shared, next, stop, gone).ok()?;
+        let _ = stop.compare_exchange(STOP_GONE, STOP_NONE, Ordering::AcqRel, Ordering::Acquire);
+        self.lost_at = None;
+        Some(found)
     }
 }
 
@@ -1681,6 +1830,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
     joints: Joints<B>,
     link: Value,
     mut pad: Option<Gamepad>,
+    model: Option<Model>,
 ) -> Result<(), String> {
     // 기록 칸과 상태 줄의 서보 이름 (관절 층의 순서: 관절 번호 순, 그리퍼는 마지막)
     let mut names = script.joints.clone();
@@ -1736,6 +1886,8 @@ fn drive_script<B: ServoBus + Send + 'static>(
     let next = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicU8::new(STOP_NONE));
     let gone: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
+    // 게임패드의 모든 입력의 지금 상태 (조그 단계가 박자마다 읽는다)
+    let pad_state = Arc::new(PadShared::new());
     print_legend(pad.as_ref());
     watch_enter(Arc::clone(&enter));
     if let Some(pad) = &mut pad {
@@ -1756,19 +1908,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
             }
             Err(error) => return finish_failed(&meta_path, &mut meta, error),
         }
-        let (pad_next, pad_stop) = (Arc::clone(&next), Arc::clone(&stop));
-        let (gone_stop, gone_why) = (Arc::clone(&stop), Arc::clone(&gone));
-        let spawned = pad.spawn(
-            move |press| match press {
-                Press::Next => pad_next.store(true, Ordering::Relaxed),
-                Press::Stop => pad_stop.store(STOP_BUTTON, Ordering::Release),
-            },
-            move |why| {
-                let _ = gone_why.set(why);
-                gone_stop.store(STOP_GONE, Ordering::Release);
-            },
-        );
-        if let Err(error) = spawned {
+        if let Err(error) = spawn_pad_reader(pad, &pad_state, &next, &stop, &gone) {
             return finish_failed(&meta_path, &mut meta, error);
         }
     }
@@ -1793,8 +1933,10 @@ fn drive_script<B: ServoBus + Send + 'static>(
     let (ready_tx, ready_rx) = mpsc::channel();
     let (line_tx, line_rx) = mpsc::sync_channel::<Line>(LINE_QUEUE);
     let dropped = Arc::new(AtomicU64::new(0));
-    // 궤적의 계산 스레드는 여기서 띄운다: 실행 루프 스레드에서 띄우면 그 실시간 설정(코어 3, SCHED_FIFO)을 물려받는다
-    let runner = match Runner::with_planner_thread(
+    // 궤적의 계산 스레드와 조그의 부딪힘 지킴이는 여기서 띄운다: 실행 루프 스레드에서 띄우면 그 실시간 설정(코어
+    // 3, SCHED_FIFO)을 물려받는다
+    let home_speed = script.speed;
+    let mut runner = match Runner::with_planner_thread(
         script,
         &source.settings.run_loop,
         LOOP_PERIOD.as_secs_f64(),
@@ -1806,6 +1948,18 @@ fn drive_script<B: ServoBus + Send + 'static>(
             return finish_failed(&meta_path, &mut meta, error);
         }
     };
+    if runner.has_jog()
+        && let Some(model) = model
+    {
+        match jog_kit(source.settings, model, home_speed) {
+            Ok(kit) => runner.set_jog(kit),
+            Err(error) => {
+                drop(record_tx);
+                let _ = writer.join();
+                return finish_failed(&meta_path, &mut meta, error);
+            }
+        }
+    }
     let mut settings = source.settings.clone();
     if let Some(gain) = source.trials.sag_gain {
         settings.run_loop.sag_gain = gain;
@@ -1826,6 +1980,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
         stop: Arc::clone(&stop),
         gone: Arc::clone(&gone),
         waiting: false,
+        pad: pad.is_some().then(|| Arc::clone(&pad_state)),
     };
     let loop_dropped = Arc::clone(&dropped);
     let runner = thread::Builder::new()
@@ -1872,18 +2027,35 @@ fn drive_script<B: ServoBus + Send + 'static>(
         waiting: false,
         pad: pad.is_some(),
     };
-    // 실행 루프가 끝나 줄을 닫을 때까지 받는다
-    for line in line_rx {
+    // 실행 루프가 끝나 줄을 닫을 때까지 받는다. 그 사이 게임패드가 끊기면 다시 붙여 본다
+    let mut reconnect = PadReconnect::new();
+    loop {
+        let line = match line_rx.recv_timeout(PAD_POLL) {
+            Ok(line) => Some(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match line {
-            Line::Say(text) => console.say(&text),
-            Line::Wait(text) => {
+            Some(Line::Say(text)) => console.say(&text),
+            Some(Line::Wait(text)) => {
                 console.wait(&text);
                 if let Some(pad) = &mut pad {
                     pad.buzz(Buzz::Turn);
                 }
             }
-            Line::Resumed => console.resumed(),
-            Line::Status(text) => console.status(&text),
+            Some(Line::Resumed) => console.resumed(),
+            Some(Line::Status(text)) => console.status(&text),
+            Some(Line::Buzz(buzz)) => {
+                if let Some(pad) = &mut pad {
+                    pad.buzz(buzz);
+                }
+            }
+            None => {}
+        }
+        if pad.is_some()
+            && let Some(found) = reconnect.poll(&pad_state, &next, &stop, &gone)
+        {
+            pad = Some(found);
         }
     }
     console.end_status();
@@ -2001,6 +2173,11 @@ fn drive_loop<B: ServoBus>(
         .as_ref()
         .filter(|_| runner.script().uses_gripper());
     let mut run = RunLoop::start(joints, job.settings.run_loop, gripper).map_err(fail)?;
+    // 직교 조그는 실행 루프가 도구 끝점을 단 기구학으로 박자마다 관절 속도를 낸다 (0043). 조그는 여섯 관절을 다 켠다
+    if runner.has_jog() {
+        run.set_kinematics(job.settings.kinematics.clone())
+            .map_err(fail)?;
+    }
     let mut names = runner.script().joints.clone();
     if gripper.is_some() {
         names.push(GRIPPER_NAME);
@@ -2013,10 +2190,8 @@ fn drive_loop<B: ServoBus>(
         .collect();
     let servo_values = trial::servo_values(&mut run, &servos);
     let applied = job.trials.apply(&mut run).map_err(fail)?;
-    if let Some(seconds) = job.trials.lead {
-        run.set_lead(seconds);
-    }
-    if !applied.is_empty() || job.trials.lead.is_some() {
+    job.trials.set_loop(&mut run);
+    if !applied.is_empty() || job.trials.changes_the_loop() {
         let text = format!("{}를 썼다", job.trials.describe());
         console.say(&text);
         push_event(records, dropped, 0.0, "start", text);
@@ -2243,6 +2418,7 @@ mod tests {
             stop: Arc::new(AtomicU8::new(STOP_NONE)),
             gone: Arc::new(OnceLock::new()),
             waiting: false,
+            pad: None,
         };
         (console, received)
     }

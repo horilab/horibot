@@ -1,0 +1,1549 @@
+# 흔들림 줄이기 재기 (docs/decisions/0042)
+# J1이 무른 서보(P 16) 위에서 1초에 3번쯤 흔들리는 것(2026-11-29 기록 분석)을 줄일 서보 P와 D를 고르려고 잰다. 지금
+# 설정, J1의 P 16·24·32와 D 64·96, J4의 P 32와 D 32·64·96을 같은 움직임(1, 2, 4, 7.5, 15°/s 왕복과 2°/s로 1°씩 같은
+# 쪽 네 번, 반대쪽 네 번)으로 견준다. 처짐 보정 세기 4/s와, 자세 셋(홈, 아래팔 수평, 어깨 앞으로)에서 J2 ~ J4의 2°
+# 걸음도 잰다. 버티기는 3초다 (지나쳐 선 뒤 늦게 돌아오는 것을 본다). 묶음 둘쯤마다 쉬는 자세에서 가장 뜨거운 서보가
+# 40°C 아래로 식기를 기다린다 (43분 판에서 J3이 48°C까지 올랐다). 시험 값은 끝나면 되돌린다. 짐은 없다.
+# 40분 남짓(식히는 시간에 따라 다르다) 걸리고, 사람은 시작할 때와 끝에 아래팔이 선반에 앉았을 때만 누른다.
+# 준비: 팔 둘레 60 cm 안의 책상 위를 비운다. 움직이거나 버티는 동안 B(Enter)를 누르면 그 자리에 서고 순서를 끝낸다.
+# 버틸 때 팔이 흔들리거나 서보가 지잉 울리면 B를 누른다.
+# 이 파일은 코드로 만들었다.
+name = "흔들림 줄이기 재기"
+joints = ["j1", "j2", "j3", "j4", "j5", "j6"]
+speed_percent = 50
+start = "rest"
+
+[[steps]]
+move = "rest_above" # 쉬는 자세는 J2만 세워 떠난다 (0037)
+[[steps]]
+move = "home"
+
+# 1. 지금 설정 (J1 P 16 D 32, J4 P 16 D 32, 처짐 보정 2/s)
+
+# J1 (가운데 0°): 1°/s ±3°
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 2°/s ±5°
+[[steps]]
+move = { j1 = 5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 4°/s ±8°
+[[steps]]
+move = { j1 = 8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 7.5°/s ±15°
+[[steps]]
+move = { j1 = 15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 15°/s ±20°
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J1: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 4.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# J4 (가운데 145°): 1°/s ±3°
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 142.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 2°/s ±5°
+[[steps]]
+move = { j4 = 150.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 140.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 4°/s ±8°
+[[steps]]
+move = { j4 = 153.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 137.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 7.5°/s ±15°
+[[steps]]
+move = { j4 = 160.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 130.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 15°/s ±20°
+[[steps]]
+move = { j4 = 165.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 125.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J4: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 149.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 식히기: 쉬는 자세(아래팔이 선반에 앉고 손목이 늘어진다)에서 가장 뜨거운 서보가 40°C 아래로 식기를
+# 기다린다 (이미 아래면 바로 간다)
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+cool_c = 40
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "home"
+
+# 2. J1 P 16 D 64
+[[steps]]
+trial = ["j1:d_gain=64"]
+
+# J1 (가운데 0°): 1°/s ±3°
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 2°/s ±5°
+[[steps]]
+move = { j1 = 5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 4°/s ±8°
+[[steps]]
+move = { j1 = 8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 7.5°/s ±15°
+[[steps]]
+move = { j1 = 15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 15°/s ±20°
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J1: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 4.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 3. J1 P 16 D 96
+[[steps]]
+trial = ["j1:d_gain=96"]
+
+# J1 (가운데 0°): 1°/s ±3°
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 2°/s ±5°
+[[steps]]
+move = { j1 = 5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 4°/s ±8°
+[[steps]]
+move = { j1 = 8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 7.5°/s ±15°
+[[steps]]
+move = { j1 = 15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 15°/s ±20°
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J1: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 4.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 식히기: 쉬는 자세(아래팔이 선반에 앉고 손목이 늘어진다)에서 가장 뜨거운 서보가 40°C 아래로 식기를
+# 기다린다 (이미 아래면 바로 간다)
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+cool_c = 40
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "home"
+
+# 4. J1 P 24 D 96
+[[steps]]
+trial = ["j1:p_gain=24", "j1:d_gain=96"]
+
+# J1 (가운데 0°): 1°/s ±3°
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 2°/s ±5°
+[[steps]]
+move = { j1 = 5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 4°/s ±8°
+[[steps]]
+move = { j1 = 8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 7.5°/s ±15°
+[[steps]]
+move = { j1 = 15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 15°/s ±20°
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J1: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 4.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 5. J1 P 32 D 96
+[[steps]]
+trial = ["j1:p_gain=32", "j1:d_gain=96"]
+
+# J1 (가운데 0°): 1°/s ±3°
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -3.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 2°/s ±5°
+[[steps]]
+move = { j1 = 5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -5.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 4°/s ±8°
+[[steps]]
+move = { j1 = 8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -8.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 7.5°/s ±15°
+[[steps]]
+move = { j1 = 15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J1 (가운데 0°): 15°/s ±20°
+[[steps]]
+move = { j1 = 20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -20.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J1: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 4.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 식히기: 쉬는 자세(아래팔이 선반에 앉고 손목이 늘어진다)에서 가장 뜨거운 서보가 40°C 아래로 식기를
+# 기다린다 (이미 아래면 바로 간다)
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+cool_c = 40
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "home"
+
+# 6. J4 P 32 D 32
+[[steps]]
+trial = ["j4:p_gain=32"]
+
+# J4 (가운데 145°): 1°/s ±3°
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 142.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 2°/s ±5°
+[[steps]]
+move = { j4 = 150.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 140.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 4°/s ±8°
+[[steps]]
+move = { j4 = 153.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 137.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 7.5°/s ±15°
+[[steps]]
+move = { j4 = 160.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 130.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 15°/s ±20°
+[[steps]]
+move = { j4 = 165.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 125.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J4: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 149.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 7. J4 P 32 D 64
+[[steps]]
+trial = ["j4:p_gain=32", "j4:d_gain=64"]
+
+# J4 (가운데 145°): 1°/s ±3°
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 142.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 2°/s ±5°
+[[steps]]
+move = { j4 = 150.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 140.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 4°/s ±8°
+[[steps]]
+move = { j4 = 153.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 137.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 7.5°/s ±15°
+[[steps]]
+move = { j4 = 160.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 130.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 15°/s ±20°
+[[steps]]
+move = { j4 = 165.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 125.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J4: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 149.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 식히기: 쉬는 자세(아래팔이 선반에 앉고 손목이 늘어진다)에서 가장 뜨거운 서보가 40°C 아래로 식기를
+# 기다린다 (이미 아래면 바로 간다)
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+cool_c = 40
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "home"
+
+# 8. J4 P 32 D 96
+[[steps]]
+trial = ["j4:p_gain=32", "j4:d_gain=96"]
+
+# J4 (가운데 145°): 1°/s ±3°
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 142.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 3.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 2°/s ±5°
+[[steps]]
+move = { j4 = 150.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 140.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 4°/s ±8°
+[[steps]]
+move = { j4 = 153.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 137.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 7.5°/s ±15°
+[[steps]]
+move = { j4 = 160.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 130.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J4 (가운데 145°): 15°/s ±20°
+[[steps]]
+move = { j4 = 165.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 125.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+# J4: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 149.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 9. 처짐 보정 4/s (1의 2/s와 견준다)
+[[steps]]
+trial = ["sag_gain_per_s=4"]
+
+# J1: 7.5°/s ±15°
+[[steps]]
+move = { j1 = 15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = -15.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J1: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 4.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 3.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 2.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 1.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j1 = 0.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# J4: 7.5°/s ±15°
+[[steps]]
+move = { j4 = 160.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 130.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 25
+[[steps]]
+hold_s = 3
+# J4: 2°/s로 1°씩 같은 쪽 네 번, 반대쪽 네 번 (조금씩 가기)
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 149.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 148.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 146.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 6.6667
+[[steps]]
+hold_s = 3
+
+# 식히기: 쉬는 자세(아래팔이 선반에 앉고 손목이 늘어진다)에서 가장 뜨거운 서보가 40°C 아래로 식기를
+# 기다린다 (이미 아래면 바로 간다)
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+cool_c = 40
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "home"
+
+# 10. 처음 값으로: 자세 셋에서 J2 ~ J4의 2° 걸음
+[[steps]]
+trial = []
+
+# 자세 홈: J2, J3, J4를 4°/s로 2°씩 양쪽에서 와 선다 (자세마다의 처짐 보정과 마찰 폭)
+[[steps]]
+move = { j2 = 15.0, j3 = 110.0, j4 = 145.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 17.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 13.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 112.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 108.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 143.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+
+# 자세 아래팔 수평 (J3 90°): J2, J3, J4를 4°/s로 2°씩 양쪽에서 와 선다 (자세마다의 처짐 보정과 마찰 폭)
+[[steps]]
+move = { j2 = 15.0, j3 = 90.0, j4 = 145.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 17.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 13.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 15.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 92.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 88.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 90.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 143.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+
+# 자세 어깨 앞으로 (J2 35°): J2, J3, J4를 4°/s로 2°씩 양쪽에서 와 선다 (자세마다의 처짐 보정과 마찰 폭)
+[[steps]]
+move = { j2 = 35.0, j3 = 110.0, j4 = 145.0 }
+speed_percent = 50
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 37.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 33.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j2 = 35.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 112.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 108.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 110.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 147.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 143.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j4 = 145.0 }
+speed_percent = 13.3333
+[[steps]]
+hold_s = 3
+
+[[steps]]
+move = "home"
+
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"
+[[steps]]
+release = true

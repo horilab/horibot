@@ -159,6 +159,17 @@ pub trait Console {
     fn stop_requested(&mut self) -> Option<String> {
         None
     }
+    /// 게임패드 입력의 지금 상태 (조그 단계가 박자마다 읽는다, 0043). 게임패드가 없으면 없다 (기본).
+    fn pad(&mut self) -> Option<crate::gamepad::PadState> {
+        None
+    }
+    /// 게임패드를 떨게 한다 (조그의 손으로 알기, 0043). 게임패드가 없으면 아무 일 없다 (기본).
+    fn buzz(&mut self, _buzz: crate::gamepad::Buzz) {}
+    /// 게임패드가 끊겨 다시 붙기를 기다리는 중이다 ([`Console::stop_requested`]가 그 까닭을 낸다). 조그 단계는
+    /// 순서를 끝내지 않고 팔을 세운 채 기다린다 (0043). 기본은 아니다.
+    fn pad_lost(&mut self) -> bool {
+        false
+    }
 }
 
 /// 시계. 시험에서는 기다리지 않는 시계로 바꾼다.

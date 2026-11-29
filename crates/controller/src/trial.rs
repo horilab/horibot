@@ -7,17 +7,19 @@
 //! | 이름 | 무엇 | 받는 값 |
 //! |---|---|---|
 //! | `p_gain` | 서보 게인 P(21) | 16 ~ 64 |
-//! | `d_gain` | 서보 게인 D(22) | 32 ~ 64 |
+//! | `d_gain` | 서보 게인 D(22) | 32 ~ 96 |
 //! | `i_gain` | 서보 게인 I(23) | 0 ~ 4 |
 //! | `min_starting_torque` | 최소 기동 토크(24, 0.1 %): 차이가 불감대를 넘으면 적어도 이만큼 낸다 | 0 ~ 80 |
 //! | `dead_zone_positive`, `dead_zone_negative` | 불감대(26, 27, 칸): 차이가 이 안이면 힘을 내지 않는다 | 0 ~ 3 |
 //! | `acceleration` | 서보 안 가속 상한(41, 100 step/s²) | 0(서보의 최대), 또는 토크를 켤 때 쓰는 값([`Caps::for_loop`]) ~ 254 |
 //! | `sag_gain_per_s` | 실행 루프의 처짐 보정 이득 [1/s] (관절을 적지 않는다) | 0 ~ 5 |
 //! | `lead_s` | 실행 루프의 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다 (관절을 적지 않는다) | 0 ~ 0.3 |
+//! | `sag_breakaway_deg_s` | 실행 루프의 출발 밀어 주기 [°/s]: 움직이기 시작한 관절이 목표를 따라오지 못하면 보정을 그쪽으로 움직여 섰을 때의 보정까지 이 빠르기로 옮긴다. 0이면 끈다 (관절을 적지 않는다) | 0 ~ 30 |
 //!
-//! - 받는 범위는 0042의 재는 순서(P 32 → 48 → 64, D 32 → 64, I 게인 둘쯤, 처짐 보정 이득 셋쯤)를 덮는 만큼이다. 팔을
-//!   망가뜨리지 않으려고 좁게 둔다: P를 크게 올리면 버틸 때 흔들리고(헌팅) 서보가 뜨거워질 수 있고, 낮추면 짐을 못
-//!   버틴다. D는 지금 값(32) 밑으로 내리지 않는다: 흔들림을 잡는 몫이라 낮추면 흔들리기 쉬워진다. I 게인은 메모리 표에
+//! - 받는 범위는 0042의 재는 순서(P 32 → 48 → 64, D 32 → 64 → 96, I 게인 둘쯤, 처짐 보정 이득 셋쯤)를 덮는 만큼이다.
+//!   팔을 망가뜨리지 않으려고 좁게 둔다: P를 크게 올리면 버틸 때 흔들리고(헌팅) 서보가 뜨거워질 수 있고, 낮추면 짐을 못
+//!   버틴다. D는 지금 값(32) 밑으로 내리지 않는다: 흔들림을 잡는 몫이라 낮추면 흔들리기 쉬워진다. 96은 아주 느린
+//!   움직임의 섰다 뛰기를 견주려고 넓혔다 (J1 P 32에서 D 64가 섰다 뛰기를 반으로 줄였다, 0042). I 게인은 메모리 표에
 //!   크기의 단위가 없어 1부터 올린다. 가속 상한을 토크를 켤 때 쓰는 값보다 낮추면 서보가 궤적을 늦게 따라가서 받지
 //!   않는다. 최소 기동 토크는 정지 마찰을 넘는 데 드는 출력(J1 약 7 %, 2026-11-28 처음 전원)을 조금 넘는 8 %까지만
 //!   받는다: 크면 1칸 차이에도 툭툭 친다. 불감대는 3칸(0.26°)까지다: 크면 그만큼 덜 맞춰 선다. 넓힐 때는 0042와 같이
@@ -39,12 +41,12 @@ use crate::joints::Caps;
 #[cfg(doc)]
 use crate::joints::Joints;
 use crate::runloop::RunLoop;
-use crate::settings::{MAX_LEAD_S, Settings};
+use crate::settings::{MAX_LEAD_S, MAX_SAG_BREAKAWAY_DEG_S, Settings};
 
 /// 서보 게인과 마찰 설정의 받는 범위: (레지스터, 가장 작은 값, 가장 큰 값). 이름은 레지스터 이름이다
 const GAINS: [(Register, i32, i32); 6] = [
     (reg::P_GAIN, 16, 64),
-    (reg::D_GAIN, 32, 64),
+    (reg::D_GAIN, 32, 96),
     (reg::I_GAIN, 0, 4),
     (reg::MIN_STARTING_TORQUE, 0, 80),
     (reg::DEAD_ZONE_POSITIVE, 0, 3),
@@ -57,6 +59,8 @@ const MAX_SAG_GAIN: f64 = 5.0;
 const SAG_GAIN: &str = "sag_gain_per_s";
 /// 목표 앞당김의 이름 (로봇 설정의 키와 같다). 받는 범위는 [`MAX_LEAD_S`]까지다
 const LEAD: &str = "lead_s";
+/// 출발 밀어 주기의 이름 (로봇 설정의 키와 같다). 받는 범위는 [`MAX_SAG_BREAKAWAY_DEG_S`]까지다
+const BREAKAWAY: &str = "sag_breakaway_deg_s";
 /// 실행 기록에 남기는 서보 값
 const RECORDED: [Register; 7] = [
     reg::P_GAIN,
@@ -85,6 +89,8 @@ pub struct Trials {
     pub sag_gain: Option<f64>,
     /// 실행 루프의 목표 앞당김 [s]
     pub lead: Option<f64>,
+    /// 실행 루프의 출발 밀어 주기 [°/s]
+    pub breakaway: Option<f64>,
 }
 
 /// 서보 값 하나의 이름과 받는 범위를 본다. 맞으면 레지스터를 낸다. `lowest_acceleration`은 토크를 켤 때 쓰는 가속
@@ -109,7 +115,7 @@ fn servo_register(name: &str, value: i32, lowest_acceleration: i32) -> Result<Re
     }
     Err(format!(
         "모르는 이름이다: {name} (p_gain, d_gain, i_gain, min_starting_torque, dead_zone_positive, \
-         dead_zone_negative, acceleration, {SAG_GAIN}, {LEAD})"
+         dead_zone_negative, acceleration, {SAG_GAIN}, {LEAD}, {BREAKAWAY})"
     ))
 }
 
@@ -161,6 +167,23 @@ impl Trials {
                         }
                     }
                     _ => problem(format!("{LEAD}는 0 ~ {MAX_LEAD_S}다: {value}")),
+                }
+                continue;
+            }
+            if name == BREAKAWAY {
+                if names.is_some() {
+                    problem("출발 밀어 주기는 실행 루프 하나라 관절을 적지 않는다".to_owned());
+                    continue;
+                }
+                match value.parse::<f64>() {
+                    Ok(rate) if (0.0..=MAX_SAG_BREAKAWAY_DEG_S).contains(&rate) => {
+                        if trials.breakaway.replace(rate).is_some() {
+                            problem(format!("{BREAKAWAY}를 두 번 적었다"));
+                        }
+                    }
+                    _ => problem(format!(
+                        "{BREAKAWAY}는 0 ~ {MAX_SAG_BREAKAWAY_DEG_S}다: {value}"
+                    )),
                 }
                 continue;
             }
@@ -224,7 +247,26 @@ impl Trials {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.servos.is_empty() && self.sag_gain.is_none() && self.lead.is_none()
+        self.servos.is_empty()
+            && self.sag_gain.is_none()
+            && self.lead.is_none()
+            && self.breakaway.is_none()
+    }
+
+    /// 실행 루프 값(앞당김, 출발 밀어 주기)을 바꾸는가 (토크를 켠 뒤 실행 루프에 쓴다).
+    pub fn changes_the_loop(&self) -> bool {
+        self.lead.is_some() || self.breakaway.is_some()
+    }
+
+    /// 실행 루프 값(앞당김, 출발 밀어 주기)을 쓴다. 처짐 보정 이득은 실행 루프를 세울 때 로봇 설정에 넣거나
+    /// (실행 명령) trial 단계가 따로 쓴다.
+    pub fn set_loop<B: ServoBus>(&self, run: &mut RunLoop<B>) {
+        if let Some(seconds) = self.lead {
+            run.set_lead(seconds);
+        }
+        if let Some(rate) = self.breakaway {
+            run.set_sag_breakaway(rate.to_radians());
+        }
     }
 
     /// 사람이 볼 한 줄.
@@ -246,6 +288,13 @@ impl Trials {
         }
         if let Some(seconds) = self.lead {
             parts.push(format!("목표 앞당김 {seconds} s"));
+        }
+        if let Some(rate) = self.breakaway {
+            parts.push(if rate > 0.0 {
+                format!("출발 밀어 주기 {rate}°/s")
+            } else {
+                "출발 밀어 주기 꺼짐".to_owned()
+            });
         }
         format!(
             "시험 값 (이번 실행에만, 끝나면 되돌린다): {}",
@@ -271,6 +320,7 @@ impl Trials {
         found.insert("servos".to_owned(), Value::Object(servos));
         found.insert(SAG_GAIN.to_owned(), json!(self.sag_gain));
         found.insert(LEAD.to_owned(), json!(self.lead));
+        found.insert(BREAKAWAY.to_owned(), json!(self.breakaway));
         Value::Object(found)
     }
 
@@ -536,7 +586,7 @@ mod tests {
         .unwrap_err();
         for expected in [
             "p_gain는 16 ~ 64다: 80",
-            "d_gain는 32 ~ 64다: 8",
+            "d_gain는 32 ~ 96다: 8",
             "i_gain는 0 ~ 4다: 5",
             "토크를 켤 때 쓰는 값",
             "모르는 이름이다: speed",
@@ -632,6 +682,7 @@ mod tests {
             ],
             sag_gain: None,
             lead: None,
+            breakaway: None,
         };
         run.joints_for_test().wire().servos[1].faults.silent = true;
         let error = trials.apply(&mut run).unwrap_err();

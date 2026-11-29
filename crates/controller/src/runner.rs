@@ -18,16 +18,24 @@
 //! [[steps]]
 //! hold_s = 600              # 버틴다. 온도가 알림 기준에 닿으면 일찍 끝낸다
 //! [[steps]]
+//! cool_c = 40               # 가장 뜨거운 서보가 이 온도 [°C] 아래로 식을 때까지 버틴다: 아래 설명
+//! [[steps]]
 //! trial = ["j1:p_gain=16", "sag_gain_per_s=2"]  # 시험 값을 바꾼다 (실행 명령의 --trial과 같은 꼴, 0042): 앞의
 //!                           # trial 단계에서 쓴 값은 먼저 되돌린다. 빈 목록은 처음 값으로. 순서가 끝나면 되돌린다
 //! [[steps]]
 //! move = { j2 = 0.0 }
 //! hot_return = true         # 뜨거울 때 돌아갈 곳 (move 단계 하나에만): 아래 설명
 //! [[steps]]
+//! jog = true                # 사람이 게임패드로 조그한다 (여섯 관절을 다 켠다. +를 누르면 다음 단계로, 0043)
+//! [[steps]]
 //! pause = "팔을 받쳤으면 (다음에 토크를 끈다)"
 //! [[steps]]
 //! release = true            # 모든 관절의 토크를 끈다 (마지막 단계만)
 //! ```
+//!
+//! 조그 단계(0043): 게임패드의 지금 상태를 박자마다 조그 명령으로 바꿔 넣는다 ([`crate::jog`]). 실행 명령은 움직이기
+//! 전에 부딪힘 검사를 조그 단계까지만 하고, 사람이 +를 누르면 남은 움직이기를 지금 자세에서 다시 본다. 막히면 조그에
+//! 남아 길게 두 번 떨고 까닭을 알린다. 조그 단계에는 게임패드와 부딪힘 검사가 있어야 한다 ([`Runner::set_jog`]).
 //!
 //! 움직이거나 버티는 동안 Enter를 누르면 감속해 서고 순서를 끝낸다. 고장이 나면 순서를 끝낸다 (서보는 마지막
 //! 목표를 잡고 있다). 움직이기는 목표에 닿아야 끝난다: 서보가 뜨거워 쉬느라 목표 전에 서면 순서를 끝낸다.
@@ -51,6 +59,11 @@
 //! 그 뒤 그 앞의 단계 어디서든 그 자리로 곧게 가는 길도 움직이기 전에 부딪힘 검사로 거른다. 이 표시가 있는 순서는
 //! 서보가 이미 알림 기준에 닿아 있으면 시작하지 않는다. 적지 않으면 버티기만 일찍 끝내고 다음 단계로 간다 (쉬는
 //! 자세로 가는 순서처럼 뜨거워도 돌아야 하는 순서). 실행 루프는 쉬는 기준에서 따로 선다 (마지막 보호).
+//!
+//! 식히기(`cool_c`): 긴 재기 판은 묶음 사이에 쉬는 자세로 가서 서보를 식힌다 (2026-11-29 43분 판에서 J3이 36°C에서
+//! 48°C까지 올라 알림 기준을 넘었다, 0042). 가장 뜨거운 서보(실행 루프가 판단에 쓰는 가운데 값)가 그 온도 아래면 바로
+//! 넘어가고, 아니면 버티며 기다린다. [`COOL_PLATEAU_S`] 동안 더 식지 않으면 그 온도에서 이어 간다: 토크를 켜고 버티는
+//! 서보는 정한 온도보다 높은 데서 더 식지 않을 수 있다. 식히기 단계에서는 뜨거울 때 돌아갈 곳으로 건너뛰지 않는다.
 
 use std::collections::BTreeMap;
 
@@ -59,6 +72,8 @@ use serde::Deserialize;
 
 use crate::check::Console;
 use crate::collision::Model;
+use crate::gamepad::Buzz;
+use crate::jog::{JogKit, JogOutcome, JogSession, JogStatus};
 use crate::joints::Servo;
 #[cfg(doc)]
 use crate::plan::move_joints;
@@ -71,6 +86,10 @@ use crate::trial::{Applied, Trials};
 const START_TOLERANCE_DEG: f64 = 5.0;
 /// 그리퍼가 이 시간 안에 서지 않으면 순서를 끝낸다 [s] (다 벌린 폭 60 mm를 20 mm/s로 3초)
 const GRIP_TIMEOUT: f64 = 10.0;
+/// 식히기 단계에서 가장 뜨거운 서보가 이 시간 [s] 동안 더 식지 않으면 그 온도에서 이어 간다
+const COOL_PLATEAU_S: f64 = 120.0;
+/// 식히는 동안 온도를 알리는 간격 [s]
+const COOL_REPORT_S: f64 = 30.0;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,10 +119,12 @@ struct StepFile {
     move_to: Option<PoseFile>,
     speed_percent: Option<f64>,
     hold_s: Option<f64>,
+    cool_c: Option<f64>,
     grip: Option<f64>,
     release: Option<bool>,
     hot_return: Option<bool>,
     trial: Option<Vec<String>>,
+    jog: Option<bool>,
 }
 
 /// 단계 하나.
@@ -119,6 +140,8 @@ pub enum Step {
     },
     /// 버틴다 [s]
     Hold(f64),
+    /// 가장 뜨거운 서보가 이 온도 [°C] 아래로 식을 때까지 버틴다 ([`COOL_PLATEAU_S`] 동안 더 식지 않으면 이어 간다)
+    Cool(f64),
     /// 그리퍼를 열림 폭 [mm]으로 움직이고 설 때까지 기다린다
     Grip(f64),
     /// 모든 관절의 토크를 끈다
@@ -127,6 +150,8 @@ pub enum Step {
     /// 값마다 그 단계 앞의 값(실행 명령의 `--trial`을 줬으면 그 값)에서 바꾼 것이다. 빈 목록은 그 값으로 되돌린다.
     /// 순서가 끝나면 되돌린다
     Trial(Trials),
+    /// 사람이 게임패드로 조그한다. +를 누르면 남은 움직이기를 지금 자세에서 부딪힘 검사로 다시 보고 넘어간다 (0043)
+    Jog,
 }
 
 /// 시작 자세: 토크를 켠 자리가 이 자세에서 받는 차이 안이어야 움직인다.
@@ -293,13 +318,26 @@ impl Script {
             let kinds = usize::from(step.pause.is_some())
                 + usize::from(step.move_to.is_some())
                 + usize::from(step.hold_s.is_some())
+                + usize::from(step.cool_c.is_some())
                 + usize::from(step.grip.is_some())
                 + usize::from(step.release.is_some())
-                + usize::from(step.trial.is_some());
+                + usize::from(step.trial.is_some())
+                + usize::from(step.jog.is_some());
             if kinds != 1 {
                 problems.push(format!(
-                    "{at}: pause, move, hold_s, grip, release, trial 가운데 하나만 적는다"
+                    "{at}: pause, move, hold_s, cool_c, grip, release, trial, jog 가운데 하나만 적는다"
                 ));
+                continue;
+            }
+            if let Some(flag) = step.jog {
+                if !flag {
+                    problems.push(format!("{at}: jog는 true만 적는다"));
+                } else if joints.len() != JOINT_NAMES.len() {
+                    problems.push(format!(
+                        "{at}: 조그는 팔 관절 여섯을 다 켠다 (joints에 j1 ~ j6)"
+                    ));
+                }
+                steps.push(Step::Jog);
                 continue;
             }
             if let Some(args) = &step.trial {
@@ -341,6 +379,14 @@ impl Script {
                     problems.push(format!("{at}: hold_s는 0보다 크다: {seconds}"));
                 }
                 steps.push(Step::Hold(seconds));
+            } else if let Some(limit) = step.cool_c {
+                let warn = settings.run_loop.temperature_warn;
+                if !(limit.is_finite() && limit > 0.0 && limit < warn) {
+                    problems.push(format!(
+                        "{at}: cool_c는 0보다 크고 알림 기준 {warn}°C보다 낮다: {limit}"
+                    ));
+                }
+                steps.push(Step::Cool(limit));
             } else if let Some(width) = step.grip {
                 match &settings.gripper {
                     None => problems.push(format!("{at}: 로봇 설정에 그리퍼가 없다")),
@@ -368,6 +414,12 @@ impl Script {
             } else {
                 problems.push(format!("{at}: release는 true만 적는다"));
             }
+        }
+        if hot_return.is_some() && steps.contains(&Step::Jog) {
+            problems.push(
+                "hot_return과 jog는 한 순서에 같이 적지 않는다 (조그를 끝낸 자세에서 돌아가는 길은 미리 볼 수 없다)"
+                    .to_owned(),
+            );
         }
         if !problems.is_empty() {
             return Err(problems.join("\n"));
@@ -402,12 +454,18 @@ impl Script {
         // 돌아가기는 첫 움직이기를 마친 뒤에만 한다 (쉬는 자세에서 곧게 가면 아래팔이 선반을 긁는다, 0037)
         let mut departures: Vec<(usize, [f64; 6])> = Vec::new();
         let mut left = false;
+        let mut jog_at = None;
         for (n, step) in self.steps.iter().enumerate() {
             if left
                 && self.hot_return.is_some_and(|target| n < target)
                 && departures.last().is_none_or(|(_, last)| *last != q)
             {
                 departures.push((n, q));
+            }
+            // 조그 뒤의 움직이기는 조그를 끝낸 자세에서 시작한다: +를 누를 때 다시 본다 (0043의 2)
+            if *step == Step::Jog {
+                jog_at = Some(n);
+                break;
             }
             let Step::Move { targets, .. } = step else {
                 continue;
@@ -461,10 +519,34 @@ impl Script {
         } else {
             String::new()
         };
+        let until = jog_at.map_or_else(String::new, |n| {
+            format!(
+                " ({}번째 단계의 조그까지. 그 뒤는 조그를 끝낼 때 본다)",
+                n + 1
+            )
+        });
         Ok(format!(
-            "부딪힘 검사: 움직이기 {moves}개를 지난다{back} (자세 {samples}개 검사, 여유 {} mm{near})",
+            "부딪힘 검사: 움직이기 {moves}개를 지난다{back}{until} (자세 {samples}개 검사, 여유 {} mm{near})",
             model.margin()
         ))
+    }
+
+    /// 조그 단계(`jog_index`) 뒤의 움직이기가 지나는 자세들: 지금 자세 `q`(J1 ~ J6)에서 시작해 움직이기마다 목표를
+    /// 적용한 자세 (조그를 끝낼 때 부딪힘 검사로 다시 본다, 0043의 2). 다음 조그 단계까지만 본다.
+    pub fn poses_after(&self, jog_index: usize, q: &[f64; 6]) -> Result<Vec<[f64; 6]>, String> {
+        let mut poses = vec![*q];
+        let mut at = *q;
+        for step in self.steps.iter().skip(jog_index + 1) {
+            match step {
+                Step::Jog => break,
+                Step::Move { targets, .. } => {
+                    at = self.moved(&at, targets)?;
+                    poses.push(at);
+                }
+                _ => {}
+            }
+        }
+        Ok(poses)
     }
 
     /// 자세 `q`(J1 ~ J6)에서 움직이기의 목표를 적용한 자세. 순서에 없는 관절은 그 자리다.
@@ -494,6 +576,22 @@ impl Script {
             }
         }
         shortened
+    }
+
+    /// 움직이기마다 빠르기를 `factor`배로(실행 루프의 한계까지) 올리고 올린 움직이기 수를 낸다. 긴 순서를
+    /// 시뮬레이션 시험에서 빨리 돌린다: 길과 단계는 그대로이고 기다리는 시간만 준다 (느린 움직임 재기는 45분이다).
+    pub fn speed_up(&mut self, factor: f64) -> usize {
+        let mut faster = 0;
+        for step in &mut self.steps {
+            if let Step::Move { speed, .. } = step {
+                let raised = (*speed * factor).min(1.0);
+                if raised > *speed {
+                    *speed = raised;
+                    faster += 1;
+                }
+            }
+        }
+        faster
     }
 
     /// 사람이 볼 순서: 단계마다 한 줄.
@@ -542,12 +640,20 @@ impl Script {
                 Step::Hold(seconds) => {
                     format!("버티기: {seconds} s (온도가 알림 기준에 닿으면 일찍 끝낸다)")
                 }
+                Step::Cool(limit) => format!(
+                    "식히기: 가장 뜨거운 서보가 {limit}°C 아래로 식을 때까지 버틴다 ({COOL_PLATEAU_S:.0} s 동안 \
+                     더 식지 않으면 이어 간다)"
+                ),
                 Step::Grip(width) => {
                     format!("그리퍼: 열림 폭 {width} mm로 (가다 막혀 서면 잡은 것)")
                 }
                 Step::Release => "토크 끄기: 모든 관절".to_owned(),
                 Step::Trial(trials) if trials.is_empty() => "시험 값: 처음 값으로".to_owned(),
                 Step::Trial(trials) => trials.describe(),
+                Step::Jog => {
+                    "조그: 게임패드로 움직인다 (+를 누르면 남은 움직이기를 다시 검사하고 넘어간다)"
+                        .to_owned()
+                }
             };
             lines.push(format!("  {}. {text}", n + 1));
         }
@@ -575,9 +681,49 @@ enum Phase {
     Holding {
         until: f64,
     },
+    /// 식히는 중: 지금까지 가장 낮았던 온도 [°C]와 그때 [s], 다음에 온도를 알릴 때 [s]
+    Cooling {
+        lowest: i32,
+        since: f64,
+        report: f64,
+    },
     Gripping {
         until: f64,
     },
+    /// 사람이 조그한다
+    Jogging,
+    /// +를 눌러 남은 움직이기를 지금 자세에서 다시 보는 중 (팔은 선다)
+    JogChecking {
+        id: u64,
+    },
+    /// 조그 중에 게임패드가 끊겼다: 팔을 세우고 다시 붙기를 기다린다 (Enter는 끝)
+    JogPadLost,
+    /// 게임패드가 다시 붙었다: A(또는 Enter)를 누르면 조그를 이어 간다
+    JogPadBack,
+}
+
+/// trial 단계 앞의 실행 루프 값: 처짐 보정 이득, 목표 앞당김, 출발 밀어 주기 (순서가 끝나면 되돌린다).
+#[derive(Debug, Clone, Copy)]
+struct LoopValues {
+    sag_gain: f64,
+    lead: f64,
+    breakaway: f64,
+}
+
+impl LoopValues {
+    fn of<B: ServoBus>(run: &RunLoop<B>) -> Self {
+        Self {
+            sag_gain: run.sag_gain(),
+            lead: run.lead(),
+            breakaway: run.sag_breakaway(),
+        }
+    }
+
+    fn set<B: ServoBus>(self, run: &mut RunLoop<B>) {
+        run.set_sag_gain(self.sag_gain);
+        run.set_lead(self.lead);
+        run.set_sag_breakaway(self.breakaway);
+    }
 }
 
 /// 시험 순서를 실행 루프에 건다. 박자마다 [`RunLoop::tick`] 뒤에 [`Runner::tick`]을 부른다.
@@ -597,11 +743,30 @@ pub struct Runner {
     returned: bool,
     /// 첫 움직이기를 마쳤다: 그 전에는 돌아가지 않는다 (시작 자세에서 곧게 가는 길은 검사하지 않았다)
     left_start: bool,
-    /// trial 단계에서 쓴 시험 값과 그 앞의 처짐 보정 이득, 목표 앞당김 (끝날 때 되돌린다)
-    trial_applied: Option<(Applied, f64, f64)>,
+    /// trial 단계에서 쓴 시험 값과 그 앞의 실행 루프 값 (끝날 때 되돌린다)
+    trial_applied: Option<(Applied, LoopValues)>,
+    /// 조그 단계에 쓰는 것 (실행 명령이 넘긴다)
+    jog_kit: Option<JogKit>,
+    /// 지금 하는 조그 단계
+    session: Option<JogSession>,
 }
 
 impl Runner {
+    /// 조그 단계에 쓰는 것을 넘긴다 (게임패드, 도구 끝점, 부딪힘 지킴이. 0043). 순서에 조그 단계가 있으면 꼭
+    /// 넘긴다: 없으면 조그 단계에서 순서를 끝낸다.
+    pub fn set_jog(&mut self, kit: JogKit) {
+        self.jog_kit = Some(kit);
+    }
+
+    /// 순서에 조그 단계가 있다.
+    pub fn has_jog(&self) -> bool {
+        self.script.steps.contains(&Step::Jog)
+    }
+
+    /// 지금 조그 상태 (조그 단계가 아니면 없다).
+    pub fn jog_status(&self) -> Option<JogStatus> {
+        self.session.as_ref().map(JogSession::status)
+    }
     /// 궤적을 맡긴 자리에서 계산한다 (시험과 시뮬레이션: 박자 수가 늘 같다). `period`는 실행 루프의 박자 길이 [s]다.
     pub fn new(script: Script, settings: &LoopSettings, period: f64) -> Self {
         let motion = MotionLimits::from_settings(settings, script.joints.len());
@@ -637,6 +802,8 @@ impl Runner {
             returned: false,
             left_start: false,
             trial_applied: None,
+            jog_kit: None,
+            session: None,
         }
     }
 
@@ -647,23 +814,20 @@ impl Runner {
         run: &mut RunLoop<B>,
         trials: &Trials,
     ) -> Result<(), String> {
-        if let Some((applied, gain, lead)) = &self.trial_applied {
+        if let Some((applied, base)) = &self.trial_applied {
             applied.restore(run)?;
-            run.set_sag_gain(*gain);
-            run.set_lead(*lead);
+            base.set(run);
         }
-        let (base_gain, base_lead) = self.trial_applied.as_ref().map_or_else(
-            || (run.sag_gain(), run.lead()),
-            |(_, gain, lead)| (*gain, *lead),
-        );
+        let base = self
+            .trial_applied
+            .as_ref()
+            .map_or_else(|| LoopValues::of(run), |(_, base)| *base);
         let applied = trials.apply(run)?;
         if let Some(gain) = trials.sag_gain {
             run.set_sag_gain(gain);
         }
-        if let Some(seconds) = trials.lead {
-            run.set_lead(seconds);
-        }
-        self.trial_applied = Some((applied, base_gain, base_lead));
+        trials.set_loop(run);
+        self.trial_applied = Some((applied, base));
         Ok(())
     }
 
@@ -672,9 +836,8 @@ impl Runner {
         &mut self,
         run: &mut RunLoop<B>,
     ) -> Option<Result<(), String>> {
-        let (applied, gain, lead) = self.trial_applied.take()?;
-        run.set_sag_gain(gain);
-        run.set_lead(lead);
+        let (applied, base) = self.trial_applied.take()?;
+        base.set(run);
         Some(applied.restore(run))
     }
 
@@ -723,9 +886,11 @@ impl Runner {
                     Step::Pause(_) => "pause",
                     Step::Move { .. } => "move",
                     Step::Hold(_) => "hold",
+                    Step::Cool(_) => "cool",
                     Step::Grip(_) => "grip",
                     Step::Release => "release",
                     Step::Trial(_) => "trial",
+                    Step::Jog => "jog",
                 };
                 format!("{}-{kind}", self.index + 1)
             }
@@ -740,6 +905,48 @@ impl Runner {
     fn note(&mut self, console: &mut dyn Console, text: String) {
         console.say(&text);
         self.events.push(text);
+    }
+
+    /// 조그 단계의 게임패드 입력과 떨림을 기록에만 남긴다 (화면에는 쓰지 않는다).
+    fn record_jog_notes(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let notes = session.take_notes();
+        if notes.is_empty() {
+            return;
+        }
+        let label = self.label();
+        self.events
+            .extend(notes.into_iter().map(|text| format!("[{label}] {text}")));
+    }
+
+    /// 조그 중에 게임패드가 끊긴 박자 (0043): 처음이면 팔을 세우고 알린다. 다시 붙기를 기다리는 동안 Enter는 끝이다.
+    fn wait_for_pad<B: ServoBus>(
+        &mut self,
+        run: &mut RunLoop<B>,
+        console: &mut dyn Console,
+        why: &str,
+    ) -> Status {
+        if self.phase != Phase::JogPadLost {
+            match &mut self.session {
+                Some(session) => session.pause(run),
+                None => run.stop(),
+            }
+            let text = format!(
+                "[{}] {why}. 다시 붙기를 기다린다 (게임패드를 켠다. Enter를 누르면 끝낸다)",
+                self.label()
+            );
+            self.note(console, text);
+            self.phase = Phase::JogPadLost;
+            return Status::Running;
+        }
+        if console.enter_pressed() {
+            let text = format!("[{}] 사람이 멈췄다 (게임패드가 끊긴 채)", self.label());
+            self.note(console, text.clone());
+            return Status::Stopped(text);
+        }
+        Status::Running
     }
 
     fn next(&mut self) {
@@ -760,8 +967,15 @@ impl Runner {
             return Status::Stopped(text);
         }
         // 게임패드의 B나 끊긴 게임패드: 어느 단계에서든 선다. 움직이던 관절과 그리퍼는 감속해 그 자리에 서고, 멈춤과
-        // 버티기에서는 팔이 이미 서 있다
+        // 버티기에서는 팔이 이미 서 있다. 조그 단계에서 끊기면 순서를 끝내지 않고 다시 붙기를 기다린다 (0043)
         if let Some(why) = console.stop_requested() {
+            let jogging = matches!(
+                self.phase,
+                Phase::Jogging | Phase::JogChecking { .. } | Phase::JogPadLost | Phase::JogPadBack
+            );
+            if jogging && console.pad_lost() {
+                return self.wait_for_pad(run, console, &why);
+            }
             run.stop();
             let text = format!("[{}] {why}", self.label());
             self.note(console, text.clone());
@@ -819,13 +1033,16 @@ impl Runner {
             }
         }
         loop {
-            // 단계를 시작할 때마다 본다: 하던 움직이기는 끝까지 가고 나서 돌아간다
-            if self.phase == Phase::Begin && self.return_if_hot(run, console) {
-                continue;
-            }
             let Some(step) = self.script.steps.get(self.index).cloned() else {
                 return Status::Done;
             };
+            // 단계를 시작할 때마다 본다: 하던 움직이기는 끝까지 가고 나서 돌아간다. 식히기는 그 자리에서 식힌다
+            if self.phase == Phase::Begin
+                && !matches!(step, Step::Cool(_))
+                && self.return_if_hot(run, console)
+            {
+                continue;
+            }
             match (self.phase, step) {
                 (Phase::Begin, Step::Pause(text)) => {
                     // 누를 키(Enter, 게임패드의 A)는 콘솔이 붙인다
@@ -944,6 +1161,84 @@ impl Runner {
                     }
                     self.next();
                 }
+                (Phase::Begin, Step::Cool(limit)) => {
+                    let (id, hottest) = run.hottest().unwrap_or((0, 0));
+                    if f64::from(hottest) < limit {
+                        let text = format!(
+                            "[{}] 가장 뜨거운 서보 {id}가 {hottest}°C라 식히지 않고 넘어간다",
+                            self.label()
+                        );
+                        self.note(console, text);
+                        self.next();
+                        continue;
+                    }
+                    let text = format!(
+                        "[{}] 가장 뜨거운 서보 {id}가 {hottest}°C다. {limit}°C 아래로 식을 때까지 버틴다 \
+                         (Enter를 누르면 끝낸다)",
+                        self.label()
+                    );
+                    self.note(console, text);
+                    self.phase = Phase::Cooling {
+                        lowest: hottest,
+                        since: now,
+                        report: now + COOL_REPORT_S,
+                    };
+                    return Status::Running;
+                }
+                (
+                    Phase::Cooling {
+                        lowest,
+                        since,
+                        report,
+                    },
+                    Step::Cool(limit),
+                ) => {
+                    if console.enter_pressed() {
+                        let text = format!("[{}] 사람이 멈췄다", self.label());
+                        self.note(console, text.clone());
+                        return Status::Stopped(text);
+                    }
+                    let (id, hottest) = run.hottest().unwrap_or((0, 0));
+                    if f64::from(hottest) < limit {
+                        let text = format!(
+                            "[{}] 식었다: 가장 뜨거운 서보 {id}가 {hottest}°C다",
+                            self.label()
+                        );
+                        self.note(console, text);
+                        self.next();
+                        continue;
+                    }
+                    let (lowest, since) = if hottest < lowest {
+                        (hottest, now)
+                    } else {
+                        (lowest, since)
+                    };
+                    if now - since >= COOL_PLATEAU_S {
+                        let text = format!(
+                            "[{}] {COOL_PLATEAU_S:.0} s 동안 더 식지 않아, 서보 {id}가 {hottest}°C인 채 이어 간다",
+                            self.label()
+                        );
+                        self.note(console, text);
+                        self.next();
+                        continue;
+                    }
+                    let report = if now >= report {
+                        let text = format!(
+                            "[{}] 식히는 중: 가장 뜨거운 서보 {id}가 {hottest}°C다 ({limit}°C 아래까지)",
+                            self.label()
+                        );
+                        self.note(console, text);
+                        now + COOL_REPORT_S
+                    } else {
+                        report
+                    };
+                    self.phase = Phase::Cooling {
+                        lowest,
+                        since,
+                        report,
+                    };
+                    return Status::Running;
+                }
                 (Phase::Begin, Step::Grip(width)) => match run.grip(width) {
                     Ok(()) => {
                         let text = format!("[{}] 그리퍼를 열림 폭 {width} mm로", self.label());
@@ -1001,6 +1296,128 @@ impl Runner {
                             Status::Stopped(text)
                         }
                     };
+                }
+                (Phase::Begin, Step::Jog) => {
+                    let Some(kit) = &self.jog_kit else {
+                        let text = format!(
+                            "[{}] 조그에는 게임패드와 부딪힘 검사가 있어야 한다 (게임패드나 부딪힘 검사 없이 돌렸다)",
+                            self.label()
+                        );
+                        self.note(console, text.clone());
+                        return Status::Stopped(text);
+                    };
+                    let session = JogSession::new(kit);
+                    let text = format!("[{}] {}", self.label(), session.intro());
+                    self.session = Some(session);
+                    self.note(console, text);
+                    self.phase = Phase::Jogging;
+                    return Status::Running;
+                }
+                (Phase::Jogging, Step::Jog) => {
+                    // Enter는 움직이는 동안처럼 서기다 (게임패드의 B는 위에서 받았다)
+                    if console.enter_pressed() {
+                        run.stop();
+                        let text = format!("[{}] 사람이 멈췄다", self.label());
+                        self.note(console, text.clone());
+                        return Status::Stopped(text);
+                    }
+                    let outcome = match (&mut self.session, &mut self.jog_kit) {
+                        (Some(session), Some(kit)) => {
+                            session.tick(run, console, kit, &mut self.planner, now)
+                        }
+                        _ => JogOutcome::Stop("조그 단계가 시작되지 않았다".to_owned()),
+                    };
+                    self.record_jog_notes();
+                    match outcome {
+                        JogOutcome::Running => return Status::Running,
+                        JogOutcome::Stop(why) => {
+                            let text = format!("[{}] {why}", self.label());
+                            self.note(console, text.clone());
+                            return Status::Stopped(text);
+                        }
+                        JogOutcome::Finish => {
+                            let q: [f64; 6] = std::array::from_fn(|k| run.targets()[k]);
+                            let poses = match self.script.poses_after(self.index, &q) {
+                                Ok(poses) => poses,
+                                Err(e) => {
+                                    let text = format!("[{}] {e}", self.label());
+                                    self.note(console, text.clone());
+                                    return Status::Stopped(text);
+                                }
+                            };
+                            let Some(kit) = &mut self.jog_kit else {
+                                return Status::Stopped("조그 단계가 시작되지 않았다".to_owned());
+                            };
+                            let id = kit.guard.check_path(poses);
+                            let text = format!(
+                                "[{}] 조그를 끝낸다: 남은 움직이기를 지금 자세에서 부딪힘 검사로 본다",
+                                self.label()
+                            );
+                            self.note(console, text);
+                            self.phase = Phase::JogChecking { id };
+                            return Status::Running;
+                        }
+                    }
+                }
+                (Phase::JogChecking { id }, Step::Jog) => {
+                    if console.enter_pressed() {
+                        let text = format!("[{}] 사람이 멈췄다", self.label());
+                        self.note(console, text.clone());
+                        return Status::Stopped(text);
+                    }
+                    let result = match (&mut self.session, &mut self.jog_kit) {
+                        (Some(session), Some(kit)) => {
+                            session.hold(run);
+                            kit.guard.path_result(id)
+                        }
+                        _ => Some(Err("조그 단계가 시작되지 않았다".to_owned())),
+                    };
+                    match result {
+                        None => return Status::Running,
+                        Some(Ok(summary)) => {
+                            let text = format!(
+                                "[{}] 남은 움직이기가 부딪힘 검사를 지난다 ({summary}). 다음 단계로 간다",
+                                self.label()
+                            );
+                            self.note(console, text);
+                            self.session = None;
+                            self.next();
+                        }
+                        Some(Err(why)) => {
+                            console.buzz(Buzz::Refuse);
+                            let text = format!(
+                                "[{}] 남은 움직이기가 지금 자세에서 막혀 조그에 남는다: {why}. 트인 자리로 옮긴 뒤 +를 다시 누른다",
+                                self.label()
+                            );
+                            self.note(console, text);
+                            self.phase = Phase::Jogging;
+                            return Status::Running;
+                        }
+                    }
+                }
+                (Phase::JogPadLost, Step::Jog) => {
+                    // 게임패드가 다시 붙었다 (끊긴 동안은 위에서 기다렸다): A를 눌러야 이어 간다
+                    let text = format!(
+                        "[{}] 게임패드가 다시 붙었다: A를 누르면 조그를 이어 간다",
+                        self.label()
+                    );
+                    self.events.push(text.clone());
+                    console.begin_wait(&text);
+                    self.phase = Phase::JogPadBack;
+                    return Status::Running;
+                }
+                (Phase::JogPadBack, Step::Jog) => {
+                    if !console.enter_pressed() {
+                        return Status::Running;
+                    }
+                    let pad = console.pad().unwrap_or_default();
+                    if let Some(session) = &mut self.session {
+                        session.resume(&pad);
+                    }
+                    let text = format!("[{}] 조그를 이어 간다 (LT를 다시 쥔다)", self.label());
+                    self.note(console, text);
+                    self.phase = Phase::Jogging;
+                    return Status::Running;
                 }
                 (Phase::Begin, Step::Trial(trials)) => {
                     if let Err(e) = self.change_trials(run, &trials) {
@@ -1458,6 +1875,105 @@ mod tests {
         );
         // 버티기를 끝내고 다음 단계(움직이기)를 했다
         assert!((run.targets()[0] - 10f64.to_radians()).abs() < 1e-9);
+    }
+
+    /// 식히기 (0042): 가장 뜨거운 서보가 정한 온도 아래면 바로 넘어가고, 아니면 식을 때까지 버틴 뒤 다음 단계로 간다.
+    /// 뜨거울 때 돌아갈 곳이 있어도 식히기에서는 건너뛰지 않는다.
+    #[test]
+    fn cooling_waits_until_the_hottest_servo_is_below_the_limit() {
+        let settings = settings();
+        let text = "name = \"t\"\njoints = [\"j3\"]\n\
+                    [[steps]]\ncool_c = 40\n\
+                    [[steps]]\nmove = { j3 = 10.0 }\n\
+                    [[steps]]\ncool_c = 40\n\
+                    [[steps]]\nmove = { j3 = 20.0 }\n\
+                    [[steps]]\nmove = { j3 = 5.0 }\nhot_return = true\n";
+        let script = Script::parse(text, &settings).unwrap();
+        assert!(
+            script.describe().contains("식히기"),
+            "{}",
+            script.describe()
+        );
+        let mut run = run_loop(&settings);
+        let mut runner = Runner::new(script, &settings.run_loop, DT);
+        let mut keys = Keys::default();
+        let warn = settings.run_loop.temperature_warn as i32;
+        // 10°로 움직이는 동안 알림 기준만큼 데워지고, 10°에 닿은 뒤 30초에 39°C로 식는다
+        let mut reached: Option<f64> = None;
+        let mut left: Option<f64> = None;
+        let mut peak = 0.0_f64;
+        let status = drive(&mut run, &mut runner, &mut keys, 20_000, |run, now| {
+            let at = run.targets()[0];
+            if reached.is_none() && (at - 10f64.to_radians()).abs() < 1e-9 {
+                reached = Some(now);
+            }
+            if reached.is_some() && left.is_none() && at > 10f64.to_radians() + 1e-6 {
+                left = Some(now);
+            }
+            peak = peak.max(at);
+            let temperature = match reached {
+                Some(t) if now >= t + 30.0 => 39,
+                _ if at > 1e-6 => warn,
+                _ => 30,
+            };
+            run.joints_for_test().wire().servos[0].set(reg::PRESENT_TEMPERATURE, temperature);
+        });
+        assert_eq!(status, Status::Done, "{:?}", keys.said);
+        let said = |part: &str| keys.said.iter().any(|line| line.contains(part));
+        assert!(said("식히지 않고 넘어간다"), "{:?}", keys.said);
+        assert!(said("식었다"), "{:?}", keys.said);
+        assert!(!said("돌아간다"), "{:?}", keys.said);
+        let (reached, left) = (reached.unwrap(), left.unwrap());
+        assert!(left > reached + 30.0, "{reached} → {left}");
+        assert!(
+            (peak - 20f64.to_radians()).abs() < 1e-9,
+            "{}",
+            peak.to_degrees()
+        );
+        assert!((run.targets()[0] - 5f64.to_radians()).abs() < 1e-9);
+    }
+
+    /// 더 식지 않으면 [`COOL_PLATEAU_S`] 뒤에 그 온도에서 이어 간다: 토크를 켜고 버티는 서보는 정한 온도까지 식지 않을
+    /// 수 있다. 식히는 동안 온도를 알린다.
+    #[test]
+    fn cooling_moves_on_when_the_servo_stops_cooling() {
+        let settings = settings();
+        let text = "name = \"t\"\njoints = [\"j3\"]\n\
+                    [[steps]]\ncool_c = 40\n\
+                    [[steps]]\nmove = { j3 = 10.0 }\n";
+        let script = Script::parse(text, &settings).unwrap();
+        let mut run = run_loop(&settings);
+        let mut runner = Runner::new(script, &settings.run_loop, DT);
+        let mut keys = Keys::default();
+        // 42°C에서 20초에 41°C로 한 번 식은 뒤 더 식지 않는다
+        let mut moved: Option<f64> = None;
+        let status = drive(&mut run, &mut runner, &mut keys, 40_000, |run, now| {
+            let temperature = if now < 20.0 { 42 } else { 41 };
+            run.joints_for_test().wire().servos[0].set(reg::PRESENT_TEMPERATURE, temperature);
+            if moved.is_none() && run.targets()[0] > 1e-6 {
+                moved = Some(now);
+            }
+        });
+        assert_eq!(status, Status::Done, "{:?}", keys.said);
+        let moved = moved.unwrap();
+        assert!(
+            moved > 20.0 + COOL_PLATEAU_S && moved < 20.0 + COOL_PLATEAU_S + 2.0,
+            "{moved}"
+        );
+        assert!(keys.said.iter().any(|line| line.contains("식히는 중")));
+        assert!(keys.said.iter().any(|line| line.contains("더 식지 않아")));
+    }
+
+    #[test]
+    fn cool_c_is_below_the_warning_temperature_and_alone_in_its_step() {
+        let settings = settings();
+        let warn = settings.run_loop.temperature_warn;
+        let text = format!("name = \"t\"\njoints = [\"j3\"]\n[[steps]]\ncool_c = {warn}\n");
+        let error = Script::parse(&text, &settings).unwrap_err();
+        assert!(error.contains("cool_c는"), "{error}");
+        let both = "name = \"t\"\njoints = [\"j3\"]\n[[steps]]\ncool_c = 40\nhold_s = 1\n";
+        let error = Script::parse(both, &settings).unwrap_err();
+        assert!(error.contains("하나만"), "{error}");
     }
 
     #[test]

@@ -51,6 +51,7 @@ fn settings(sag_gain: f64) -> LoopSettings {
         voltage_warn: 11.0,
         sag_gain,
         sag_max: 0.05,
+        sag_breakaway: 0.0,
         lead: 0.0,
         max_acceleration: 2.0,
         max_jerk: 10.0,
@@ -169,6 +170,7 @@ temperature_rest_c = 55
 voltage_warn_v = 11.0
 sag_gain_per_s = 0
 sag_max_deg = 3
+sag_breakaway_deg_s = 0
 lead_s = 0
 max_acceleration_deg_s2 = 60
 max_jerk_deg_s3 = 300

@@ -399,6 +399,15 @@ impl Model {
     }
 
     /// 여유 [mm].
+    /// 팔 자기 부품끼리의 짝인가 (둘 다 움직이는 링크에 붙었다). 안전 평면과 베이스(링크 0)의 부품과의 짝은 밖의
+    /// 것이다.
+    pub fn is_self(&self, contact: &Contact) -> bool {
+        match contact {
+            Contact::Parts(a, b) => self.parts[*a].link > 0 && self.parts[*b].link > 0,
+            Contact::Plane(..) => false,
+        }
+    }
+
     pub fn margin(&self) -> f32 {
         self.margin
     }

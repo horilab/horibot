@@ -16,7 +16,10 @@
 //!   [`READING_TICKS`]박자에 읽은 값의 가운데 값으로 보고(한두 박자씩 튀어 읽힌다), 그 창이 다 찬 뒤에야 판단한다
 //!   ([`RunLoop::settled`]).
 //! - 처짐 보정: 목표가 서 있는 관절마다 서보가 읽은 위치와 목표의 차이를 쌓아 쓰는 목표를 고친다 (0012, 0042).
-//!   다른 관절이 움직이는 동안에도 쌓고, 그 관절이 움직이는 동안에는 쌓은 값을 그대로 쓴다. 이득이 0이면 끈다.
+//!   다른 관절이 움직이는 동안에도 쌓고, 그 관절이 움직이는 동안에는 쌓은 값을 그대로 쓴다. 다만 움직이기 시작한
+//!   관절이 목표를 따라오지 못하면, 그쪽으로 움직여 섰을 때 기억한 보정까지 보정을 옮긴다 (출발 밀어 주기, 아직
+//!   모르면 밀지 않는다). 이득이 0이면 끈다.
+//! - 목표 앞당김: 궤적을 재생하거나 조그하는 동안 서보에 쓰는 목표를 그 궤적에서 앞당김 시간 뒤의 자리로 둔다.
 //! - 그리퍼 서보는 관절과 같은 박자로 읽고 쓴다. 명령은 열림 폭이고, 정한 빠르기로 그 폭까지 간다. 목표 폭에
 //!   닿으면 닿음, 그 전에 막혀 부하가 오르면 잡음이다 (0023). 정지나 고장에도 쥔 채 둔다.
 //! - 관절 조그: 사람이 준 관절 속도로 움직인다. 루프 안의 rsruckig가 박자마다 지금 위치·속도·가속에서 이어
@@ -56,6 +59,26 @@ const SAG_DEADBAND_STEPS: f64 = 1.5;
 /// 처짐 보정에서 목표가 서 있다고 보는 한 박자의 변화 [rad]. 궤적에서 움직이지 않는 관절은 같은 값이 나오지만,
 /// 계산 끝자리만큼은 봐준다 (한 칸은 1.5e-3 rad)
 const STILL_RAD: f64 = 1e-9;
+/// 출발 밀어 주기는 서보에 쓰는 목표(목표 + 앞당김)가 읽은 위치를 움직이는 쪽으로 이만큼 [서보 칸] 넘게 앞설 때만
+/// 민다: 관절이 따라오고 있거나 이미 앞서 있으면 밀지 않는다. 버티는 관절은 처짐 보정의 불감대(1.5칸)만큼 목표에서
+/// 떨어져 있을 수 있어 그보다 크게 둔다. 2026-11-29 확인 판에서 목표가 1칸만 간 J1(쉬는 자세 → 쉬는 자세 위)을 밀어
+/// 13칸 어긋나게 했다 (0042)
+const BREAKAWAY_LAG_STEPS: f64 = 2.0;
+/// 관절이 새 쪽으로 이만큼 [서보 칸] 움직이면 더 밀지 않는다: 마찰을 넘은 관절은 첫 칸을 기어가다 빨라진다.
+/// 2칸 움직일 때까지 밀면 그사이 9칸을 더 밀어, 움직이는 내내 목표를 앞섰다 (2026-11-29 확인 판, 0042)
+const BREAKAWAY_STARTED_STEPS: f64 = 1.0;
+/// 관절이 새 쪽으로 이만큼 [서보 칸] 움직이면 출발로 보고, 이번 움직임에서는 다시 밀지 않는다 (출발 지연을 잴 때와
+/// 같은 2칸, 0042)
+const BREAKAWAY_MOVED_STEPS: f64 = 2.0;
+/// 기억한 마찰의 끝은 그 뒤 팔 자세(관절 목표)가 이만큼 [rad] 넘게 바뀌지 않았을 때만 쓴다: 끝에는 무게를 버티는 몫이
+/// 들어 있고 무게 몫은 자세마다 다르다 (2026-11-29 기록에서 J3이 - 쪽으로 와 섰을 때의 보정이 70°에서 -13.5칸,
+/// 110°에서 -7칸, 0042). 세운 축으로 도는 관절([`VERTICAL_JOINT`])은 보지 않는다
+const EDGE_POSE_RAD: f64 = 5.0 * std::f64::consts::PI / 180.0;
+/// 세운 축(기구학의 z)으로 도는 관절: 돌려도 어느 관절의 무게 몫도 바뀌지 않고, 제 마찰의 끝에도 무게 몫이 없다
+const VERTICAL_JOINT: &str = "j1";
+/// 버티는 관절이 마찰 폭을 건널 때 그쪽 끝에서 이만큼 [서보 칸] 앞에서 멈추고 나머지는 처짐 보정이 쌓는다: 끝은
+/// 그때의 자세와 마찰에서 잰 값이라 조금 어긋날 수 있다
+const CROSS_MARGIN_STEPS: f64 = 2.0;
 /// 서보 온도와 전압은 최근 이만큼의 박자(100 Hz에서 약 1초)에 읽은 값의 가운데 값으로 보고, 창이 다 찬 뒤에야
 /// 판단한다. 둘 다 한두 박자씩 튀어 읽힌다:
 ///
@@ -121,6 +144,49 @@ struct Gripper {
     last_position: Option<i32>,
     /// 위치가 한 칸 안에서 그대로인 박자 수 (막혀 멈췄는지 본다)
     still_ticks: u32,
+}
+
+/// 출발 밀어 주기가 보는 관절 하나: 목표가 이쪽으로 움직이기 시작했다 ([`RunLoop::correct_sag`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Breaking {
+    /// 움직이는 쪽 (+1, -1)
+    side: f64,
+    /// 움직이기 시작할 때 읽은 위치 [rad]
+    measured_from: f64,
+    /// 관절이 출발했다: 이번 움직임에서는 더 밀지 않는다
+    started: bool,
+}
+
+/// 기억한 마찰의 끝 하나 ([`RunLoop`]의 `edges`).
+#[derive(Debug, Clone, PartialEq)]
+struct Edge {
+    /// 그때의 처짐 보정 [rad]
+    correction: f64,
+    /// 그때의 목표 [rad] (관절 순서): 자세가 [`EDGE_POSE_RAD`] 넘게 바뀌면 쓰지 않는다
+    pose: Vec<f64>,
+}
+
+/// 버티는 관절의 마찰 폭 건너기 ([`RunLoop::cross`]): 한 번 버티는 동안 한 번만 한다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Crossing {
+    /// 이번 버티기에서 아직 건너지 않았다
+    Ready,
+    /// 보정을 `side` 쪽 마찰의 끝 가까이로 옮기는 중. `measured_from`은 시작할 때 읽은 위치 [rad]
+    Going { side: f64, measured_from: f64 },
+    /// 건넜다: 이번 버티기에서는 처짐 보정만 쌓는다 (오가지 않게)
+    Done,
+}
+
+/// 쪽(+1, -1)마다의 칸 번호 ([`RunLoop`]의 `edges`).
+fn side_slot(side: f64) -> usize {
+    usize::from(side > 0.0)
+}
+
+/// 읽은 위치 `from`에서 `to`까지 [rad] `side` 쪽으로 움직인 서보 칸 수. 읽은 위치는 서보 칸이라 정수로 센다: 각의
+/// 차이를 그대로 견주면 끝자리 오차로 1칸이 1칸보다 조금 작게 나와(0.9999…칸), 1칸 움직임을 2칸에서야 알아보기도
+/// 한다 (2026-11-29 확인 판의 J2는 1칸 움직인 뒤에도 출발 밀어 주기를 3박자 더 했다, 0042).
+fn steps_moved(from: f64, to: f64, side: f64) -> f64 {
+    ((to - from) * side / RAD_PER_STEP).round()
 }
 
 /// 조그의 상태: 루프 안의 온라인 궤적 생성기 (속도 제어).
@@ -199,6 +265,19 @@ pub struct RunLoop<B: ServoBus> {
     targets: Vec<f64>,
     /// 처짐 보정 [rad]: 서보에 쓰는 목표는 targets + corrections (+ 앞당김)다
     corrections: Vec<f64>,
+    /// 관절마다 처짐 보정이 마지막으로 옮겨 간 쪽 (+1, -1, 모르면 0): 보정은 그쪽 마찰을 넘긴 자리에 남는다
+    pushed: Vec<f64>,
+    /// 관절마다 마지막으로 움직인 쪽 (+1, -1, 아직 움직이지 않았으면 0)
+    moved_side: Vec<f64>,
+    /// 관절마다 쪽(-, +)별로, 그쪽으로 움직인 뒤 그쪽으로 밀어 목표에 섰을 때의 처짐 보정과 그때의 자세 (그쪽 마찰의
+    /// 끝). 출발 밀어 주기와 마찰 폭 건너기가 여기까지만 민다 ([`RunLoop::edge`])
+    edges: Vec<[Option<Edge>; 2]>,
+    /// 관절마다 출발 밀어 주기가 보는 움직임
+    breaking: Vec<Option<Breaking>>,
+    /// 관절마다 이번 버티기의 마찰 폭 건너기
+    crossing: Vec<Crossing>,
+    /// 관절마다 세운 축으로 도는지 ([`VERTICAL_JOINT`])
+    vertical: Vec<bool>,
     /// 이번 박자의 앞당김 [rad] (관절 순서): 궤적에서 앞당김 시간 뒤의 자리 - 목표. 궤적을 재생하지 않으면 0
     leads: Vec<f64>,
     /// 목표 앞당김 [s]: 움직이는 동안 서보에 쓰는 목표를 속도 × 이 시간만큼 앞에 둔다 (0042의 D). 0이면 끈다
@@ -287,6 +366,12 @@ impl<B: ServoBus> RunLoop<B> {
             gripper,
             targets: Vec::new(),
             corrections: Vec::new(),
+            pushed: Vec::new(),
+            moved_side: Vec::new(),
+            edges: Vec::new(),
+            breaking: Vec::new(),
+            crossing: Vec::new(),
+            vertical: Vec::new(),
             leads: Vec::new(),
             lead: settings.lead,
             states: Vec::new(),
@@ -349,17 +434,35 @@ impl<B: ServoBus> RunLoop<B> {
         self.settings.sag_gain = gain;
     }
 
+    /// 출발 밀어 주기의 빠르기 [rad/s].
+    pub fn sag_breakaway(&self) -> f64 {
+        self.settings.sag_breakaway
+    }
+
+    /// 출발 밀어 주기의 빠르기를 바꾼다 (0042의 시험 값 `sag_breakaway_deg_s`). 0이면 끈다: 하던 밀어 주기는 그
+    /// 자리에서 멈추고, 옮긴 보정은 그대로 둔다.
+    pub fn set_sag_breakaway(&mut self, rate: f64) {
+        self.settings.sag_breakaway = rate;
+    }
+
     /// 목표 앞당김 [s].
     pub fn lead(&self) -> f64 {
         self.lead
     }
 
     /// 목표 앞당김을 바꾼다 (0042의 시험 값 `lead_s`): 궤적을 재생하는 동안 서보에 쓰는 목표를 궤적에서 이 시간만큼
-    /// 뒤의 자리로 둔다 (정지 중이면 줄어드는 재생 빠르기만큼). 서보가 차이에 비례해 힘을 내서 마찰만큼 뒤처지는 것을
-    /// 미리 앞에 두어 줄이려는 것이다. 궤적 위의 자리라 끝점을 지나지 않는다: 목표 속도 × 시간으로 두면 설 때 서보
-    /// 목표가 끝점을 잠깐 지나 J2가 3칸 넘쳤다 (2026-11-29). 버틸 때와 조그 때는 0이다.
+    /// 뒤의 자리로 둔다 (정지 중이면 줄어드는 재생 빠르기만큼). 조그는 조그 궤적 생성기가 지금 명령대로 가면 이 시간
+    /// 뒤에 있을 자리다. 서보가 차이에 비례해 힘을 내서 마찰만큼 뒤처지는 것을 미리 앞에 두어 줄이려는 것이다. 궤적
+    /// 위의 자리라 끝점(조그는 설 자리)을 지나지 않는다: 목표 속도 × 시간으로 두면 설 때 서보 목표가 끝점을 잠깐 지나
+    /// J2가 3칸 넘쳤다 (2026-11-29). 버틸 때는 0이다.
     pub fn set_lead(&mut self, seconds: f64) {
         self.lead = seconds;
+    }
+
+    /// 이번 박자의 앞당김 [rad] (관절 순서): 서보에 쓰는 목표는 목표 + 앞당김 + 처짐 보정이다. 조그 지킴이가 서보가
+    /// 갈 수 있는 자리로 본다.
+    pub fn leads(&self) -> &[f64] {
+        &self.leads
     }
 
     /// 마지막 박자에 읽은 상태.
@@ -421,12 +524,23 @@ impl<B: ServoBus> RunLoop<B> {
         Ok(())
     }
 
-    /// 지금 알릴 것: 쉬는 까닭, 조그를 세운 까닭, 알림 기준에 닿은 온도, 기준보다 낮은 전압. 온도와 전압은 판단
-    /// 창이 찬 뒤에 가운데 값으로 본다 ([`RunLoop::settled`]).
+    /// 지금 알릴 것: 쉬는 까닭, 조그를 세운 까닭, 최대에 닿은 처짐 보정, 알림 기준에 닿은 온도, 기준보다 낮은 전압.
+    /// 온도와 전압은 판단 창이 찬 뒤에 가운데 값으로 본다 ([`RunLoop::settled`]).
     pub fn warnings(&self) -> Vec<String> {
         let mut found: Vec<String> = self.hot.iter().cloned().collect();
         if let Some(reason) = &self.jog_latch {
             found.push(format!("{reason} (조그 명령을 한 번 뗀 뒤에 다시 받는다)"));
+        }
+        // 보정이 최대에 막히면 더 처질 때 목표에 닿지 못하는데, 따라가기 오차(6°)보다 작아 고장으로는 잡히지 않는다
+        let max = self.settings.sag_max;
+        for (&id, correction) in self.ids.iter().zip(&self.corrections) {
+            if max > 0.0 && correction.abs() >= max - 1e-12 {
+                found.push(format!(
+                    "{}: 처짐 보정이 최대 {:.1}°에 닿았다 (더 처지면 목표에 닿지 못한다)",
+                    self.name(id),
+                    max.to_degrees()
+                ));
+            }
         }
         if !self.settled {
             return found;
@@ -595,7 +709,8 @@ impl<B: ServoBus> RunLoop<B> {
         Ok(())
     }
 
-    /// 직교 조그: 손끝을 베이스 좌표계의 선속도 [m/s]와 각속도 [rad/s]로 움직인다 ([vx, vy, vz, wx, wy, wz]).
+    /// 직교 조그: 손끝(기구학에 단 도구 끝점, 없으면 플랜지)을 베이스 좌표계의 선속도 [m/s]와 각속도 [rad/s]로
+    /// 움직인다 ([vx, vy, vz, wx, wy, wz]). 돌리면 끝점을 둔 채 돈다.
     /// 손끝 속도 한계로 자르고, 박자마다 야코비안(감쇠 최소 제곱)으로 관절 속도로 바꿔 관절 조그와 같은 길로
     /// 간다 (명령이 끊기면 멈춤, 매끄러움). 관절 속도가 한계를 넘으면 방향을 지킨 채 같은 비율로 줄인다. 한 관절이
     /// 소프트 한계 앞에 오면 조그 전체를 세운다.
@@ -841,6 +956,17 @@ impl<B: ServoBus> RunLoop<B> {
         self.lagging = vec![0.0; targets.len()];
         self.straining = vec![0.0; targets.len()];
         self.leads = vec![0.0; targets.len()];
+        // 이어받은 보정이 어느 쪽 마찰을 넘긴 것인지 모른다: 쪽마다 움직여 선 뒤에 안다
+        self.pushed = vec![0.0; targets.len()];
+        self.moved_side = vec![0.0; targets.len()];
+        self.edges = vec![[None, None]; targets.len()];
+        self.breaking = vec![None; targets.len()];
+        self.crossing = vec![Crossing::Ready; targets.len()];
+        self.vertical = self
+            .ids
+            .iter()
+            .map(|&id| self.name(id) == VERTICAL_JOINT)
+            .collect();
         self.corrections = corrections;
         self.targets = targets;
         self.states = states;
@@ -947,6 +1073,11 @@ impl<B: ServoBus> RunLoop<B> {
         let (low, high) = limits[index];
         self.targets[index] = measured.clamp(low, high);
         self.corrections[index] = 0.0;
+        self.pushed[index] = 0.0;
+        self.moved_side[index] = 0.0;
+        self.edges[index] = [None, None];
+        self.breaking[index] = None;
+        self.crossing[index] = Crossing::Ready;
         self.playing = None;
         self.jog = None;
         if let Ok(goals) = self.goals() {
@@ -1081,27 +1212,188 @@ impl<B: ServoBus> RunLoop<B> {
     /// 움직임을 지나, 버티기에서 끌려오며 3칸 오갔다, 0042). 움직이는 관절은 쌓지 않는다: 따라가는 동안의 뒤처짐을
     /// 쌓으면 설 때 넘친다. 앞당김이 있는 동안도 그렇다 (서보 목표가 먼저 떠나 생긴 차이다). 차이가
     /// [`SAG_DEADBAND_STEPS`] 안이면 쌓지 않고 보정을 그대로 둔다.
+    ///
+    /// 출발 밀어 주기: 관절이 마찰로 모자라게 서면 보정이 그쪽으로 쌓이고, 닿은 뒤에도 그대로 남는다. 같은 쪽으로 다시
+    /// 움직이면 바로 출발하지만, 반대쪽이면 남은 보정을 풀고 마찰을 넘을 만큼 목표가 벌어져야 출발한다 (2026-11-29
+    /// 실물: J4가 1°/s에서 반대쪽 출발 1.9초, 같은 쪽 0.1초, 0042). 그래서 관절이 한쪽으로 움직인 뒤 그쪽으로 밀려
+    /// 목표에 설 때마다 그때의 보정을 그쪽 마찰의 끝으로 기억해 두고(`edges`), 움직이기 시작한 관절이 목표를 따라오지
+    /// 못하면([`BREAKAWAY_LAG_STEPS`]) 보정을 그쪽 끝까지 정한 빠르기로 옮긴다. 관절이 [`BREAKAWAY_STARTED_STEPS`]
+    /// 움직이면 더 밀지 않고, [`BREAKAWAY_MOVED_STEPS`] 움직이면 이번 움직임에서는 다시 보지 않는다. 빠르기가 0이면
+    /// 끈다.
+    ///
+    /// - 목표를 지나쳤다가 되돌아와 선 때는 기억하지 않는다: 실물 J1은 서보가 아직 반대쪽으로 미는데도 1칸 풀려
+    ///   돌아와 섰고, 그 보정을 반대쪽 끝으로 기억해 다음 반대쪽 출발을 밀지 못했다 (2026-11-29 확인 판에서 J1의
+    ///   반대쪽 출발 19번 가운데 6번, 0042).
+    /// - 그쪽 끝을 아직 모르면 밀지 않는다: 지금 보정을 0에 대고 뒤집은 자리로 어림하면, 무게를 버티느라 보정이
+    ///   한쪽으로 치우친 관절을 마찰 폭보다 훨씬 멀리 민다 (같은 판에서 토크를 켠 뒤 처음 내려간 J2의 보정을 13칸쯤
+    ///   옮겨, 움직이는 내내 목표를 8칸 앞서고 그만큼 넘쳤다). 기억한 뒤 팔 자세가 크게 바뀐 끝도 모르는 것으로 본다
+    ///   ([`RunLoop::edge`]).
+    ///
+    /// 마찰 폭 건너기: 버티는 관절이 목표를 지나쳐 서면, 처짐 보정은 반대쪽 마찰의 끝까지 폭을 다 건너야 관절을
+    /// 되돌린다. 차이가 작아 쌓는 빠르기도 느려서, 2026-11-29 확인 판의 J4(마찰 폭 19칸)는 2칸 지나친 뒤 5.5초 동안
+    /// 서 있다가 툭 돌아왔다 (0042). 그래서 가야 할 쪽의 끝을 알면 끝의 [`CROSS_MARGIN_STEPS`] 앞까지 출발 밀어 주기의
+    /// 빠르기로 옮기고 나머지를 쌓는다 ([`RunLoop::cross`]).
     fn correct_sag(&mut self, before: &[f64], dt: f64) {
-        let (gain, max) = (self.settings.sag_gain, self.settings.sag_max);
+        let (gain, max, rate) = (
+            self.settings.sag_gain,
+            self.settings.sag_max,
+            self.settings.sag_breakaway,
+        );
         if gain <= 0.0 {
             return;
         }
-        for (index, (&id, &was)) in self.ids.iter().zip(before).enumerate() {
-            let still = (self.targets[index] - was).abs() <= STILL_RAD
-                && self.leads[index].abs() <= STILL_RAD;
-            if !still {
-                continue;
-            }
-            let Some(measured) = self.angle_now(id) else {
+        for (index, &was) in before.iter().enumerate() {
+            let Some(measured) = self.angle_now(self.ids[index]) else {
                 continue;
             };
-            let error = self.targets[index] - measured;
-            if error.abs() <= SAG_DEADBAND_STEPS * RAD_PER_STEP {
+            let step = self.targets[index] - was;
+            let lead = self.leads[index];
+            if step.abs() <= STILL_RAD && lead.abs() <= STILL_RAD {
+                self.breaking[index] = None;
+                let error = self.targets[index] - measured;
+                if error.abs() <= SAG_DEADBAND_STEPS * RAD_PER_STEP {
+                    if matches!(self.crossing[index], Crossing::Going { .. }) {
+                        self.crossing[index] = Crossing::Done;
+                    }
+                    // 목표에 섰다: 지난 움직임 쪽으로 밀려 섰으면 지금 보정이 그쪽 마찰의 끝이다
+                    let pushed = self.pushed[index];
+                    if pushed != 0.0 && pushed == self.moved_side[index] {
+                        let correction = self.corrections[index];
+                        match &mut self.edges[index][side_slot(pushed)] {
+                            Some(edge) => {
+                                edge.correction = correction;
+                                edge.pose.copy_from_slice(&self.targets);
+                            }
+                            slot => {
+                                *slot = Some(Edge {
+                                    correction,
+                                    pose: self.targets.clone(),
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let side = error.signum();
+                if rate > 0.0 && self.cross(index, side, measured, rate * dt, max) {
+                    continue;
+                }
+                self.pushed[index] = side;
+                self.corrections[index] =
+                    (self.corrections[index] + gain * error * dt).clamp(-max, max);
                 continue;
             }
-            self.corrections[index] =
-                (self.corrections[index] + gain * error * dt).clamp(-max, max);
+            self.crossing[index] = Crossing::Ready;
+            // 앞당김은 궤적이 출발할 때 목표보다 먼저 떠난다
+            let side = if step.abs() > STILL_RAD {
+                step.signum()
+            } else {
+                lead.signum()
+            };
+            self.moved_side[index] = side;
+            if rate > 0.0 {
+                let commanded = self.targets[index] + lead;
+                self.break_away(index, side, measured, commanded, rate * dt, max);
+            }
         }
+    }
+
+    /// 출발 밀어 주기의 한 박자 ([`RunLoop::correct_sag`]): 관절 `index`의 목표가 이번 박자에 `side` 쪽으로 갔다.
+    /// `commanded`는 목표 + 앞당김 [rad], `push`는 이번 박자에 보정을 옮길 양 [rad]이다.
+    fn break_away(
+        &mut self,
+        index: usize,
+        side: f64,
+        measured: f64,
+        commanded: f64,
+        push: f64,
+        max: f64,
+    ) {
+        let mut breaking = match self.breaking[index] {
+            Some(known) if known.side == side => known,
+            _ => Breaking {
+                side,
+                measured_from: measured,
+                started: false,
+            },
+        };
+        let moved = steps_moved(breaking.measured_from, measured, side);
+        if moved >= BREAKAWAY_MOVED_STEPS && !breaking.started {
+            // 출발했다: 보정은 이제 이쪽 마찰을 넘기는 자리다
+            breaking.started = true;
+            self.pushed[index] = side;
+        }
+        self.breaking[index] = Some(breaking);
+        let following = (commanded - measured) * side <= BREAKAWAY_LAG_STEPS * RAD_PER_STEP;
+        if breaking.started || moved >= BREAKAWAY_STARTED_STEPS || following {
+            return;
+        }
+        // 그쪽 마찰의 끝을 모르면 밀지 않는다 ([`RunLoop::correct_sag`])
+        let Some(edge) = self.edge(index, side) else {
+            return;
+        };
+        let correction = self.corrections[index];
+        let room = (edge - correction) * side;
+        if room <= 0.0 {
+            return;
+        }
+        self.corrections[index] = (correction + side * push.min(room)).clamp(-max, max);
+        self.pushed[index] = side;
+    }
+
+    /// 관절 `index`의 `side` 쪽 마찰의 끝 [rad]. 기억한 뒤 팔 자세가 [`EDGE_POSE_RAD`] 넘게 바뀌었으면 없다 (세운 축으로
+    /// 도는 관절은 무게 몫이 없어 늘 쓰고, 다른 관절의 자세를 볼 때도 그 관절은 보지 않는다).
+    fn edge(&self, index: usize, side: f64) -> Option<f64> {
+        let edge = self.edges[index][side_slot(side)].as_ref()?;
+        if self.vertical[index] {
+            return Some(edge.correction);
+        }
+        let moved = self
+            .targets
+            .iter()
+            .zip(&edge.pose)
+            .zip(&self.vertical)
+            .filter(|(_, vertical)| !**vertical)
+            .map(|((now, then), _)| (now - then).abs())
+            .fold(0.0, f64::max);
+        (moved <= EDGE_POSE_RAD).then_some(edge.correction)
+    }
+
+    /// 마찰 폭 건너기 ([`RunLoop::correct_sag`]): 버티는 관절 `index`가 `side` 쪽으로 가야 하는데 그쪽 마찰의 끝을 알고
+    /// 보정이 거기서 멀면, 끝의 [`CROSS_MARGIN_STEPS`] 앞까지 `push`씩 옮긴다. 관절이 그쪽으로
+    /// [`BREAKAWAY_STARTED_STEPS`] 움직이거나, 거기에 닿거나, 가야 할 쪽이 바뀌면 그치고 이번 버티기에서는 다시 하지
+    /// 않는다. 옮겼으면 참이다.
+    fn cross(&mut self, index: usize, side: f64, measured: f64, push: f64, max: f64) -> bool {
+        let (going, measured_from) = match self.crossing[index] {
+            Crossing::Done => return false,
+            Crossing::Ready => (false, measured),
+            Crossing::Going {
+                side: was,
+                measured_from,
+            } if was == side => (true, measured_from),
+            Crossing::Going { .. } => {
+                self.crossing[index] = Crossing::Done;
+                return false;
+            }
+        };
+        let correction = self.corrections[index];
+        let room = self.edge(index, side).map_or(0.0, |edge| {
+            (edge - side * CROSS_MARGIN_STEPS * RAD_PER_STEP - correction) * side
+        });
+        let started = steps_moved(measured_from, measured, side) >= BREAKAWAY_STARTED_STEPS;
+        if room <= 0.0 || started {
+            if going {
+                self.crossing[index] = Crossing::Done;
+            }
+            return false;
+        }
+        self.crossing[index] = Crossing::Going {
+            side,
+            measured_from,
+        };
+        self.corrections[index] = (correction + side * push.min(room)).clamp(-max, max);
+        self.pushed[index] = side;
+        true
     }
 
     /// 마지막에 읽은 서보 위치의 각 [rad].
@@ -1217,12 +1509,12 @@ impl<B: ServoBus> RunLoop<B> {
     /// 조그는 한 관절이라도 한계 앞에 오면 전체를 세운다 (그 관절만 서면 손끝이 곧은 길을 벗어난다). 명령이 끊기거나
     /// 0이 되고 다 서면 붙잡는다.
     fn advance_jog(&mut self, dt: f64) -> Result<(), String> {
-        // 조그는 앞당기지 않는다 (끝점이 없어 궤적 위 앞자리가 없다. 조그를 만들 때 정한다, 0043)
-        self.leads.iter_mut().for_each(|lead| *lead = 0.0);
         let limits = self.angle_limits()?;
         let settings = self.settings;
+        let lead_time = self.lead;
         let Some(jog) = &mut self.jog else {
             self.mode = Mode::Holding;
+            self.leads.iter_mut().for_each(|lead| *lead = 0.0);
             return Ok(());
         };
         let n = jog.requested.len();
@@ -1243,11 +1535,12 @@ impl<B: ServoBus> RunLoop<B> {
                 (a_max, j_max, dt),
             )
         };
-        // 직교 조그: 지금 자세의 야코비안으로 손끝 속도를 관절 속도로 바꾼다
+        // 직교 조그: 도구 끝점의 속도를 플랜지 속도로 바꾸고, 지금 자세의 야코비안으로 관절 속도로 바꾼다
         let mut blocked = None;
         if let (Some(twist), Some(kinematics)) = (jog.cartesian, &self.kinematics) {
             let q: [f64; 6] = std::array::from_fn(|i| jog.input.current_position[i]);
-            let qd = kinematics.joint_velocity(&q, &twist, CARTESIAN_DAMPING);
+            let flange = kinematics.flange_twist(&q, &twist);
+            let qd = kinematics.joint_velocity(&q, &flange, CARTESIAN_DAMPING);
             let fastest = qd.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
             let shrink = if fastest > settings.max_speed {
                 settings.max_speed / fastest
@@ -1298,12 +1591,32 @@ impl<B: ServoBus> RunLoop<B> {
         for i in 0..n {
             self.targets[i] = jog.output.new_position[i];
         }
+        // 앞당김 (0042의 D, 0043): 지금 명령대로 가면 앞당김 시간 뒤에 있을 자리. 조그 궤적 생성기의 궤적 위라,
+        // 명령이 0이 되어 서는 중이면 서는 궤적 위이고 설 자리를 넘지 않는다 (한계 앞에서 세우는 관절도 그 자리까지다)
+        let mut leads = vec![0.0; n];
+        if lead_time > 0.0 {
+            let mut ahead: DataArrayOrVec<f64, 0> = DataArrayOrVec::Heap(vec![0.0; n]);
+            jog.output.trajectory.at_time(
+                jog.output.time + lead_time,
+                &mut Some(&mut ahead),
+                &mut None,
+                &mut None,
+                &mut None,
+                &mut None,
+            );
+            for (i, lead) in leads.iter_mut().enumerate() {
+                *lead = ahead[i] - jog.output.new_position[i];
+            }
+        }
         jog.output.pass_to_input(&mut jog.input);
         let released = !alive || jog.requested.iter().all(|v| *v == 0.0);
-        if released && matches!(result, RuckigResult::Finished) {
+        let finished = released && matches!(result, RuckigResult::Finished);
+        if finished {
             self.jog = None;
             self.mode = Mode::Holding;
+            leads.fill(0.0);
         }
+        self.leads = leads;
         if let Some(i) = blocked {
             self.jog_latch = Some(format!(
                 "{}가 소프트 한계 앞이라 직교 조그를 세웠다",
@@ -1482,6 +1795,7 @@ mod tests {
         voltage_warn: 11.0,
         sag_gain: 0.0,
         sag_max: 0.05,
+        sag_breakaway: 0.0,
         lead: 0.0,
         max_acceleration: 2.0,
         max_jerk: 10.0,
@@ -1569,6 +1883,13 @@ mod tests {
 
     fn steps(angle: f64) -> i32 {
         2048 + (angle / RAD_PER_STEP).round() as i32
+    }
+
+    /// 기억한 마찰의 끝 [rad] (자세가 바뀌었는지는 보지 않는다).
+    fn stored_edge(run: &RunLoop<Bus<FakePort>>, index: usize, side: f64) -> Option<f64> {
+        run.edges[index][side_slot(side)]
+            .as_ref()
+            .map(|edge| edge.correction)
     }
 
     #[test]
@@ -2182,6 +2503,468 @@ mod tests {
         }
         let ahead = fake(&mut run, 1).get(reg::GOAL_POSITION) - 2048 - 10;
         assert!(ahead > 30, "{ahead}"); // 앞당김이 서보 목표를 먼저 옮겼다 (0.2초 × 0.5 rad/s, 65칸쯤)
+    }
+
+    /// 마찰 8칸인 j3를 + 쪽으로 옮겨 버티게 한 뒤(처짐 보정이 + 쪽으로 쌓인다), - 쪽으로 천천히(초당 약 13칸)
+    /// 움직여 읽은 위치가 2칸 움직일 때까지의 시간 [s], 움직이기 전의 처짐 보정 [칸]과 출발한 뒤 1초 동안의 처짐 보정
+    /// [칸]. `breakaway`는 출발 밀어 주기의 빠르기 [rad/s]다. - 쪽 마찰의 끝은 아직 모른다.
+    fn reversing_start(breakaway: f64) -> (f64, f64, Vec<f64>) {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        settings.sag_breakaway = breakaway;
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).stiction = 8;
+        run.submit(line([0.1, 0.0], 1.0)).unwrap();
+        until_holding(&mut run);
+        for _ in 0..500 {
+            run.tick(DT);
+        }
+        let stored = run.corrections[0] / RAD_PER_STEP;
+        assert!(stored > 4.0, "{stored}"); // 마찰에 모자라게 선 만큼 + 쪽으로 쌓였다
+        run.submit(Trajectory {
+            points: vec![(0.0, vec![0.1, 0.0]), (5.0, vec![0.0, 0.0])],
+        })
+        .unwrap();
+        let from = position(&mut run, 0);
+        let mut seconds = 0.0;
+        while position(&mut run, 0) > from - 2 {
+            run.tick(DT);
+            seconds += DT;
+            assert!(seconds < 4.0, "출발하지 않았다");
+        }
+        let mut after = Vec::new();
+        for _ in 0..100 {
+            run.tick(DT);
+            after.push(run.corrections[0] / RAD_PER_STEP);
+        }
+        (seconds, stored, after)
+    }
+
+    /// 그쪽 마찰의 끝을 아직 모르면 밀지 않는다 (0042): 지금 보정을 0에 대고 뒤집은 자리로 어림하면, 무게를 버티느라
+    /// 보정이 한쪽으로 치우친 관절을 마찰 폭보다 멀리 민다 (2026-11-29 확인 판에서 토크를 켠 뒤 처음 내려간 J2가
+    /// 8칸 넘쳤다). 그런 출발은 밀어 주기가 없을 때와 같다.
+    #[test]
+    fn breakaway_does_not_guess_an_edge_it_has_not_seen() {
+        let (waited, _, _) = reversing_start(0.0);
+        // 목표가 쌓인 보정(약 7칸)과 마찰(8칸)을 넘을 만큼 가야 출발한다: 초당 13칸에서 1초 넘게
+        assert!(waited > 1.0, "{waited}");
+        let (unknown, stored, after) = reversing_start(10f64.to_radians());
+        assert!((unknown - waited).abs() < 1e-9, "{waited} → {unknown}");
+        assert!(after.iter().all(|c| *c == stored), "{stored}: {after:?}");
+    }
+
+    /// 목표를 지나쳤다가 되돌아와 선 때는 그쪽 마찰의 끝으로 기억하지 않는다 (0042): 실물 J1은 서보가 아직 반대쪽으로
+    /// 미는데도 1칸 풀려 돌아와 섰고, 그 보정을 반대쪽 끝으로 기억해 다음 반대쪽 출발을 밀지 못했다 (2026-11-29
+    /// 확인 판에서 반대쪽 출발 19번 가운데 6번). 여기서는 움직이는 동안의 마찰이 줄어 + 쪽으로 지나친 관절을 되돌린다.
+    #[test]
+    fn breakaway_does_not_learn_an_edge_from_coming_back() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        settings.sag_breakaway = 10f64.to_radians();
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).stiction = 8;
+        fake(&mut run, 0).kinetic = Some(6);
+        run.submit(line([0.05, 0.0], 1.0)).unwrap();
+        until_holding(&mut run);
+        for _ in 0..500 {
+            run.tick(DT);
+        }
+        let plus = stored_edge(&run, 0, 1.0).expect("+ 쪽으로 밀려 섰다");
+        assert_eq!(run.edges[0][side_slot(-1.0)], None);
+        // 같은 쪽으로 다시: 움직이는 동안의 마찰이 2칸이면 + 쪽 끝의 보정이 관절을 목표 너머로 데려간다
+        fake(&mut run, 0).kinetic = Some(2);
+        run.submit(Trajectory {
+            points: vec![(0.0, vec![0.05, 0.0]), (1.0, vec![0.1, 0.0])],
+        })
+        .unwrap();
+        until_holding(&mut run);
+        let target = steps(run.targets()[0]);
+        let past = position(&mut run, 0) - target;
+        assert!(past >= 2, "{past}칸 지나쳤다");
+        fake(&mut run, 0).kinetic = Some(6);
+        for _ in 0..500 {
+            run.tick(DT);
+        }
+        let back = position(&mut run, 0) - target;
+        assert!(back.abs() <= 1, "{back}칸");
+        assert!(
+            run.corrections[0] < plus,
+            "되돌리느라 보정이 - 쪽으로 옮겨졌다"
+        );
+        assert_eq!(run.edges[0][side_slot(-1.0)], None);
+    }
+
+    /// 마찰(정지 8칸, 움직이는 동안 6칸)이고 `delay`번 앞에 쓴 목표를 따르는 j3를 + 쪽, - 쪽, + 쪽으로 0.03 rad씩
+    /// 옮겨 쪽마다 끝을 알게 한 뒤, 관절이 목표를 3칸 지나쳐 선 것으로 둔다 (마찰에 잡혀 그 자리에 있다). 목표 1칸
+    /// 안으로 돌아오기까지의 시간 [s]과, 그 뒤 2초 동안 목표에서 가장 멀어진 칸 수.
+    fn return_after_overshoot(breakaway: f64, delay: usize) -> (f64, i32) {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        settings.sag_breakaway = breakaway;
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).stiction = 8;
+        fake(&mut run, 0).kinetic = Some(6);
+        fake(&mut run, 0).response_delay = delay;
+        for end in [0.03, 0.0, 0.03] {
+            let from = run.targets()[0];
+            run.submit(Trajectory {
+                points: vec![(0.0, vec![from, 0.0]), (1.0, vec![end, 0.0])],
+            })
+            .unwrap();
+            until_holding(&mut run);
+            for _ in 0..500 {
+                run.tick(DT);
+            }
+        }
+        assert!(
+            run.edges[0].iter().all(Option::is_some),
+            "{:?}",
+            run.edges[0]
+        );
+        // 움직임 끝에 + 쪽으로 3칸 지나쳐 섰다 (+ 쪽 끝의 보정으로는 마찰에 잡혀 그 자리다)
+        let target = steps(run.targets()[0]);
+        fake(&mut run, 0).set(reg::PRESENT_POSITION, target + 3);
+        let mut seconds = 0.0;
+        while (position(&mut run, 0) - target).abs() > 1 {
+            run.tick(DT);
+            seconds += DT;
+            assert!(seconds < 10.0, "돌아오지 않았다");
+        }
+        let mut farthest = 0;
+        for _ in 0..200 {
+            run.tick(DT);
+            farthest = farthest.max((position(&mut run, 0) - target).abs());
+        }
+        (seconds, farthest)
+    }
+
+    /// 목표를 지나쳐 선 관절은 반대쪽 마찰의 끝 가까이까지 보정을 빨리 옮겨 되돌린다 (0042): 처짐 보정만 쌓으면 마찰
+    /// 폭을 다 건너야 해서, 2026-11-29 확인 판의 J4(마찰 폭 19칸)는 2칸 지나친 뒤 5.5초 서 있다가 돌아왔다. 돌아온
+    /// 뒤에는 오가지 않는다. 실물처럼 5박자 늦게 따르는 서보에서도 같다.
+    #[test]
+    fn hold_crosses_the_friction_band_after_stopping_past_the_target() {
+        for delay in [0, 5] {
+            let (slow, _) = return_after_overshoot(0.0, delay);
+            let (quick, farthest) = return_after_overshoot(10f64.to_radians(), delay);
+            assert!(slow > 1.0, "늦음 {delay}: {slow}");
+            assert!(quick < slow * 0.5, "늦음 {delay}: {slow} → {quick}");
+            assert!(farthest <= 1, "늦음 {delay}: {farthest}칸");
+        }
+    }
+
+    /// 기억한 마찰의 끝은 팔 자세가 크게 바뀌면 쓰지 않는다 (무게 몫이 자세마다 달라, 0042): 다른 관절이 0.2 rad
+    /// 움직인 뒤의 반대쪽 출발은 밀지 않고, 0.05 rad만 움직였으면 민다.
+    #[test]
+    fn edges_are_not_used_after_the_pose_changes() {
+        for (other, pushes) in [(0.05, true), (0.2, false)] {
+            let mut settings = SETTINGS;
+            settings.sag_gain = 2.0;
+            settings.sag_breakaway = 10f64.to_radians();
+            let mut run = two_joints_with(settings);
+            fake(&mut run, 0).stiction = 8;
+            fake(&mut run, 0).kinetic = Some(6);
+            for end in [0.03, 0.0] {
+                let from = run.targets()[0];
+                run.submit(Trajectory {
+                    points: vec![(0.0, vec![from, 0.0]), (1.0, vec![end, 0.0])],
+                })
+                .unwrap();
+                until_holding(&mut run);
+                for _ in 0..500 {
+                    run.tick(DT);
+                }
+            }
+            assert!(run.edges[0][side_slot(1.0)].is_some());
+            // 다른 관절(j4)만 움직인다
+            run.submit(Trajectory {
+                points: vec![(0.0, vec![0.0, 0.0]), (1.0, vec![0.0, other])],
+            })
+            .unwrap();
+            until_holding(&mut run);
+            for _ in 0..200 {
+                run.tick(DT);
+            }
+            let before = run.corrections[0];
+            run.submit(Trajectory {
+                points: vec![(0.0, vec![0.0, other]), (2.0, vec![0.03, other])],
+            })
+            .unwrap();
+            let mut pushed = false;
+            for _ in 0..30 {
+                run.tick(DT);
+                pushed |= (run.corrections[0] - before).abs() > 1e-12;
+            }
+            assert_eq!(pushed, pushes, "다른 관절 {other} rad");
+        }
+    }
+
+    /// 처짐 보정이 최대에 닿으면 알린다: 더 처지면 목표에 닿지 못하는데 따라가기 오차보다 작아 고장으로는 잡히지
+    /// 않는다.
+    #[test]
+    fn a_correction_at_its_limit_is_warned() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 20.0;
+        settings.sag_max = 10.0 * RAD_PER_STEP;
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 1).sag = 30;
+        for _ in 0..300 {
+            run.tick(DT);
+        }
+        assert!((run.corrections[1] - settings.sag_max).abs() < 1e-12);
+        let warnings = run.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("처짐 보정이 최대") && w.contains("j4")),
+            "{warnings:?}"
+        );
+    }
+
+    /// 읽은 위치의 차이는 서보 칸 수로 센다: 어느 자리에서 어느 쪽으로 1칸, 2칸 움직여도 1칸, 2칸이다 (각의 차이를
+    /// 칸 각과 그대로 견주면 끝자리 오차로 모자라기도 한다).
+    #[test]
+    fn moved_steps_count_whole_servo_steps() {
+        for pin in [0.0, std::f64::consts::FRAC_PI_2, -1.0] {
+            for direction in [Direction::Same, Direction::Reversed] {
+                let calibration = Calibration {
+                    pin,
+                    zero_raw: 2048,
+                    direction,
+                    position_offset: 0,
+                };
+                for raw in 2..4094 {
+                    let at = calibration.angle_at(f64::from(raw));
+                    for step in [1, 2] {
+                        for way in [1, -1] {
+                            let to = calibration.angle_at(f64::from(raw + way * step));
+                            let side = f64::from(way) * f64::from(direction.number());
+                            assert_eq!(steps_moved(at, to, side), f64::from(step), "{raw} {way}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 반대쪽 출발 하나: 출발 지연 [s], 움직이는 동안과 선 뒤 1초 동안 위치가 목표를 움직이는 쪽으로 앞선 가장 큰
+    /// 양 [칸], 출발한 때의 처짐 보정 [칸], 움직이기 전에 알던 그쪽 마찰의 끝 [칸].
+    struct Start {
+        delay: f64,
+        ahead: f64,
+        correction: f64,
+        edge: Option<f64>,
+    }
+
+    /// 마찰(정지 8칸, 움직이는 동안 6칸: 출발할 때 2칸 뛴다)이고 `delay`번 앞에 쓴 목표를 따르는 j3를 `way` 쪽,
+    /// 반대쪽으로 0.04 rad 옮겨 쪽마다 마찰의 끝을 알게 한 뒤(자세가 끝을 쓰는 한계 안에서 바뀐다), 다시 `way`
+    /// 쪽으로(반대쪽 출발) 천천히(초당 약 9칸) 움직인다.
+    fn known_edges_start(breakaway: f64, way: f64, delay: usize) -> Start {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        settings.sag_breakaway = breakaway;
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).stiction = 8;
+        fake(&mut run, 0).kinetic = Some(6);
+        fake(&mut run, 0).response_delay = delay;
+        for end in [way * 0.02, -way * 0.02] {
+            let from = run.targets()[0];
+            run.submit(Trajectory {
+                points: vec![(0.0, vec![from, 0.0]), (1.0, vec![end, 0.0])],
+            })
+            .unwrap();
+            until_holding(&mut run);
+            for _ in 0..500 {
+                run.tick(DT);
+            }
+        }
+        let edge = stored_edge(&run, 0, way).map(|e| e / RAD_PER_STEP);
+        let start = run.targets()[0];
+        let end = start + way * 0.02;
+        run.submit(Trajectory {
+            points: vec![(0.0, vec![start, 0.0]), (1.5, vec![end, 0.0])],
+        })
+        .unwrap();
+        let from = position(&mut run, 0);
+        let mut seconds = 0.0;
+        let mut started = None;
+        let mut correction = 0.0;
+        let mut ahead = 0.0_f64;
+        for _ in 0..250 {
+            run.tick(DT);
+            seconds += DT;
+            let now = position(&mut run, 0);
+            if started.is_none() && f64::from(now - from) * way >= 2.0 {
+                started = Some(seconds);
+                correction = run.corrections[0] / RAD_PER_STEP;
+            }
+            ahead = ahead.max((f64::from(now) - f64::from(steps(run.targets()[0]))) * way);
+        }
+        assert_eq!(run.mode(), &Mode::Holding);
+        Start {
+            delay: started.expect("출발하지 않았다"),
+            ahead,
+            correction,
+            edge,
+        }
+    }
+
+    /// 쪽마다 마찰의 끝을 알면 출발 밀어 주기가 거기까지만 민다: 반대쪽 출발이 빨라지고, 관절이 목표를 앞서거나
+    /// 지나치지 않는다. 관절이 2칸 움직일 때까지 밀면, 실물은 첫 칸을 기어가는 동안 더 밀려 마찰 폭만큼 앞서 갔다
+    /// (2026-11-29 확인 판, 0042). 실물처럼 5박자 늦게 따르는 서보에서도 끝에서 선다.
+    #[test]
+    fn breakaway_pushes_a_reversing_joint_only_to_the_friction_edge_it_knows() {
+        for delay in [0, 5] {
+            for way in [1.0, -1.0] {
+                let slow = known_edges_start(0.0, way, delay);
+                let quick = known_edges_start(10f64.to_radians(), way, delay);
+                let edge = quick.edge.expect("그쪽 마찰의 끝을 알아야 한다");
+                assert!(edge * way > 0.0, "{delay} {way}: {edge}");
+                assert!(
+                    quick.delay < slow.delay * 0.6,
+                    "{delay} {way}: {} → {}",
+                    slow.delay,
+                    quick.delay
+                );
+                assert!(
+                    (quick.correction - edge).abs() < 1e-9,
+                    "{delay} {way}: {} ≠ {edge}",
+                    quick.correction
+                );
+                assert!(
+                    quick.ahead <= 1.5,
+                    "{delay} {way}: {}칸 앞섰다",
+                    quick.ahead
+                );
+            }
+        }
+    }
+
+    /// 목표가 마찰 폭보다 조금(1.5칸) 가는 관절은 밀지 않는다: 2026-11-29 확인 판에서 J1의 목표가 쉬는 자세 → 쉬는
+    /// 자세 위에서 1칸 가는 동안 밀어 마찰을 넘기고, 그 뒤 J1이 13칸 어긋난 채 다음 움직임에 들어갔다 (0042).
+    #[test]
+    fn breakaway_leaves_a_joint_whose_target_barely_moves() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        settings.sag_breakaway = 10f64.to_radians();
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).stiction = 8;
+        fake(&mut run, 0).kinetic = Some(4);
+        let little = -1.5 * RAD_PER_STEP;
+        run.submit(Trajectory {
+            points: vec![(0.0, vec![0.0, 0.0]), (2.0, vec![little, 0.5])],
+        })
+        .unwrap();
+        while run.mode() == &Mode::Moving {
+            run.tick(DT);
+            assert_eq!(run.corrections[0], 0.0);
+            let off = (position(&mut run, 0) - 2048).abs();
+            assert!(off <= 2, "{off}칸");
+        }
+    }
+
+    /// 같은 쪽으로 다시 움직일 때는 밀지 않는다: 보정은 이미 그쪽 마찰을 넘긴 자리에 있다.
+    #[test]
+    fn breakaway_leaves_a_joint_moving_the_same_way_alone() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        settings.sag_breakaway = 10f64.to_radians();
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).stiction = 8;
+        run.submit(line([0.1, 0.0], 1.0)).unwrap();
+        until_holding(&mut run);
+        for _ in 0..500 {
+            run.tick(DT);
+        }
+        let stored = run.corrections[0];
+        run.submit(Trajectory {
+            points: vec![(0.0, vec![0.1, 0.0]), (1.0, vec![0.12, 0.0])],
+        })
+        .unwrap();
+        while run.mode() == &Mode::Moving {
+            run.tick(DT);
+            assert_eq!(run.corrections[0], stored);
+        }
+    }
+
+    /// 막혀 움직이지 않으면 아는 마찰의 끝에서 더 밀지 않는다 (그 뒤는 따라가기 오차가 본다). 칸보다 작게 오가는
+    /// 목표로는 밀지 않는다.
+    #[test]
+    fn breakaway_stops_at_the_edge_and_ignores_sub_step_jitter() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        settings.sag_breakaway = 10f64.to_radians();
+        // 반 칸씩 오가는 목표: 쪽이 바뀌기만 하고 1칸을 넘지 않는다
+        let half = 0.5 * RAD_PER_STEP;
+        let mut run = two_joints_with(settings);
+        run.submit(Trajectory {
+            points: vec![
+                (0.0, vec![0.0, 0.0]),
+                (0.5, vec![-half, 0.0]),
+                (1.0, vec![0.0, 0.0]),
+                (1.5, vec![-half, 0.0]),
+                (2.0, vec![0.0, 0.0]),
+            ],
+        })
+        .unwrap();
+        until_holding(&mut run);
+        assert_eq!(run.corrections[0], 0.0);
+        // 마찰 8칸으로 + 쪽, - 쪽으로 옮겨 쪽마다 마찰의 끝을 안 뒤 관절이 막힌다 (마찰 200칸): + 쪽으로 오래
+        // 움직여도 보정은 + 쪽 끝에서 선다
+        let mut run = two_joints_with(settings);
+        fake(&mut run, 0).stiction = 8;
+        for end in [0.05, 0.0] {
+            let from = run.targets()[0];
+            run.submit(Trajectory {
+                points: vec![(0.0, vec![from, 0.0]), (1.0, vec![end, 0.0])],
+            })
+            .unwrap();
+            until_holding(&mut run);
+            for _ in 0..500 {
+                run.tick(DT);
+            }
+        }
+        let edge = stored_edge(&run, 0, 1.0).expect("+ 쪽 끝을 알아야 한다");
+        let stored = run.corrections[0];
+        assert!(edge - stored > 4.0 * RAD_PER_STEP, "{edge} {stored}");
+        fake(&mut run, 0).stiction = 200;
+        run.submit(Trajectory {
+            points: vec![(0.0, vec![0.0, 0.0]), (3.0, vec![0.05, 0.0])],
+        })
+        .unwrap();
+        for _ in 0..250 {
+            run.tick(DT);
+            assert!(run.corrections[0] <= edge + 1e-12, "{}", run.corrections[0]);
+        }
+        assert!(
+            (run.corrections[0] - edge).abs() < 1e-12,
+            "{}",
+            run.corrections[0]
+        );
+    }
+
+    /// 조그도 앞당긴다 (0043): 서보 목표는 조그 궤적 생성기가 지금 명령대로 가면 앞당김 시간 뒤에 있을 자리다.
+    /// 명령을 0으로 하면 서는 궤적 위라 설 자리를 넘지 않는다.
+    #[test]
+    fn the_jog_leads_the_goal_without_passing_where_it_stops() {
+        let mut run = two_joints();
+        run.set_lead(0.1);
+        jog_for(&mut run, &[0.3, 0.0], 150); // 0.3 rad/s에 닿은 뒤
+        let goal = fake(&mut run, 0).get(reg::GOAL_POSITION);
+        let ahead = f64::from(goal - steps(run.targets()[0])) * RAD_PER_STEP;
+        assert!((ahead - 0.03).abs() < 1.5 * RAD_PER_STEP, "{ahead}");
+        assert!((run.leads()[0] - 0.03).abs() < 1e-3, "{:?}", run.leads());
+        assert_eq!(run.leads()[1], 0.0);
+        // 놓는다: 서는 동안 서보 목표는 설 자리를 넘지 않고, 선 뒤에는 앞당김이 없다
+        let mut goals = Vec::new();
+        while run.mode() == &Mode::Jogging {
+            run.jog(&[0.0, 0.0]).unwrap();
+            run.tick(DT);
+            goals.push(fake(&mut run, 0).get(reg::GOAL_POSITION));
+        }
+        let end = steps(run.targets()[0]);
+        assert!(goals.iter().all(|goal| *goal <= end), "{end}: {goals:?}");
+        assert_eq!(goals.last(), Some(&end));
+        assert_eq!(run.leads(), &[0.0, 0.0]);
     }
 
     /// 목표 앞당김(0042의 D): 움직이는 동안 서보에 쓰는 목표가 목표 속도 × 앞당김만큼 앞서고, 버틸 때는 목표 그대로다.

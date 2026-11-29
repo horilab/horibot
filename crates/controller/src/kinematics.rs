@@ -38,6 +38,8 @@ pub struct Kinematics {
     /// 플랜지: J6 좌표계에서 본 회전과 위치 [m]
     flange_rotation: Mat3,
     flange_position: Vec3,
+    /// 지금 단 도구의 끝점(TCP): 플랜지 좌표계에서 본 위치 [m] (0044의 4: 로봇 모델 한 곳). 없으면 플랜지다
+    tool: Vec3,
 }
 
 impl Kinematics {
@@ -66,7 +68,41 @@ impl Kinematics {
             origins,
             flange_rotation,
             flange_position,
+            tool: [0.0; 3],
         })
+    }
+
+    /// 도구 끝점(플랜지 좌표계에서 본 위치 [m])을 단다.
+    pub fn with_tool(mut self, tool: Vec3) -> Self {
+        self.tool = tool;
+        self
+    }
+
+    /// 도구 끝점 (플랜지 좌표계에서 본 위치 [m]).
+    pub fn tool(&self) -> Vec3 {
+        self.tool
+    }
+
+    /// 도구 끝점의 자세: 회전은 플랜지와 같고, 위치는 도구 끝점이다.
+    pub fn tool_pose(&self, q: &[f64; 6]) -> Pose {
+        let flange = self.forward(q);
+        Pose {
+            position: add(flange.position, mat_vec(&flange.rotation, &self.tool)),
+            rotation: flange.rotation,
+        }
+    }
+
+    /// 도구 끝점의 속도 [vx, vy, vz, wx, wy, wz] (베이스 좌표계) → 같은 몸의 플랜지 속도: 각속도는 같고, 선속도는
+    /// v_플랜지 = v_끝점 - ω × r (r은 플랜지에서 끝점까지). 끝점을 둔 채 돌리면 플랜지가 그 둘레를 돈다.
+    pub fn flange_twist(&self, q: &[f64; 6], tool_twist: &[f64; 6]) -> [f64; 6] {
+        let r = mat_vec(&self.forward(q).rotation, &self.tool);
+        let w = [tool_twist[3], tool_twist[4], tool_twist[5]];
+        let turn = cross(w, r);
+        let mut out = *tool_twist;
+        for k in 0..3 {
+            out[k] -= turn[k];
+        }
+        out
     }
 
     /// 관절마다 부모 좌표계에서 본 원점 [m]. 관절 k의 원점이 링크 k 좌표계의 원점이다.
@@ -440,6 +476,38 @@ mod tests {
             .zip(&b.position)
             .all(|(x, y)| (x - y).abs() < 1e-9);
         rotation && position
+    }
+
+    /// 도구 끝점은 플랜지에서 도구 축을 따라 있고, 끝점을 둔 채 돌리는 속도를 플랜지 속도로 바꿔 관절을 움직이면
+    /// 끝점이 그 자리에 있다 (직교 조그의 돌리기와 기울이기, 0043).
+    #[test]
+    fn turning_about_the_tool_point_keeps_it_in_place() {
+        let kinematics = arm().with_tool([0.0, 0.0, 0.0904]);
+        let mut q = [0.3, 0.4, 1.2, 0.5, 1.1, 0.2];
+        let start = kinematics.tool_pose(&q);
+        let flange = kinematics.forward(&q);
+        let axis = mat_vec(&flange.rotation, &Z);
+        let gap = sub(start.position, flange.position);
+        assert!(
+            (0..3).all(|k| (gap[k] - 0.0904 * axis[k]).abs() < 1e-12),
+            "{gap:?}"
+        );
+        // 끝점을 둔 채 세 축 둘레로 조금씩 돌린다
+        let twist = [0.0, 0.0, 0.0, 0.2, -0.1, 0.3];
+        for _ in 0..100 {
+            let qd = kinematics.joint_velocity(&q, &kinematics.flange_twist(&q, &twist), 1e-6);
+            for k in 0..6 {
+                q[k] += qd[k] * 0.001;
+            }
+        }
+        let moved = sub(kinematics.tool_pose(&q).position, start.position);
+        assert!(
+            moved.iter().all(|v| v.abs() < 1e-5),
+            "끝점이 {moved:?} m 움직였다"
+        );
+        // 도구가 없으면 플랜지다
+        assert_eq!(arm().tool_pose(&q), arm().forward(&q));
+        assert_eq!(arm().flange_twist(&q, &twist), twist);
     }
 
     #[test]
