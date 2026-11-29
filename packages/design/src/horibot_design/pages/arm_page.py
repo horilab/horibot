@@ -172,6 +172,14 @@ def _frames(c: ur_arm.Concept, base: dict) -> list[dict]:
 def page_data(c: ur_arm.Concept | None = None) -> dict:
     c = c or ur_arm.Concept()
     base = json.loads((HERE / "arm_page_base.json").read_text(encoding="utf-8"))
+    variant = {**arm_variant(c, base["cam"]), "frames": _frames(c, base)}
+    keep = {k: v for k, v in base.items() if k not in ("cam", "frames")}
+    return {**keep, "variants": [variant]}
+
+
+def arm_variant(c: ur_arm.Concept, cam: dict) -> dict:
+    """팔 하나의 형상, 관절, 이름표, 카메라 (자세는 빼고). cam은 카메라의 바탕 값(시야각 fov)이다.
+    젠가 페이지(jenga_page)도 같은 팔을 그린다."""
     robot, prims = ur_arm.build(c, ur_arm.GRIPPER)
     st2, st4 = c.st("ST-3120"), c.st("STS3215")
     st3 = c.st("STS3250")
@@ -253,7 +261,7 @@ def page_data(c: ur_arm.Concept | None = None) -> dict:
         },
     ]
     offsets = [round(mm(c.d4)), round(mm(c.d5)), round(mm(c.d6))]
-    variant = {
+    return {
         "label": " · ".join(str(o) for o in offsets),
         "offsets": offsets,
         "chain": chain,
@@ -262,17 +270,14 @@ def page_data(c: ur_arm.Concept | None = None) -> dict:
         "prims": out,
         "tags": tags,
         "cam": {
-            **base["cam"],
+            **cam,
             "l": 5,
             "lens": _r3(cam_at / MM),
             "axis": _r3(cam_rot[:, 2]),
             "wide": _r3(cam_rot[:, 0]),
         },
-        "frames": _frames(c, base),
         "labels": labels,
     }
-    keep = {k: v for k, v in base.items() if k not in ("cam", "frames")}
-    return {**keep, "variants": [variant]}
 
 
 def render() -> str:

@@ -4,6 +4,7 @@
 
     uv run python -m horibot_design.pages.joint_page    # 첫 관절 (손목 몸통 둘)과 어깨
     uv run python -m horibot_design.pages.arm_page      # 팔 전체
+    uv run python -m horibot_design.pages.jenga_page    # 젠가 탑과 팔 자세 (0045)
 """
 
 from __future__ import annotations

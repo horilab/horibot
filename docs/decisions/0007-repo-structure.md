@@ -67,6 +67,7 @@ horibot/
   - design, servo, camera, client는 다른 horibot 패키지를 불러오지 않는다.
   - sim은 camera만 불러온다 (흉내 낸 카메라 영상을 같은 형식으로 보낸다). design은 불러오지 않고 생성된 MJCF와 서보 사양(`params/servos.toml`)만 읽는다.
   - 응용은 client와 camera만 불러온다. 로봇 안쪽(design, servo, sim)을 부르지 않아서, 응용을 다른 레포로 옮길 때 폴더만 옮기면 된다. 응용도 패키지와 같은 꼴(`apps/<이름>/src/horibot_<이름>/`)로 둔다.
+  - 응용 레포의 설계 코드(물건과 지그, 자세 검토, 출력 판)는 design의 허용 목록만 부른다 ([0040](0040-github-organization.md)의 응용 레포가 받아 쓰는 것). 그래서 허용 목록 모듈(`parts/shapes`, `printcheck`, `slicing`, `guide`, 팔 모델 입구)은 로봇 부품 코드와 섞지 않고, 이름과 함수를 바꿀 때는 응용 레포도 같이 본다.
   - 서보에 직접 닿는 코드(시리얼 포트, 서보 SDK, servo 패키지)는 `crates/servo`와 Python 기준 구현(`packages/servo`)에만 있다. 응용과 클라이언트는 컨트롤러를 거친다.
   - 파이에서도 도는 servo, camera와 다른 레포·환경에서 쓸 client는 무거운 라이브러리를 불러오지 않는다.
   - 따로 설치되는 것(servo, camera, client, 응용)은 불러오는 것을 모두 자기 pyproject에 적는다. 한 환경에 다 깔린 PC에서는 빠진 의존성이 드러나지 않기 때문이다.
@@ -75,7 +76,7 @@ horibot/
   - Python: `tests/test_structure.py`가 커밋 전 검사에서 위 규칙을 모두 본다. 규칙의 원본은 그 파일이고, 아직 없는 패키지(client)와 응용의 규칙도 미리 들어 있다. 규칙이 없는 새 패키지는 테스트를 통과하지 못한다. 서보에 직접 닿는 import는 ruff(banned-api)가 편집기에서도 바로 표시한다.
   - Rust: 크레이트는 Cargo.toml에 적은 크레이트만 부를 수 있고, 크레이트 안의 경계(움직이는 명령은 joints만, [0024](0024-servo-bus.md))는 모듈 공개 범위로 컴파일러가 막는다. 크레이트 사이 방향과 시리얼 크레이트 자리는 같은 테스트가 `cargo metadata`로 본다.
 - 경로 계획(IK, 궤적)은 컨트롤러 크레이트 안에 Rust로 둔다 ([0033](0033-planning-and-simulation.md)).
-- 응용은 컨트롤러 API가 자리 잡을 때까지 이 레포에 둔다. 무거운 의존성(AI 모델 등)이 들어오면 다른 레포로 빼거나 별도 환경으로 둔다 ([0023](0023-robot-controller.md)).
+- 응용은 응용 레포에 둔다 ([0040](0040-github-organization.md)). 첫 응용 젠가는 API 첫 판과 응용 쪽 구조를 정한 뒤 jenga 레포로 옮기고, 그때까지는 이 레포에 임시로 둔다 (2026-11-29). 무거운 의존성(AI 모델 등)은 응용 레포에만 들어온다 ([0023](0023-robot-controller.md)).
 - 응용에 딸린 값(박스 규격, 팔레트 자리)은 `params/<응용>/`에 둔다. 그 출력물(박스, 팔레트 틀)은 design이 같은 값으로 만든다.
 - 파이 카메라 프로그램의 Python 버전과 pyrealsense2 설치 방법은 hori3에 26.04를 깔 때 실제로 시험해 정한다 (보는 순서는 [0026](0026-pi-runtime-deploy-records.md)의 1). 그 밖의 후보는 conda-forge의 librealsense와 서드파티 휠(dreamscale-pyrealsense2)이다. camera 패키지는 그 Python 버전에서도 돌아야 한다.
 - 테스트 폴더 위치와 실행 방법은 기반 결정 7번에서 정한다.

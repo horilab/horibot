@@ -1,0 +1,84 @@
+{
+ "name": "jenga-test",
+ "made": "2026-11-29T17:43:01",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-90597f.3mf",
+   "image": "01-white-90597f.png",
+   "color": "white",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 374,
+   "grams": 289.6,
+   "parts": [
+    {
+     "file": "gauge_stand.stl",
+     "label": "다이얼 게이지 받침 (젠가 미는 자세)",
+     "module": "gauge_stand",
+     "count": 1,
+     "sha": "bd0ab47d225d",
+     "height_mm": 70.0,
+     "base_mm2": 6381,
+     "overhang_mm2": 11,
+     "slender": false
+    },
+    {
+     "file": "jenga_block_strength.stl",
+     "label": "젠가 시험 블록 (Strength)",
+     "module": "jenga",
+     "count": 6,
+     "sha": "5c86a73d0762",
+     "height_mm": 18.0,
+     "base_mm2": 1718,
+     "overhang_mm2": 58,
+     "slender": false
+    },
+    {
+     "file": "jenga_block_thin.stl",
+     "label": "젠가 시험 블록 (한 층 얇은 것, Strength)",
+     "module": "jenga",
+     "count": 1,
+     "sha": "23ed41edb797",
+     "height_mm": 17.8,
+     "base_mm2": 1718,
+     "overhang_mm2": 58,
+     "slender": false
+    },
+    {
+     "file": "jenga_block_grooves.stl",
+     "label": "젠가 시험 블록 (옆면 세로 홈, Strength)",
+     "module": "jenga",
+     "count": 1,
+     "sha": "70bcdf6a46f4",
+     "height_mm": 18.0,
+     "base_mm2": 1718,
+     "overhang_mm2": 58,
+     "slender": false
+    }
+   ]
+  },
+  {
+   "file": "02-white-1bbce0.3mf",
+   "image": "02-white-1bbce0.png",
+   "color": "white",
+   "preset": "0.20mm Standard @BBL X1C",
+   "minutes": 103,
+   "grams": 75.7,
+   "parts": [
+    {
+     "file": "jenga_block_standard.stl",
+     "label": "젠가 시험 블록 (Standard)",
+     "module": "jenga",
+     "count": 6,
+     "sha": "5c86a73d0762",
+     "height_mm": 18.0,
+     "base_mm2": 1718,
+     "overhang_mm2": 58,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

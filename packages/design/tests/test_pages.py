@@ -1,11 +1,17 @@
-"""3D 페이지 데이터: 틀이 기대하는 모양으로 나오는지, 박스 쌓기 자세가 다 풀리는지."""
+"""3D 페이지 데이터: 틀이 기대하는 모양으로 나오는지, 박스 쌓기 자세와 젠가 장면이 다 풀리는지."""
 
 from __future__ import annotations
 
+import json
+
+import numpy as np
 import pytest
 
-from horibot_design.pages import HERE, arm_page, joint_page
+from horibot_design.pages import HERE, arm_page, jenga_page, joint_page
 from horibot_design.parts import camera_mount, gripper
+from horibot_design.statics import frame_poses
+from horibot_design.studies import jenga as jg
+from horibot_design.studies.packaging import MM
 
 
 def test_templates_have_one_data_slot() -> None:
@@ -13,6 +19,7 @@ def test_templates_have_one_data_slot() -> None:
     assert joint.count("__MESH_JSON__") == 1
     assert joint.count("__TITLE__") == 1
     assert (HERE / "arm_page.html").read_text(encoding="utf-8").count("__DATA__") == 1
+    assert (HERE / "jenga_page.html").read_text(encoding="utf-8").count("__DATA__") == 1
 
 
 def _check_joint_page(data: dict, names: tuple[str, ...]) -> None:
@@ -116,3 +123,31 @@ def test_arm_page_solves_every_box_stacking_pose() -> None:
     assert variant["cam"]["axis"] == pytest.approx([-0.342, 0.94, 0.0], abs=1e-3)
     for prism in (p for p in variant["prims"] if p["s"] == "prism"):
         assert len(prism["pts"]) >= 3 and prism["z"][0] > 0
+
+
+@pytest.mark.slow
+def test_jenga_page_solves_every_scene_and_keeps_carried_blocks_in_place() -> None:
+    """젠가 페이지: 장면마다 자세가 풀리고, 무는 단계와 놓는 단계에서 블록이 튀지 않는다 (문 블록이 플랜지를 따라
+    간 자리가 그 단계의 베이스 좌표 자리와 같다). 팔은 젠가 검토와 같은 기구학이다."""
+    data = jenga_page.page_data()
+    arm = data["arm"]
+    h = jg.arm(jg.OPEN_GROOVE, 0.0)
+    for link, joint in zip(arm["chain"], h.robot.joints, strict=True):
+        assert link["origin"] == pytest.approx(np.array(joint.origin) / MM, abs=1e-3)
+        assert link["axis"] == pytest.approx(joint.axis, abs=1e-9)
+    assert {f["sg"] for f in arm["fingers"]} == {1, -1}
+    assert not any(p["n"].startswith("finger") for p in arm["prims"])
+    keys = [s["key"] for s in data["scenes"]]
+    assert len(keys) == len(set(keys)) and {"wait", "push", "grab", "top", "layer3"} <= set(keys)
+    for s in data["scenes"]:
+        assert s["steps"] and all(len(st["q"]) == 6 for st in s["steps"])
+        for a, b in zip(s["steps"], s["steps"][1:], strict=False):
+            if a["c"] != b["c"]:  # 물거나 놓는 단계는 팔이 서 있다
+                assert a["q"] == b["q"], s["key"]
+                world = np.array((a["w"] or b["w"]), dtype=float).reshape(4, 4)
+                flange = np.array(frame_poses(h.robot, np.array(a["q"]))[-1], dtype=float)
+                flange[:3, 3] /= MM
+                held = flange @ np.array(s["rel"], dtype=float).reshape(4, 4)
+                # 관절 각을 1e-5 rad로 줄여 적은 몫만큼 어긋날 수 있다
+                assert held == pytest.approx(world, abs=0.02), s["key"]
+    assert json.dumps(data)  # 틀의 __DATA__ 자리에 그대로 들어간다

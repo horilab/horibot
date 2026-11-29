@@ -39,6 +39,17 @@ WRIST_END = PrintGuide(
     bundles=("wrist-end",),
 )
 
+JENGA_TEST = PrintGuide(
+    id="jenga-test-print",
+    title="젠가 시험 블록 출력",
+    sub=(
+        "시험 블록 14개(Strength 8, Standard 6)와 다이얼 게이지 받침, 모두 흰색 (0045, 0012). 판 1은 6시간 14분이라 "
+        "밤 10시 전에 끝나게 건다. 판 1을 걸기 전에 플라스틱 클램프가 5 cm 넘게 벌어지는지 본다: 게이지 받침을 책상과 "
+        "같이 48 mm 물어야 한다"
+    ),
+    bundles=("jenga-test",),
+)
+
 ARM = PrintGuide(
     id="arm-print",
     title="팔 출력",

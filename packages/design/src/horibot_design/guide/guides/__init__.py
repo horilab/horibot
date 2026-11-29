@@ -9,7 +9,8 @@
 검정 판 3 전 재기와 글자 핀 맞춰 보기(letter_pegs)는 2026-11-23에, 파이 덮개 철망 전 재기(grille_measure)는
 2026-11-24에 끝났다. 첫 관절(first_joint, 11-18)과 손목 끝(wrist_end, 11-19), ST-3120 혼 자리(st3120_horn, 11-21)와
 그 출력 안내(prints.FIRST_JOINT, WRIST_END, ST3120_COUPON)는 2026-11-25에 뺐다: 아티팩트 한 판에 파일이 511개까지라
-팔 안내 셋을 더할 자리를 냈다.
+팔 안내 셋을 더할 자리를 냈다. 팔은 2026-11-28에 다 조립했고, 젠가 시험 블록 출력을 더할 자리를 내려고 J1 영점
+(j1_zero), 어깨(j2_shoulder), 위팔(upper_arm)을 2026-11-29에 뺐다.
 """
 
 from __future__ import annotations
@@ -19,20 +20,15 @@ from horibot_design.guide.guides import (
     d405_tie,
     forearm,
     j1_base,
-    j1_zero,
-    j2_shoulder,
     prints,
-    upper_arm,
     wrist_join,
 )
 from horibot_design.guide.model import Guide, PrintGuide
 
 ALL: tuple[Guide | PrintGuide, ...] = (
+    prints.JENGA_TEST,
     d405_tie.GUIDE,
     base_pi.GUIDE,
-    j1_zero.GUIDE,
-    j2_shoulder.GUIDE,
-    upper_arm.GUIDE,
     forearm.GUIDE,
     wrist_join.GUIDE,
     prints.ARM,
