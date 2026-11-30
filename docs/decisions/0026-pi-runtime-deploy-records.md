@@ -55,7 +55,7 @@
    - 판 내기와 검사는 나중에 GitHub의 무료 arm64 러너로 옮긴다.
 4. **배포**:
    - 배포는 `uv run tools/deploy.py`의 `deploy`, `rollback`, `status`로 한다. 처음 설정은 `setup`, 업로드 사용자의 드라이브 로그인은 `login`이다 (처음 전원 전에 만들었다, 2026-11-26. 절차는 [setup.md](../setup.md#9-컨트롤러-파이)). 컨트롤러 서비스를 멈추고 띄우는 것은 `stop`, `start`다 ([0047](0047-controller-service.md)의 8).
-   - 판마다 `/opt/horilab/releases/<날짜시각>-<커밋>/`에 실행 파일과 그 판의 로봇 설정(`data/robot.toml`), 설치 설정의 처음 값(`data/installation.toml`. 파이에 깔린 `/var/lib/horilab/settings/`의 것은 덮지 않는다, [0047](0047-controller-service.md)의 7), 부딪힘 검사의 형상(`data/collision/`), 시험 순서(`data/scripts/`)를 레포와 같은 자리로 둔다. 임시 폴더에 올려 SHA-256을 맞춰 본 뒤 판 폴더로 옮기고, `current` 링크는 한 번에 바꾼다 (새 링크를 만들어 이름을 바꾼다). 최근 다섯 판과 지금 판만 남긴다.
+   - 판마다 `/opt/horilab/releases/<날짜시각>-<커밋>/`에 실행 파일과 그 판의 로봇 설정(`data/robot.toml`), 설치 설정의 처음 값(`data/installation.toml`. 파이에 깔린 `/var/lib/horilab/settings/`의 것은 덮지 않는다, [0047](0047-controller-service.md)의 7), 부딪힘 검사의 형상(`data/collision/`), 시험 순서(`data/scripts/`)를 레포와 같은 자리로 둔다. 임시 폴더에 올려 권한을 맞추고(폴더와 실행 파일 755, 파일 644: 서비스 사용자가 읽고 다른 사용자는 쓰지 못한다. scp는 PC의 권한 값을 옮겨 온다) SHA-256을 맞춰 본 뒤 판 폴더로 옮기고, `current` 링크는 한 번에 바꾼다 (새 링크를 만들어 이름을 바꾼다). 최근 다섯 판과 지금 판만 남긴다.
    - 컨트롤러가 쉬는 상태일 때만 바꾸고, 할 일을 보여 준 뒤 `--yes`를 받는다. 컨트롤러 서비스에 물어 꺼짐일 때만 바꾸고, 명령으로 돌리는 컨트롤러가 있으면 바꾸지 않는다. 돌던 서비스는 멈췄다가 새 판으로 다시 띄운다 ([0047](0047-controller-service.md)의 8). 새 판이 자가 점검(`selfcheck`)에서 판의 커밋을 답하고 로봇 설정을 읽지 못하거나 서비스로 뜨지 않으면 이전 판으로 되돌린다.
    - 새 판이나 되돌린 판이 켜져도 토크 상태와 서보의 목표를 바꾸지 않고, 움직임은 사람이 다시 명령해야 시작한다 ([0009](0009-control-architecture.md#안전)).
    - 처음 설정은 레포의 스크립트(`pi/controller/setup.sh`)로 한다. 상태만 보기와 넣기가 있고, 여러 번 돌려도 같다.

@@ -15,7 +15,8 @@
 - 판마다 /opt/horilab/releases/<날짜시각>-<커밋>/에 실행 파일과 로봇 설정(data/robot.toml), 설치 설정의 처음
   값(data/installation.toml, 0047의 7), 부딪힘 검사의 형상(data/collision/, 0041), 시험 순서(data/scripts/)를 둔다.
   컨트롤러는 파이에 깔린 설치 설정(/var/lib/horilab/settings/)이 있으면 그것을 읽고, 배포는 그것을 덮지 않는다.
-  임시 폴더에 올려 SHA-256을 맞춘 뒤 판 폴더로 옮기고, current 링크는 한 번에 바꾼다.
+  임시 폴더에 올려 권한(폴더와 실행 파일 755, 파일 644)과 SHA-256을 맞춘 뒤 판 폴더로 옮기고, current 링크는
+  한 번에 바꾼다.
   새 판이 자가 점검(selfcheck)을 답하지 않거나 서비스로 뜨지 않으면 앞 판으로 되돌린다. 최근 KEEP개 판만 남긴다.
 - 컨트롤러 서비스(horilab-controller, 0047의 8)에 물어 꺼짐일 때만 판을 바꾸고 서비스를 멈춘다. 서비스가
   알린 상태 글(systemctl의 StatusText) 앞의 흐름 이름이 off여야 한다. 명령으로 돌리는 컨트롤러(run 등)가 있으면
@@ -491,9 +492,12 @@ def deploy(remote: Remote, yes: bool) -> int:
     incoming = f"{RELEASES}/.incoming-{name}"
     remote.run(f"rm -rf {incoming}")
     remote.copy([stage], incoming)
+    # scp는 PC의 권한 값을 옮겨 온다. 윈도우 PC에서는 폴더가 0707처럼 되어, 서비스 사용자(horilab 그룹)는 들어가지
+    # 못하고 다른 사용자는 쓸 수 있었다 (2026-11-30). 판은 폴더 755, 파일 644, 실행 파일 755로 맞춘다
     remote.run(
-        f"cd {incoming} && chmod 755 {BINARY} && sha256sum -c --quiet SHA256SUMS && "
-        f"mv {incoming} {RELEASES}/{name}"
+        f"cd {incoming} && find . -type d -exec chmod 755 {{}} + && "
+        f"find . -type f -exec chmod 644 {{}} + && chmod 755 {BINARY} && "
+        f"sha256sum -c --quiet SHA256SUMS && mv {incoming} {RELEASES}/{name}"
     )
     if not change_release(remote, name, current, commit):
         return 1
