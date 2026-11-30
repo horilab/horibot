@@ -36,6 +36,7 @@ use crate::joints::{Caps, Joints, Servo, Snapshot};
 use crate::kinematics::{Pose, rotation};
 use crate::motion::{Goal, Job, Leg, Outcome, Refused, Worker};
 use crate::plan::Planner;
+use crate::record::{self, SERVO_FIELDS};
 use crate::runloop::{FaultKind, Grip, Mode as LoopMode, RunLoop, Trajectory};
 use crate::settings::{GRIPPER_IDS, JOINT_NAMES, Settings};
 
@@ -128,6 +129,51 @@ pub struct View {
     pub note: Option<String>,
 }
 
+/// 이동의 빠르기 (기록의 구간에 남긴다).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MoveSpeed {
+    /// 관절 이동: 실행 루프의 한계에 곱하는 몫 (0보다 크고 1 이하)
+    Joint(f64),
+    /// 직선 이동: 손끝 빠르기 [m/s]. 없으면 손끝 한계다
+    Line(Option<f64>),
+}
+
+/// 지금 하는 일: 기록의 구간이다 (0047의 6). 이동 하나, 그리퍼 명령 하나, 조그 한 판(게임패드가 조종권을 쥔
+/// 준비에서), 일어나기, 쉬러 가기.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Activity {
+    Idle,
+    Move {
+        cmd: Option<CommandRef>,
+        speed: MoveSpeed,
+    },
+    Grip {
+        cmd: Option<CommandRef>,
+        /// 가려는 폭 [mm]
+        width: f64,
+        grasp: bool,
+    },
+    Jog,
+    Wake,
+    Rest,
+}
+
+/// 기록에 남기는 서보 수의 상한: 팔 여섯과 그리퍼
+pub const RECORD_SERVOS: usize = 7;
+
+/// 기록의 박자 하나 (0047의 6): 실행 루프 상태와 서보마다 값. 실행 루프 스레드가 박자마다 만들어 넘기므로 힙을
+/// 쓰지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    /// 실행 루프 상태 ([`record::mode_code`]). 토크가 꺼졌으면 없다
+    pub mode: Option<i32>,
+    /// 값이 있는 서보 수 (꺼짐에서 서보가 답하지 않으면 0)
+    pub count: usize,
+    pub ids: [u8; RECORD_SERVOS],
+    /// 서보마다 값 ([`record::SERVO_FIELDS`] 순서)
+    pub values: [[i32; SERVO_FIELDS.len()]; RECORD_SERVOS],
+}
+
 /// 그리퍼 상태.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GripperView {
@@ -172,6 +218,7 @@ enum Item {
     Move {
         legs: VecDeque<Trajectory>,
         end: [f64; 6],
+        speed: MoveSpeed,
     },
     Grip {
         width: f64,
@@ -627,6 +674,72 @@ impl<B: ServoBus> Arm<B> {
     pub fn stop_for_exit(&mut self) {
         self.halt("서비스를 멈춘다");
         self.set_control(None);
+    }
+
+    /// 지금 하는 일 (기록의 구간). 흐름(일어나기, 쉬러 가기)이 먼저이고, 조그 한 판, 도는 명령 차례다.
+    pub fn activity(&self) -> Activity {
+        match &self.procedure {
+            Some(Procedure::Wake { .. }) => return Activity::Wake,
+            Some(Procedure::Rest { .. }) => return Activity::Rest,
+            None => {}
+        }
+        if self.jog.is_some() {
+            return Activity::Jog;
+        }
+        match &self.running {
+            Some(Running {
+                cmd,
+                item: Item::Move { speed, .. },
+                ..
+            }) => Activity::Move {
+                cmd: *cmd,
+                speed: *speed,
+            },
+            Some(Running {
+                cmd,
+                item: Item::Grip { width, grasp },
+                ..
+            }) => Activity::Grip {
+                cmd: *cmd,
+                width: *width,
+                grasp: *grasp,
+            },
+            None => Activity::Idle,
+        }
+    }
+
+    /// 기록의 박자 하나: 토크가 켜졌으면 이 박자에 읽은 서보 값과 노린 자리, 꺼졌으면 마지막에 읽은 값 (노린 자리는
+    /// 서보에서 읽은 목표). 힙을 쓰지 않는다.
+    pub fn reading(&self) -> Reading {
+        let mut reading = Reading {
+            mode: None,
+            count: 0,
+            ids: [0; RECORD_SERVOS],
+            values: [[0; SERVO_FIELDS.len()]; RECORD_SERVOS],
+        };
+        let mut put = |id: u8, state: &Snapshot, target: Option<i32>| {
+            if reading.count < RECORD_SERVOS {
+                reading.ids[reading.count] = id;
+                reading.values[reading.count] = record::servo_values(state, target);
+                reading.count += 1;
+            }
+        };
+        let mode = match &self.power {
+            Power::On(run) => {
+                for (id, state) in run.states() {
+                    put(*id, state, run.intended_of(*id));
+                }
+                Some(record::mode_code(run.mode()))
+            }
+            _ => {
+                for (id, state) in &self.states {
+                    put(*id, state, None);
+                }
+                None
+            }
+        };
+        reading.mode = mode;
+        reading
     }
 
     /// 상태로 낼 날 값.
@@ -1233,6 +1346,12 @@ impl<B: ServoBus> Arm<B> {
     }
 
     fn planned_move(&mut self, pending: Pending, outcome: Outcome) {
+        let speed = match &pending.item {
+            PendingItem::Move(Leg::Line { speed, .. }) => MoveSpeed::Line(*speed),
+            PendingItem::Move(Leg::Joint { speed, .. }) => MoveSpeed::Joint(*speed),
+            // 그리퍼 명령은 계획하지 않는다 (pump_planning)
+            PendingItem::Grip { .. } => MoveSpeed::Joint(1.0),
+        };
         match outcome {
             Ok(planned) => {
                 if let Some(cmd) = pending.cmd {
@@ -1244,6 +1363,7 @@ impl<B: ServoBus> Arm<B> {
                     item: Item::Move {
                         legs: planned.legs.into(),
                         end: planned.end,
+                        speed,
                     },
                 });
             }
@@ -1341,7 +1461,11 @@ impl<B: ServoBus> Arm<B> {
             return;
         };
         match next.item {
-            Item::Move { mut legs, end } => {
+            Item::Move {
+                mut legs,
+                end,
+                speed,
+            } => {
                 let Some(first) = legs.pop_front() else {
                     if let Some(cmd) = next.cmd {
                         self.event(Event::Done { command: cmd });
@@ -1352,7 +1476,7 @@ impl<B: ServoBus> Arm<B> {
                     Ok(()) => {
                         self.running = Some(Running {
                             cmd: next.cmd,
-                            item: Item::Move { legs, end },
+                            item: Item::Move { legs, end, speed },
                             since: self.now,
                         });
                     }

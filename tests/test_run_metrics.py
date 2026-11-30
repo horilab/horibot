@@ -154,6 +154,108 @@ def _write(folder: Path, with_target: bool = True, trial: dict | None = None) ->
     return folder
 
 
+SERVO_FIELDS = [
+    "goal",
+    "position",
+    "speed",
+    "load",
+    "temperature",
+    "voltage",
+    "current",
+    "status",
+    "torque",
+    "target",
+]
+
+
+def _write_service(folder: Path) -> Path:
+    """같은 박자들을 컨트롤러 서비스의 기록(MCAP, 0047의 6)으로 쓴다: 관절 값은 박자마다 값마다 배열이고, 단계 1과
+    3의 움직이기는 구간이다 (그 사이와 뒤는 구간 밖에서 선 동안이라 버티기다). 앞에 꺼짐의 관절 값을 하나 둔다."""
+    from mcap.writer import CompressionType, Writer
+
+    folder.mkdir(parents=True)
+    rows = _rows()
+    with (folder / "001.mcap").open("wb") as f:
+        writer = Writer(f, compression=CompressionType.ZSTD)
+        writer.start()
+        writer.add_metadata("service", {"backend": "sim", "host": "시험"})
+        writer.add_metadata("settings", {"robot_toml": ROBOT})
+        joints = writer.register_channel(rm.JOINTS_TOPIC, "json", 0)
+        spans = writer.register_channel(rm.SEGMENTS_TOPIC, "json", 0)
+
+        def put(channel: int, t: float, body: dict[str, object]) -> None:
+            ns = round(t * 1e9)
+            writer.add_message(channel, ns, json.dumps(body).encode(), ns)
+
+        put(joints, 0.0, {"t": 0.0, "mode": None, "names": ["j1"], "position": [7], "target": [7]})
+        last = {"j1": START, "j2": START}
+        for k, row in enumerate(rows):
+            body: dict[str, object] = {
+                "t": round((k + 1) * 0.01, 6),
+                "mode": row["mode"],
+                "wake_us": 10,
+                "tick_us": 2000,
+                "names": ["j1", "j2"],
+            }
+            values = {name: [] for name in SERVO_FIELDS}
+            for joint in ("j1", "j2"):
+                found = {
+                    "goal": last[joint],
+                    "position": row[f"{joint}_position"],
+                    "speed": 0,
+                    "load": row[f"{joint}_load"],
+                    "temperature": row[f"{joint}_temperature"],
+                    "voltage": 120,
+                    "current": 0,
+                    "status": 0,
+                    "torque": 1,
+                    "target": row[f"{joint}_target"],
+                }
+                for name in SERVO_FIELDS:
+                    values[name].append(found[name])
+                last[joint] = int(row[f"{joint}_target"])
+            body.update(values)
+            put(joints, (k + 1) * 0.01, body)
+        labels = [str(row["step"]) for row in rows]
+        for number, percent in ((1, 25.0), (3, 50.0)):
+            first = labels.index(f"{number}-move")
+            end = first + labels.count(f"{number}-move")
+            start_t, end_t = round((first + 1) * 0.01, 6), round((end + 1) * 0.01, 6)
+            put(
+                spans,
+                end_t,
+                {
+                    "kind": "move",
+                    "start": start_t,
+                    "end": end_t,
+                    "ending": "done",
+                    "session": 1,
+                    "id": number,
+                    "speed_percent": percent,
+                },
+            )
+        writer.add_metadata("summary", {"end": "서비스가 끝났다"})
+        writer.finish()
+    return folder
+
+
+def test_service_records_give_the_same_metrics(tmp_path: Path) -> None:
+    """서비스 기록의 구간을 단계로 읽으면 같은 박자의 실행 기록과 지표가 같다 (꺼짐의 관절 값은 뺀다)."""
+    service = rm.load_record(_write_service(tmp_path / "2026-11-30_120000_serve-pc"))
+    run = rm.load_record(_write(tmp_path / "run"))
+    assert service.labels == run.labels
+    assert service.speeds == {"1-move": 7.5, "3-move": 15.0}
+    assert service.t == pytest.approx(run.t)
+    service_metrics, run_metrics = rm.analyze(service), rm.analyze(run)
+    for name in ("j1", "j2"):
+        assert rm.summary(service_metrics[name]) == rm.summary(run_metrics[name]), name
+    text = "\n".join(rm.report(service, service_metrics))
+    assert "== 2026-11-30_120000_serve-pc: 서비스 (sim, 시험) (끝: 서비스가 끝났다)" in text
+    # 파일 하나만 줘도 읽는다
+    single = rm.load_record(tmp_path / "2026-11-30_120000_serve-pc" / "001.mcap")
+    assert single.labels == run.labels
+
+
 def test_metrics_of_a_known_record(tmp_path: Path) -> None:
     record = rm.load_record(_write(tmp_path / "run"))
     assert record.has_target

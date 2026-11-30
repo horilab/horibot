@@ -16,6 +16,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 # 메시지 타입의 원본 (docs/decisions/0044-controller-structure.md의 2): 동작 층이 명령, 답, 이벤트를 그대로 쓴다
 horibot-api = { version = "0.1.0", path = "../api" }
 horibot-servo = { version = "0.1.0", path = "../servo" }
+# 서비스의 기록 (0047의 6, 10): 덩어리마다 zstd로 압축한다. lz4는 쓰지 않는다
+mcap = { version = "0.26.0", default-features = false, features = ["zstd"] }
 parry3d = "0.28.0"
 rsruckig = "3.0.1"
 serde = { version = "1.0.229", features = ["derive"] }

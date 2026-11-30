@@ -27,6 +27,53 @@ pub const BACKGROUND_NICE: i32 = 19;
 pub const LIMITS_HINT: &str =
     "파이 처음 설정(horilab 그룹의 rtprio, memlock 한도)을 했는지, 그 뒤 다시 로그인했는지 본다";
 
+/// 깨어나는 지연의 기준 (0026의 2의 통과 기준) [µs]. 넘은 박자를 센다
+pub const WAKE_LIMIT_US: u64 = 1_000;
+
+/// 실행 루프의 박자 시간 (실행 명령과 서비스가 기록에 남긴다).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LoopStats {
+    pub ticks: u64,
+    /// 정한 때보다 늦게 깬 시간의 가장 큰 것 [µs]
+    pub wake_max_us: u64,
+    /// 한 박자 일의 가장 긴 것 [µs]
+    pub tick_max_us: u64,
+    /// 깨어나는 지연이 기준([`WAKE_LIMIT_US`])을 넘은 박자
+    pub wake_over: u64,
+    /// 한 주기보다 늦게 깬 박자
+    pub late: u64,
+}
+
+impl LoopStats {
+    pub fn add(&mut self, wake_us: u64, tick_us: u64, period_us: u64) {
+        self.ticks += 1;
+        self.wake_max_us = self.wake_max_us.max(wake_us);
+        self.tick_max_us = self.tick_max_us.max(tick_us);
+        self.wake_over += u64::from(wake_us > WAKE_LIMIT_US);
+        self.late += u64::from(wake_us > period_us);
+    }
+
+    /// 다른 동안의 것을 더한다.
+    pub fn merge(&mut self, other: &Self) {
+        self.ticks += other.ticks;
+        self.wake_max_us = self.wake_max_us.max(other.wake_max_us);
+        self.tick_max_us = self.tick_max_us.max(other.tick_max_us);
+        self.wake_over += other.wake_over;
+        self.late += other.late;
+    }
+
+    pub fn to_json(self) -> Value {
+        json!({
+            "ticks": self.ticks,
+            "wake_max_us": self.wake_max_us,
+            "tick_max_us": self.tick_max_us,
+            "wake_limit_us": WAKE_LIMIT_US,
+            "wake_over_limit": self.wake_over,
+            "late_ticks": self.late,
+        })
+    }
+}
+
 /// 실행 루프 스레드에 실제로 걸린 설정.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopThread {

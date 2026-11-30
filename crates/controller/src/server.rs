@@ -16,6 +16,8 @@
 //!   있다).
 //! - 끊긴 연결은 동작 층에 알린다: 조종하던 연결이면 서고 줄을 버리고, 움직이던 중이면 보호 정지다 (0047의 3).
 //! - 실행 루프가 끝나면(끄기, 멈춤 신호) 남은 답과 이벤트를 보낸 뒤 모든 연결을 닫고 돌아온다.
+//! - 기록([`crate::recorder`])에는 받은 글 그대로, 보낸 답, 이벤트(손님이 없어도), 동작 층의 글, 연결이 열리고
+//!   인사하고 닫힌 것을 넣는다. 상태와 핑은 넣지 않는다 (관절 값은 실행 루프가 박자마다 넣는다).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -45,6 +47,7 @@ use tokio::time::MissedTickBehavior;
 use crate::arm::{Request, View};
 use crate::jog::{self, JogStatus};
 use crate::kinematics::{Kinematics, Pose, quaternion};
+use crate::recorder::{Entry, Records, SessionChange};
 use crate::settings::GRIPPER_IDS;
 
 /// API 서버의 기본 포트 (시뮬레이션 서버 5600 옆)
@@ -199,8 +202,13 @@ pub fn log(text: &str) {
 }
 
 /// API 서버를 이 스레드에서 돌린다. 실행 루프가 끝나 보고 줄이 닫히면 남은 것을 보내고 모든 연결을 닫은 뒤
-/// 돌아온다.
-pub fn run(listener: std::net::TcpListener, info: Info, side: ApiSide) -> Result<(), String> {
+/// 돌아온다. `records`가 있으면 오간 메시지를 기록에 넣는다.
+pub fn run(
+    listener: std::net::TcpListener,
+    info: Info,
+    side: ApiSide,
+    records: Option<Records>,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -224,6 +232,7 @@ pub fn run(listener: std::net::TcpListener, info: Info, side: ApiSide) -> Result
             shared,
             sessions: Mutex::new(Sessions::default()),
             states,
+            records,
         });
         let app = Router::new()
             .route(PATH, get(upgrade))
@@ -298,6 +307,7 @@ struct Hub {
     shared: Arc<Shared>,
     sessions: Mutex<Sessions>,
     states: watch::Sender<Option<Arc<StateFrame>>>,
+    records: Option<Records>,
 }
 
 fn reply(code: ReplyCode, detail: impl Into<String>) -> Reply {
@@ -327,6 +337,21 @@ impl Hub {
 
     fn clock(&self) -> u64 {
         self.shared.clock_ms.load(Ordering::Relaxed)
+    }
+
+    /// 기록에 넣는다: `entry`는 컨트롤러 시각 [ns]을 받아 넣을 것을 만든다 (기록이 없으면 만들지 않는다).
+    fn record(&self, entry: impl FnOnce(u64) -> Entry) {
+        if let Some(records) = &self.records {
+            records.put(entry(self.clock().saturating_mul(1_000_000)));
+        }
+    }
+
+    fn record_session(&self, session: u64, change: SessionChange) {
+        self.record(|log_ns| Entry::Session {
+            log_ns,
+            session,
+            change,
+        });
     }
 
     /// 새 연결의 세션. 서비스를 끝내는 중이면 없다.
@@ -429,6 +454,12 @@ impl Hub {
     fn answer(&self, session: u64, id: Option<u64>, answer: Reply) {
         if let Some(id) = id {
             let t_ms = self.clock();
+            self.record(|log_ns| Entry::Replied {
+                log_ns,
+                session,
+                id,
+                reply: answer.clone(),
+            });
             self.push(
                 session,
                 Out::Reply {
@@ -462,6 +493,11 @@ impl Hub {
 
     /// 손님이 보낸 글 하나.
     fn receive(&self, session: u64, peer: SocketAddr, text: &str) {
+        self.record(|log_ns| Entry::Received {
+            log_ns,
+            session,
+            text: text.to_owned(),
+        });
         let envelope: Envelope<ToController> = match serde_json::from_str(text) {
             Ok(envelope) => envelope,
             Err(error) => {
@@ -547,6 +583,15 @@ impl Hub {
         } else {
             admit(&hello, peer).err()
         };
+        self.record_session(
+            session,
+            SessionChange::Hello {
+                client: hello.client,
+                name: hello.name.clone(),
+                api_version: hello.api_version.clone(),
+                refused: refusal.clone(),
+            },
+        );
         if let Some(why) = refusal {
             log(&format!(
                 "연결 {session} ({peer}, {}): 받지 않았다: {why}",
@@ -644,7 +689,16 @@ impl Hub {
             events,
             notes,
         } = report;
+        let log_ns = t_ms.saturating_mul(1_000_000);
         for (session, id, answer) in replies {
+            if let Some(records) = &self.records {
+                records.put(Entry::Replied {
+                    log_ns,
+                    session,
+                    id,
+                    reply: answer.clone(),
+                });
+            }
             self.push(
                 session,
                 Out::Reply {
@@ -663,6 +717,12 @@ impl Hub {
                 .map(|(session, _)| *session)
                 .collect();
             for event in events {
+                if let Some(records) = &self.records {
+                    records.put(Entry::Event {
+                        log_ns,
+                        event: event.clone(),
+                    });
+                }
                 for session in &listeners {
                     self.push(
                         *session,
@@ -676,6 +736,9 @@ impl Hub {
         }
         for note in notes {
             log(&note);
+            if let Some(records) = &self.records {
+                records.put(Entry::Note { log_ns, text: note });
+            }
         }
     }
 
@@ -738,9 +801,13 @@ async fn bridge(
         let lost = hub.shared.lost_reports.load(Ordering::Relaxed);
         if lost > lost_seen {
             lost_seen = lost;
-            log(
-                "실행 루프가 답이나 이벤트를 넣지 못했다 (API 스레드가 밀렸다): 모든 연결을 끊는다",
-            );
+            let text =
+                "실행 루프가 답이나 이벤트를 넣지 못했다 (API 스레드가 밀렸다): 모든 연결을 끊는다";
+            log(text);
+            hub.record(|log_ns| Entry::Note {
+                log_ns,
+                text: text.to_owned(),
+            });
             hub.kill_all("답이나 이벤트를 잃었다");
         }
         let mut latest = None;
@@ -783,6 +850,7 @@ async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
     let Some(session) = hub.open(outbox, closing.clone(), Arc::clone(&rate)) else {
         return;
     };
+    hub.record_session(session, SessionChange::Opened { peer });
     let writer = tokio::spawn(write(
         sink,
         outbox_rx,
@@ -793,6 +861,8 @@ async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
         hub.info.liveness / PINGS_PER_LIVENESS,
     ));
     let liveness = hub.info.liveness;
+    // 손님 쪽에서 끝난 까닭 (컨트롤러가 닫았으면 그 까닭을 쓴다)
+    let mut ended = String::new();
     loop {
         let next = tokio::select! {
             next = tokio::time::timeout(liveness, stream.next()) => next,
@@ -812,7 +882,21 @@ async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
                 closing.send_replace(Some(Closing::Now(1001, short("답이 없다"))));
                 break;
             }
-            Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => break,
+            Ok(None) => {
+                "연결이 끊겼다".clone_into(&mut ended);
+                break;
+            }
+            Ok(Some(Err(error))) => {
+                ended = format!("연결 오류: {error}");
+                break;
+            }
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                ended = match frame {
+                    Some(frame) => format!("손님이 닫았다 ({} {})", frame.code, frame.reason),
+                    None => "손님이 닫았다".to_owned(),
+                };
+                break;
+            }
             Ok(Some(Ok(Message::Text(text)))) => hub.receive(session, peer, text.as_str()),
             Ok(Some(Ok(Message::Binary(_)))) => {
                 hub.close_after(session, 1003, "글(JSON) 메시지만 받는다");
@@ -820,6 +904,13 @@ async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
             Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
         }
     }
+    let reason = match &*closed.borrow() {
+        Some(Closing::Now(code, why) | Closing::AfterQueue(code, why)) => {
+            format!("컨트롤러가 닫았다 ({code} {why})")
+        }
+        None => ended,
+    };
+    hub.record_session(session, SessionChange::Closed { reason });
     // 아직 닫기 요청이 없으면 보내는 쪽도 바로 끝낸다
     closing.send_if_modified(|request| {
         if request.is_none() {
@@ -1117,10 +1208,14 @@ mod tests {
 
     /// 서버를 스레드에 띄운다: (실행 루프 쪽 끝, 웹소켓 주소, 서버 스레드).
     fn start() -> (LoopSide, String, JoinHandle<Result<(), String>>) {
+        start_with(None)
+    }
+
+    fn start_with(records: Option<Records>) -> (LoopSide, String, JoinHandle<Result<(), String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (loop_side, api_side) = link();
-        let server = thread::spawn(move || run(listener, info(), api_side));
+        let server = thread::spawn(move || run(listener, info(), api_side, records));
         (loop_side, url(address), server)
     }
 
@@ -1325,6 +1420,87 @@ mod tests {
             ToController::SetMode(SetMode { mode: Mode::Auto })
         );
         server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn messages_and_connections_go_to_the_record() {
+        let (records, entries) = Records::channel();
+        let (side, url, server) = start_with(Some(records));
+        side.shared.clock_ms.store(7, Ordering::Relaxed);
+        let stop = Arc::new(AtomicBool::new(false));
+        let fake = echo(side, Arc::clone(&stop));
+        runtime().block_on(async {
+            let robot = Robot::connect(&url, ClientKind::Tool, "기록되는 손님")
+                .await
+                .unwrap();
+            robot
+                .command(ToController::SetMode(SetMode { mode: Mode::Auto }))
+                .await
+                .unwrap();
+            robot.close().await;
+        });
+        // 닫힌 것까지 들어오기를 기다린다
+        let mut found = Vec::new();
+        while !found.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::Session {
+                    change: SessionChange::Closed { .. },
+                    ..
+                }
+            )
+        }) {
+            found.push(entries.recv_timeout(WAIT).expect("기록에 들어와야 한다"));
+        }
+        stop.store(true, Ordering::Relaxed);
+        fake.join().unwrap();
+        server.join().unwrap().unwrap();
+        let kinds: Vec<String> = found
+            .iter()
+            .map(|entry| match entry {
+                Entry::Session { change, .. } => match change {
+                    SessionChange::Opened { .. } => "열림".to_owned(),
+                    SessionChange::Hello { refused, .. } => format!("인사 {refused:?}"),
+                    SessionChange::Closed { reason } => format!("닫힘 {reason}"),
+                },
+                Entry::Received { text, .. } => {
+                    let value: serde_json::Value = serde_json::from_str(text).unwrap();
+                    format!("받음 {}", value["type"].as_str().unwrap_or("?"))
+                }
+                Entry::Replied { reply, .. } => format!("답 {:?}", reply.code),
+                Entry::Event { event, .. } => format!("이벤트 {event:?}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds[..7],
+            [
+                "열림",
+                "받음 hello",
+                "인사 None",
+                "답 Ok",
+                "받음 set_mode",
+                "답 Ok",
+                "이벤트 ModeChanged { mode: Auto }",
+            ],
+            "{kinds:?}"
+        );
+        assert!(kinds[7].starts_with("닫힘 손님이 닫았다"), "{kinds:?}");
+        // 받은 글과 연결은 컨트롤러 시각, 동작 층의 답과 이벤트는 그 보고의 시각이다
+        let times: Vec<u64> = found
+            .iter()
+            .map(|entry| match entry {
+                Entry::Session { log_ns, .. }
+                | Entry::Received { log_ns, .. }
+                | Entry::Replied { log_ns, .. }
+                | Entry::Event { log_ns, .. }
+                | Entry::Note { log_ns, .. } => *log_ns,
+                Entry::Tick(tick) => tick.log_ns,
+                Entry::Segment(segment) => segment.log_ns,
+            })
+            .collect();
+        assert_eq!(times[..3], [7_000_000; 3]);
+        assert_eq!(times[5..7], [42_000_000; 2]);
     }
 
     #[test]

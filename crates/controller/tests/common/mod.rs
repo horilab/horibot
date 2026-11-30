@@ -1,7 +1,7 @@
 //! 통합 시험이 같이 쓰는 것: 시뮬레이션 서버 띄우기 (docs/decisions/0033).
 
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 /// 띄운 시뮬레이션 서버. 시험이 끝나면 끈다.
@@ -14,15 +14,25 @@ impl Drop for Server {
     }
 }
 
+/// 레포의 뿌리.
+pub fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// 가상환경의 Python (`uv sync`로 만든다).
+pub fn python() -> PathBuf {
+    if cfg!(windows) {
+        repo().join(".venv/Scripts/python.exe")
+    } else {
+        repo().join(".venv/bin/python")
+    }
+}
+
 /// 가상환경의 Python으로 서버를 바로 띄운다. `uv run`을 거치면 시험이 끝나 uv를 꺼도 Python 서버가 남아
 /// (Windows는 손자 프로세스를 같이 끄지 않는다) 출력 통로를 붙잡는다. 가상환경은 `uv sync`로 만든다.
 pub fn start_server() -> (Server, String) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let python = if cfg!(windows) {
-        root.join(".venv/Scripts/python.exe")
-    } else {
-        root.join(".venv/bin/python")
-    };
+    let root = repo();
+    let python = python();
     // 시뮬레이션은 설계를 불러오지 않고 설계가 쓴 MJCF만 읽는다 (0007). 시험마다 다른 파일에 쓴다 (같이 돌 수 있다)
     let model = std::env::temp_dir().join(format!(
         "horibot-sim-{}-{:?}.xml",

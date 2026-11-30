@@ -9,7 +9,54 @@ use chrono::{DateTime, Local, SecondsFormat};
 use horibot_servo::feetech::registers as reg;
 use serde_json::{Map, Value, json};
 
+use crate::joints::Snapshot;
 use crate::prepare::{model_name, value_in};
+use crate::runloop::Mode;
+
+/// 실행 기록의 서보마다 칸 (실행 명령의 `samples.csv`, 서비스 기록의 관절 값): 목표, 위치, 속도, 부하, 온도, 전압,
+/// 전류, 상태, 토크 스위치, 노린 자리. goal은 서보에서 읽은 목표(지난 박자에 쓴 것, 처짐 보정 포함)이고, target은
+/// 이 박자에 실행 루프가 노린 자리(처짐 보정을 뺀 목표, [`crate::runloop::RunLoop::intended`])다: 처짐과 뒤처짐은
+/// target으로 잰다 (0042)
+pub const SERVO_FIELDS: [&str; 10] = [
+    "goal",
+    "position",
+    "speed",
+    "load",
+    "temperature",
+    "voltage",
+    "current",
+    "status",
+    "torque",
+    "target",
+];
+
+/// 서보 하나의 기록 값 ([`SERVO_FIELDS`] 순서). 노린 자리를 모르면 서보에서 읽은 목표를 쓴다.
+pub fn servo_values(state: &Snapshot, target: Option<i32>) -> [i32; SERVO_FIELDS.len()] {
+    [
+        state.goal_position,
+        state.position,
+        state.speed,
+        state.load,
+        state.temperature,
+        state.voltage,
+        state.current,
+        i32::from(state.status.0),
+        state.torque_enable,
+        target.unwrap_or(state.goal_position),
+    ]
+}
+
+/// 기록의 실행 루프 상태: 0 붙잡기, 1 궤적, 2 정지, 3 조그, 4 멈춤, 9 고장 (`tools/run_metrics.py`가 읽는다).
+pub fn mode_code(mode: &Mode) -> i32 {
+    match mode {
+        Mode::Holding => 0,
+        Mode::Moving => 1,
+        Mode::Stopping => 2,
+        Mode::Jogging => 3,
+        Mode::Paused => 4,
+        Mode::Fault(_) => 9,
+    }
+}
 
 /// 이 컴퓨터의 이름 (소문자, 폴더 이름에 쓸 수 있는 글자만).
 pub fn hostname() -> String {

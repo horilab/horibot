@@ -1,11 +1,18 @@
-"""실행 기록(records/run/<기록>/)에서 떨림과 처짐의 지표를 낸다 (docs/decisions/0042의 재는 법).
+"""실행 기록에서 떨림과 처짐의 지표를 낸다 (docs/decisions/0042의 재는 법).
 
     uv run tools/run_metrics.py <기록 폴더> [<기록 폴더> ...] [--json <파일>]
     ssh hori1 'python3 - /var/lib/horilab/records/run/<기록> ...' < tools/run_metrics.py   (컨트롤러 파이에서)
 
+실행 명령의 기록(records/run/<기록>/의 samples.csv)과 컨트롤러 서비스의 기록(records/controller/<기록>/의 MCAP
+파일들, 0047의 6. 파일 하나만 줘도 된다)을 읽는다. 서비스 기록은 구간(이동 하나, 조그 한 판, 일어나기, 쉬러
+가기)을 순서의 단계처럼 보고, 구간 사이에 토크가 켜진 채 선 동안을 버티기로 본다. 꺼짐의 관절 값(1초마다)은
+뺀다. 일어나기, 쉬러 가기, 직선 이동은 빠르기를 관절 하나의 °/s로 나타낼 수 없어 움직이기의 뒤처짐, 넘침, 자리
+잡기에만 든다.
+
 기록을 여럿 주면 기록마다 지표를 보이고, 첫 기록을 기준(보통 지금 설정)으로 놓고 관절마다 견준다. 순서에 trial
-단계(한 판에 설정 여럿)가 있으면 단계마다 나눈 조각을 기록 하나처럼 본다. 표준 라이브러리만 써서 컨트롤러 파이의
-python3로도 돈다 (기록을 PC로 받기 전에 본다).
+단계(한 판에 설정 여럿)가 있으면 단계마다 나눈 조각을 기록 하나처럼 본다. 실행 기록은 표준 라이브러리만 써서
+컨트롤러 파이의 python3로도 돈다 (기록을 PC로 받기 전에 본다). 서비스 기록은 Python mcap이 있어야 해서 PC의 uv
+환경에서 읽는다.
 
 지표 (관절마다. 한 칸은 서보 값 1, 0.088°):
 - 떨림: 관절 하나만 움직인 움직이기의 고르게 가는 구간(출발하고 0.5초 뒤부터, 목표 속도가 그 움직이기에서 가장 큰
@@ -91,6 +98,14 @@ SHAKE_ROWS = 100  # 흔들림은 고르게 가는 구간이 이만큼(박자) �
 PAST_STEPS = 2  # 지나쳐 선 뒤 돌아오기: 움직이던 쪽으로 이만큼(칸) 넘게 지나쳐 선 것
 HOLDING, MOVING, JOGGING = 0, 1, 3  # 기록의 mode 칸
 GRIPPER = "gripper"  # 그리퍼는 온도와 부하만 본다
+MOVE_KINDS = (
+    "move",
+    "wake",
+    "rest",
+)  # 움직이기로 보는 단계 (서비스 기록의 일어나기, 쉬러 가기 포함)
+JOINTS_TOPIC = "/joints"  # 서비스 기록의 관절 값
+SEGMENTS_TOPIC = "/segments"  # 서비스 기록의 구간
+GAP_S = 0.05  # 서비스 기록에서 관절 값 사이가 이보다 벌면 이어진 박자가 아니다 (꺼짐, 버린 기록)
 
 # 통과 기준 [칸, 섰다 뛰기는 번] (0042)
 LIMITS = {"judder": 0.65, "stalls": 0, "sag": 1.0, "hunting": 1.0, "overshoot": 2.0}
@@ -121,6 +136,8 @@ class Record:
     script_speed: float  # [%]
     max_speed_deg_s: float
     setting: str | None = None  # 순서의 trial 단계로 나눈 조각이면 그 단계의 시험 값
+    # 서비스 기록: 단계 이름 → 빠르기 [°/s] (관절 하나의 빠르기로 나타낼 수 없는 움직이기는 None)
+    speeds: dict[str, float | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -167,6 +184,10 @@ class JointMetrics:
 
 
 def load_record(folder: Path) -> Record:
+    """실행 기록(samples.csv) 또는 서비스 기록(MCAP 파일이나 그 폴더)을 읽는다."""
+    files = mcap_files(folder)
+    if files:
+        return load_service_record(folder, files)
     meta: dict[str, Any] = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
     with (folder / "samples.csv").open(encoding="utf-8", newline="") as f:
         reader = csv.reader(f)
@@ -213,6 +234,129 @@ def load_record(folder: Path) -> Record:
         script_steps=list(script.get("steps", [])),
         script_speed=float(script.get("speed_percent", 100.0)),
         max_speed_deg_s=float(robot.get("run_loop", {}).get("max_speed_deg_s", 0.0)),
+    )
+
+
+def mcap_files(path: Path) -> list[Path]:
+    """서비스 기록의 MCAP 파일들 (파일 이름 차례). 실행 기록이면 빈 목록."""
+    if path.is_file():
+        return [path] if path.suffix == ".mcap" else []
+    return sorted(path.glob("*.mcap")) if path.is_dir() else []
+
+
+def read_service_files(
+    files: list[Path],
+) -> tuple[dict[str, dict[str, str]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """서비스 기록 파일들의 (메타데이터, 관절 값, 구간). 메타데이터는 이름마다 첫 파일의 것이고 요약(summary)만
+    마지막 파일의 것이다. 끝까지 닫히지 못한 파일(전원이 끊겼다)은 읽히는 데까지 읽는다."""
+    try:
+        from mcap.exceptions import McapError
+        from mcap.reader import make_reader
+    except ImportError as error:
+        raise SystemExit(
+            "서비스 기록(MCAP)은 Python mcap이 있는 PC의 uv 환경에서 읽는다 (uv run tools/run_metrics.py)"
+        ) from error
+    metadata: dict[str, dict[str, str]] = {}
+    joints: list[dict[str, Any]] = []
+    spans: list[dict[str, Any]] = []
+    for path in files:
+        with path.open("rb") as f:
+            reader = make_reader(f)
+            try:
+                for record in reader.iter_metadata():
+                    if record.name == "summary" or record.name not in metadata:
+                        metadata[record.name] = dict(record.metadata)
+                messages = reader.iter_messages(
+                    topics=[JOINTS_TOPIC, SEGMENTS_TOPIC], log_time_order=False
+                )
+                for _, channel, message in messages:
+                    body = json.loads(message.data)
+                    (joints if channel.topic == JOINTS_TOPIC else spans).append(body)
+            except McapError as error:
+                print(f"알림: {path.name}를 끝까지 읽지 못했다 ({error}): 읽은 데까지 쓴다")
+    return metadata, joints, spans
+
+
+def load_service_record(folder: Path, files: list[Path]) -> Record:
+    """서비스 기록 (0047의 6): 토크가 켜진 동안의 관절 값을 박자로 보고, 박자마다 그 박자가 든 구간을 단계 이름
+    (`<번호>-<종류>`)으로 붙인다. 구간 사이에 토크가 켜진 채 선 동안은 `<번호>-hold`다."""
+    metadata, joints, spans = read_service_files(files)
+    robot = tomllib.loads(metadata.get("settings", {}).get("robot_toml", ""))
+    max_speed = float(robot.get("run_loop", {}).get("max_speed_deg_s", 0.0))
+    rows = sorted((body for body in joints if body.get("mode") is not None), key=lambda b: b["t"])
+    names: list[str] = []
+    if rows:
+        names = [name for name in rows[0]["names"] if all(name in row["names"] for row in rows)]
+    spans.sort(key=lambda span: span["start"])
+    labels: list[str] = []
+    speeds: dict[str, float | None] = {}
+    number = 0
+    current: tuple[str, int] | None = None
+    label = ""
+    k = 0
+    for row in rows:
+        t = row["t"]
+        while k < len(spans) and spans[k]["end"] <= t:
+            k += 1
+        span = spans[k] if k < len(spans) and spans[k]["start"] <= t else None
+        key = ("span" if span else "hold", k)
+        if key != current:
+            current = key
+            number += 1
+            label = f"{number}-{span['kind'] if span else 'hold'}"
+            if span is not None:
+                percent = span.get("speed_percent")
+                speeds[label] = (
+                    round(percent / 100.0 * max_speed, 2)
+                    if span["kind"] == "move" and percent is not None
+                    else None
+                )
+        labels.append(label)
+    t = [float(row["t"]) for row in rows]
+
+    def values(name: str, field_name: str) -> list[int]:
+        return [int(row[field_name][row["names"].index(name)]) for row in rows]
+
+    servos: dict[str, Series] = {}
+    for name in names:
+        if name == GRIPPER:
+            direction = robot.get("gripper", {}).get("direction", 1)
+        else:
+            direction = robot.get("joints", {}).get(name, {}).get("direction", 1)
+        target = values(name, "target")
+        # 그 박자에 읽은 위치는 지난 박자의 목표를 따라간 것이다. 이어지지 않은 박자(꺼짐 뒤)는 제 목표를 쓴다
+        reference = [
+            target[n - 1] if n > 0 and t[n] - t[n - 1] < GAP_S else target[n]
+            for n in range(len(target))
+        ]
+        servos[name] = Series(
+            position=values(name, "position"),
+            reference=reference,
+            load=values(name, "load"),
+            temperature=values(name, "temperature"),
+            direction=int(direction),
+        )
+    service = metadata.get("service", {})
+    summary = metadata.get("summary", {})
+    meta: dict[str, Any] = {
+        "kind": "serve",
+        "script_name": f"서비스 ({service.get('backend', '?')}, {service.get('host', '?')})",
+        "end": summary.get("end", "닫히지 않았다"),
+        "robot_toml": metadata.get("settings", {}).get("robot_toml", ""),
+        "joints": names,
+    }
+    return Record(
+        folder=folder,
+        meta=meta,
+        t=t,
+        labels=labels,
+        modes=[int(row["mode"]) for row in rows],
+        servos=servos,
+        has_target=True,
+        script_steps=[],
+        script_speed=100.0,
+        max_speed_deg_s=max_speed,
+        speeds=speeds,
     )
 
 
@@ -602,8 +746,11 @@ def judge_motion(
         m.judder.setdefault(speed, []).append(max(piece) - min(piece))
 
 
-def step_speed(record: Record, segment: Segment) -> float:
-    """움직이기 단계의 빠르기 [°/s]: 단계의 speed_percent, 없으면 순서의 것."""
+def step_speed(record: Record, segment: Segment) -> float | None:
+    """움직이기 단계의 빠르기 [°/s]: 단계의 speed_percent, 없으면 순서의 것. 서비스 기록은 구간의 빠르기다 (관절
+    하나의 빠르기로 나타낼 수 없으면 None)."""
+    if segment.label in record.speeds:
+        return record.speeds[segment.label]
     percent = record.script_speed
     if segment.number is not None and segment.number <= len(record.script_steps):
         percent = float(record.script_steps[segment.number - 1].get("speed_percent", percent))
@@ -621,7 +768,7 @@ def analyze(record: Record) -> dict[str, JointMetrics]:
     parts = segments(record.labels)
     for segment in parts:
         rows = range(segment.start, segment.end)
-        if segment.kind == "move":
+        if segment.kind in MOVE_KINDS:
             moving = [k for k in rows if modes[k] == MOVING]
             if not moving:
                 continue
@@ -636,7 +783,7 @@ def analyze(record: Record) -> dict[str, JointMetrics]:
             for name in moved:
                 s, e, m = record.servos[name], errors[name], metrics[name]
                 m.lag_all = max(m.lag_all, max(abs(e[k]) for k in moving))
-                if len(moved) == 1:
+                if len(moved) == 1 and speed is not None:
                     m.lag.setdefault(speed, []).extend(abs(e[k]) for k in moving)
                     m.load_moving.extend(abs(s.load[k]) for k in moving)
                     judge_motion(t, s, e, averages[name], m, speed, first, last)
@@ -1043,7 +1190,12 @@ def compare(records: list[Record], summaries: list[dict[str, dict[str, Any]]]) -
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="실행 기록의 떨림·처짐 지표 (0042)")
-    parser.add_argument("records", nargs="+", type=Path, help="records/run/의 기록 폴더")
+    parser.add_argument(
+        "records",
+        nargs="+",
+        type=Path,
+        help="records/run/의 기록 폴더, records/controller/의 서비스 기록 폴더나 그 MCAP 파일",
+    )
     parser.add_argument("--json", type=Path, help="지표를 이 파일에 JSON으로 쓴다")
     args = parser.parse_args(argv)
     records = [part for folder in args.records for part in split_by_trials(load_record(folder))]

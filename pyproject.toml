@@ -31,6 +31,8 @@ dev = [
     "cargo-zigbuild>=0.24.1",
     # API 타입 뽑기 (tools/api_types.py). 판을 바꾸면 뽑은 코드가 바뀌어 고정한다 (0046의 11 재기 5 결과)
     "datamodel-code-generator==0.105.0",
+    # 컨트롤러 서비스의 기록 읽기 (tools/run_metrics.py와 시험, 0047의 10)
+    "mcap==1.6.0",
     "opencv-python>=4.10",
     "pyright[nodejs]>=1.1.414",
     "pytest>=8",

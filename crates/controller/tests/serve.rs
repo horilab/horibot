@@ -1,12 +1,15 @@
-//! 컨트롤러 서비스(docs/decisions/0047-controller-service.md의 만드는 순서 3)를 시뮬레이션 서버에 붙여, 로봇 모듈과
-//! 같은 클라이언트(`horibot-client`)로 하루를 돌린다: 인사 → 응용은 수동 모드에서 움직이지 못함 → 일어나기 →
+//! 컨트롤러 서비스(docs/decisions/0047-controller-service.md의 만드는 순서 3, 4)를 시뮬레이션 서버에 붙여, 로봇
+//! 모듈과 같은 클라이언트(`horibot-client`)로 하루를 돌린다: 인사 → 응용은 수동 모드에서 움직이지 못함 → 일어나기 →
 //! 직선 이동 → 관절 이동 → 움직이는 중에 연결이 끊기면 보호 정지 → 사람 쪽의 확인 → 쉬러 가기 → 끄기(서비스가
-//! 끝난다).
+//! 끝난다). 끝나면 그 하루의 기록(MCAP)을 읽고, `tools/run_metrics.py`가 같은 기록을 읽는지 본다.
 
 mod common;
 
+use std::collections::BTreeMap;
+use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use common::start_server;
@@ -17,9 +20,11 @@ use horibot_api::{
 use horibot_client::{Error, Finished, Robot};
 use horibot_controller::collision::{self, Fingers, Model};
 use horibot_controller::installation::Installation;
-use horibot_controller::service::{Config, Service};
+use horibot_controller::recorder;
+use horibot_controller::service::{Config, RecordsSetup, Service};
 use horibot_controller::settings::{JOINT_NAMES, Settings};
 use horibot_servo::sim::{SimBus, SimServo};
+use serde_json::Value;
 
 const PERIOD: Duration = Duration::from_millis(10);
 /// 흐름 하나(일어나기, 쉬러 가기)를 기다리는 상한
@@ -85,6 +90,8 @@ fn the_service_runs_a_day_on_the_simulation() {
     let bus = SimBus::connect_at(&address, PERIOD, &sim_servos(&settings), &start).unwrap();
     let dir = data().join("collision");
     let model = Model::load(&dir, &settings, Fingers::Swept).unwrap();
+    let records_root = std::env::temp_dir().join(format!("horibot-serve-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&records_root);
     let service = Service::start(Config {
         bus,
         settings,
@@ -98,6 +105,13 @@ fn the_service_runs_a_day_on_the_simulation() {
         listener: TcpListener::bind("127.0.0.1:0").unwrap(),
         period: PERIOD,
         liveness: Duration::from_secs(5),
+        records: Some(RecordsSetup {
+            root: records_root.clone(),
+            robot_toml: fs::read_to_string(data().join("robot.toml")).unwrap(),
+            installation_path: data().join("installation.toml"),
+            link: format!("시뮬레이션 {address}"),
+            environment: None,
+        }),
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let url = service.url();
@@ -310,4 +324,202 @@ fn the_service_runs_a_day_on_the_simulation() {
     assert!(ended.shutdown, "끄기를 마쳐야 한다");
     assert!(!ended.torque_on, "토크를 끄고 끝나야 한다");
     assert_eq!(ended.lost_reports, 0);
+    let records = ended.records.expect("기록을 남겨야 한다");
+    assert_eq!((records.files, records.dropped), (1, 0));
+    assert_eq!(records.error, None);
+    check_records(&records.folder, &installation);
+    check_metrics(&records.folder);
+    fs::remove_dir_all(&records_root).unwrap();
+}
+
+/// 기록 파일의 메시지: 토픽 → (시각 [ns], JSON) (쓴 차례)
+fn read_messages(path: &Path) -> BTreeMap<String, Vec<(u64, Value)>> {
+    let bytes = fs::read(path).unwrap();
+    let mut found: BTreeMap<String, Vec<(u64, Value)>> = BTreeMap::new();
+    for message in mcap::MessageStream::new(&bytes).unwrap() {
+        let message = message.unwrap();
+        found
+            .entry(message.channel.topic.clone())
+            .or_default()
+            .push((
+                message.log_time,
+                serde_json::from_slice(&message.data).unwrap(),
+            ));
+    }
+    found
+}
+
+fn read_metadata(path: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
+    let bytes = fs::read(path).unwrap();
+    let mut found = BTreeMap::new();
+    for record in mcap::read::LinearReader::new(&bytes).unwrap() {
+        if let mcap::records::Record::Metadata(metadata) = record.unwrap() {
+            found.insert(metadata.name, metadata.metadata);
+        }
+    }
+    found
+}
+
+/// 하루의 기록: 관절 값(꺼짐은 1초마다, 켜졌으면 박자마다), 구간, 오간 메시지, 설정.
+fn check_records(folder: &Path, installation: &Installation) {
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.contains("_serve-"), "{name}");
+    assert_eq!(
+        folder.parent().unwrap().file_name().unwrap(),
+        recorder::KIND
+    );
+    let path = folder.join("001.mcap");
+    let topics = read_messages(&path);
+    // 관절 값: 꺼짐에서 시작하고 (팔 서보 여섯, 실행 루프가 없다), 일어나면 그리퍼까지 박자마다 남는다
+    let joints = &topics[recorder::JOINTS];
+    let (_, first) = &joints[0];
+    assert_eq!(first["mode"], Value::Null);
+    assert_eq!(first["names"].as_array().unwrap().len(), 6, "{first}");
+    let on: Vec<&Value> = joints
+        .iter()
+        .map(|(_, body)| body)
+        .filter(|body| !body["mode"].is_null())
+        .collect();
+    assert!(
+        on.len() > 1000,
+        "토크가 켜진 동안은 박자마다 남는다: {}",
+        on.len()
+    );
+    assert_eq!(on[0]["names"].as_array().unwrap().len(), 7);
+    let times: Vec<f64> = joints
+        .iter()
+        .map(|(_, body)| body["t"].as_f64().unwrap())
+        .collect();
+    assert!(times.windows(2).all(|w| w[0] < w[1]), "단조 시계");
+    // 구간: 일어나기, 직선 이동, 관절 이동, 끊겨 선 이동, 쉬러 가기 (막힌 이동은 줄에 서지 않았다)
+    let segments: Vec<(String, String)> = topics[recorder::SEGMENTS]
+        .iter()
+        .map(|(_, body)| {
+            (
+                body["kind"].as_str().unwrap().to_owned(),
+                body["ending"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("wake", "done"),
+        ("move", "done"),
+        ("move", "done"),
+        ("move", "failed"),
+        ("rest", "done"),
+    ];
+    assert_eq!(
+        segments,
+        expected.map(|(kind, ending)| (kind.to_owned(), ending.to_owned())),
+    );
+    let line = &topics[recorder::SEGMENTS][1].1;
+    assert_eq!(line["line"], Value::Bool(true));
+    assert_eq!(line["speed_mm_s"].as_f64(), Some(20.0));
+    assert_eq!(
+        topics[recorder::SEGMENTS][2].1["speed_percent"].as_f64(),
+        Some(50.0)
+    );
+    // 오간 메시지: 받은 명령 그대로, 연결 셋(도구, 펜던트, 응용)이 열리고 인사하고 닫혔다
+    let received: Vec<&str> = topics[recorder::RECEIVED]
+        .iter()
+        .filter_map(|(_, body)| body["message"]["type"].as_str())
+        .collect();
+    for command in [
+        "hello",
+        "wake",
+        "move_line",
+        "move_joint",
+        "recover",
+        "rest",
+        "shutdown",
+    ] {
+        assert!(received.contains(&command), "{command}: {received:?}");
+    }
+    let sessions = &topics[recorder::SESSIONS];
+    let count = |what: &str| {
+        sessions
+            .iter()
+            .filter(|(_, body)| body["what"] == what)
+            .count()
+    };
+    assert_eq!((count("opened"), count("hello")), (3, 3));
+    assert!(
+        count("closed") >= 2,
+        "도구와 응용은 서비스가 끝나기 전에 닫혔다"
+    );
+    assert!(!topics[recorder::REPLIES].is_empty());
+    let events: Vec<&str> = topics[recorder::EVENTS]
+        .iter()
+        .filter_map(|(_, body)| body["kind"].as_str())
+        .collect();
+    for kind in [
+        "phase_changed",
+        "control_changed",
+        "done",
+        "protective_stop",
+        "recovered",
+    ] {
+        assert!(events.contains(&kind), "{kind}: {events:?}");
+    }
+    assert!(!topics[recorder::NOTES].is_empty(), "고른 길을 남긴다");
+    // 메시지의 시각은 시뮬레이션 시각이다 (API 메시지와 같다)
+    let (last_ns, _) = joints.last().unwrap();
+    assert!(*last_ns > 0 && *last_ns < 3_600_000_000_000, "{last_ns}");
+    // 설정과 지문, 실행 루프, 그 파일 동안의 박자 시간
+    let metadata = read_metadata(&path);
+    assert_eq!(metadata["service"]["backend"], "sim");
+    assert!(metadata["service"]["link"].starts_with("시뮬레이션"));
+    let settings = &metadata["settings"];
+    assert!(settings["robot_toml"].contains("[run_loop]"));
+    assert_eq!(settings["installation_hash"], installation.fingerprint);
+    assert_eq!(settings["installation_toml"], installation.text);
+    assert_eq!(metadata["loop"]["thread"], "보통 스레드");
+    let summary = &metadata["summary"];
+    assert_eq!(summary["end"], "서비스가 끝났다");
+    assert_eq!(summary["dropped_records"], "0");
+    assert!(summary["ticks"].parse::<u64>().unwrap() > 1000);
+}
+
+/// `tools/run_metrics.py`가 서비스 기록의 구간을 읽어 지표를 낸다 (Python mcap으로 같은 파일을 읽는다).
+fn check_metrics(folder: &Path) {
+    let out = folder.with_extension("json");
+    let run = Command::new(common::python())
+        .arg("tools/run_metrics.py")
+        .arg(folder)
+        .arg("--json")
+        .arg(&out)
+        .current_dir(common::repo())
+        .output()
+        .expect("run_metrics.py를 띄우지 못했다");
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let found: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let joints = &found[&name]["joints"];
+    for joint in JOINT_NAMES {
+        assert!(joints[joint].is_object(), "{joint}: {found}");
+    }
+    // 일어나기, 홈 자세로 가는 관절 이동, 쉬러 가기에서 J2가 움직였다: 구간이 단계 이름이 되어 움직이기마다 넘침을
+    // 보고, 모든 움직이기의 뒤처짐에 든다
+    assert!(
+        joints["j2"]["lag_all_max_deg"].as_f64().unwrap() > 0.0,
+        "{joints}"
+    );
+    let steps: Vec<&str> = joints["j2"]["overshoots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|found| found["step"].as_str().unwrap())
+        .collect();
+    for kind in ["-wake", "-move", "-rest"] {
+        assert!(
+            steps.iter().any(|step| step.ends_with(kind)),
+            "{kind}: {steps:?}"
+        );
+    }
+    assert!(text.contains(&format!("== {name}")), "{text}");
 }

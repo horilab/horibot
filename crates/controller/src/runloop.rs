@@ -1051,15 +1051,18 @@ impl<B: ServoBus> RunLoop<B> {
     pub fn intended(&self) -> Vec<Option<i32>> {
         self.states
             .iter()
-            .map(|&(id, _)| {
-                let servo = self.joints.servo(id).ok()?;
-                let angle = match self.ids.iter().position(|known| *known == id) {
-                    Some(index) => *self.targets.get(index)?,
-                    None => self.gripper.as_ref().filter(|g| g.id == id)?.goal,
-                };
-                servo.raw_at(angle)
-            })
+            .map(|&(id, _)| self.intended_of(id))
             .collect()
+    }
+
+    /// 서보 하나에 실행 루프가 노리는 자리 (서보 값, [`RunLoop::intended`]). 힙을 쓰지 않는다 (서비스의 기록).
+    pub fn intended_of(&self, id: u8) -> Option<i32> {
+        let servo = self.joints.servo(id).ok()?;
+        let angle = match self.ids.iter().position(|known| *known == id) {
+            Some(index) => *self.targets.get(index)?,
+            None => self.gripper.as_ref().filter(|g| g.id == id)?.goal,
+        };
+        servo.raw_at(angle)
     }
 
     /// 모든 서보(그리퍼 포함)의 토크를 끈다: 시험 순서의 끝에서 사람이 팔을 받친 뒤에 부른다 (팔에 힘이 없어진다,

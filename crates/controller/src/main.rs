@@ -46,9 +46,9 @@ use horibot_controller::rt;
 use horibot_controller::runloop::{Mode, RunLoop};
 use horibot_controller::runner::{Runner, Script, Status, Step};
 use horibot_controller::server;
-use horibot_controller::service::{Config, Service};
+use horibot_controller::service::{Config, RecordsSetup, Service};
 use horibot_controller::settings::{Direction, GRIPPER_NAME, JOINT_NAMES, Joint, Settings};
-use horibot_controller::system::{self, Environment, LoopThread};
+use horibot_controller::system::{self, Environment, LoopStats, LoopThread};
 use horibot_controller::trial::{self, Trials};
 use horibot_controller::zero;
 use horibot_servo::feetech::registers::{self as reg, BAUD_RATES, Register};
@@ -1260,11 +1260,25 @@ fn serve(options: &Options) -> Result<(), String> {
     let listener =
         TcpListener::bind(listen).map_err(|e| format!("API 주소 {listen}을 열지 못했다: {e}"))?;
     let off = realtime_off_reason(options);
+    let environment = Environment::read();
     if off.is_none() {
-        for finding in Environment::read().findings().iter().filter(|f| !f.ok) {
+        for finding in environment.findings().iter().filter(|f| !f.ok) {
             println!("알림: {}: {}", finding.name, finding.detail);
         }
     }
+    // 서비스의 기록 (0047의 6): 서비스가 뜰 때마다 records/controller/ 아래 폴더 하나
+    let robot_toml = fs::read_to_string(&options.settings)
+        .map_err(|e| format!("{}을 읽지 못했다: {e}", options.settings.display()))?;
+    let records = |link: String| RecordsSetup {
+        root: options.records.clone(),
+        robot_toml: robot_toml.clone(),
+        installation_path: installation_path.clone(),
+        link,
+        environment: options
+            .sim
+            .is_none()
+            .then(|| environment.to_json().to_string()),
+    };
     // 리눅스: SIGTERM(systemd)과 Ctrl+C면 실행 루프가 팔을 세우고 끝낸다. 다른 OS에서는 바로 끝난다
     let _ = rt::catch_stop_signals();
     let gamepad = cfg!(target_os = "linux");
@@ -1300,6 +1314,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 listener,
                 period: LOOP_PERIOD,
                 liveness: server::LIVENESS,
+                records: Some(records(format!("시뮬레이션 {address}"))),
             })
         }
         None => {
@@ -1318,6 +1333,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 listener,
                 period: LOOP_PERIOD,
                 liveness: server::LIVENESS,
+                records: Some(records(format!("{port} ({} bps)", BAUD_RATES[0].1))),
             })
         }
     }
@@ -1338,13 +1354,35 @@ fn run_service<B: ServoBus + Send + 'static>(config: Config<B>) -> Result<(), St
         service.url(),
         service.url()
     );
+    if let Some(folder) = service.records() {
+        println!("기록: {}", folder.display());
+    }
     let ended = service.wait()?;
     let lost = if ended.lost_reports > 0 {
         format!(", 넣지 못한 보고 {}", ended.lost_reports)
     } else {
         String::new()
     };
-    println!("서비스를 끝냈다: 박자 {}{lost}", ended.ticks);
+    let stats = ended.stats;
+    println!(
+        "서비스를 끝냈다: 박자 {}, 깨어나는 지연 최악 {} µs (1 ms를 넘은 박자 {}), 한 박자 일 최악 {} µs{lost}",
+        stats.ticks, stats.wake_max_us, stats.wake_over, stats.tick_max_us
+    );
+    if let Some(records) = &ended.records {
+        let dropped = if records.dropped > 0 {
+            format!(", 버린 기록 {}", records.dropped)
+        } else {
+            String::new()
+        };
+        println!(
+            "기록: {} (파일 {}개{dropped})",
+            records.folder.display(),
+            records.files
+        );
+        if let Some(error) = &records.error {
+            println!("알림: 기록을 끝까지 쓰지 못했다: {error}");
+        }
+    }
     if ended.shutdown {
         if sim {
             println!("끄기를 마쳤다 (시뮬레이션은 서비스만 끝난다)");
@@ -1645,49 +1683,11 @@ impl RunConsole {
     }
 }
 
-/// 기록(samples.csv)의 서보마다 칸: 목표, 위치, 속도, 부하, 온도, 전압, 전류, 상태, 토크 스위치, 노린 자리. goal은
-/// 서보에서 읽은 목표(지난 박자에 쓴 것, 처짐 보정 포함)이고, target은 이 박자에 실행 루프가 노린 자리(처짐 보정을 뺀
-/// 목표, [`RunLoop::intended`])다: 처짐과 뒤처짐은 target으로 잰다 (0042)
-const RUN_FIELDS: [&str; 10] = [
-    "goal",
-    "position",
-    "speed",
-    "load",
-    "temperature",
-    "voltage",
-    "current",
-    "status",
-    "torque",
-    "target",
-];
-
-/// 기록(samples.csv)의 실행 루프 상태: 0 붙잡기, 1 궤적, 2 정지, 3 조그, 4 멈춤, 9 고장.
-fn mode_code(mode: &Mode) -> i32 {
-    match mode {
-        Mode::Holding => 0,
-        Mode::Moving => 1,
-        Mode::Stopping => 2,
-        Mode::Jogging => 3,
-        Mode::Paused => 4,
-        Mode::Fault(_) => 9,
-    }
-}
-
+/// 기록(samples.csv)의 한 줄: 실행 루프 상태와 서보마다 값 ([`record::SERVO_FIELDS`]).
 fn run_row<B: ServoBus>(run: &RunLoop<B>) -> Vec<i32> {
-    let mut row = vec![mode_code(run.mode())];
+    let mut row = vec![record::mode_code(run.mode())];
     for ((_, state), target) in run.states().iter().zip(run.intended()) {
-        row.extend([
-            state.goal_position,
-            state.position,
-            state.speed,
-            state.load,
-            state.temperature,
-            state.voltage,
-            state.current,
-            i32::from(state.status.0),
-            state.torque_enable,
-            target.unwrap_or(state.goal_position),
-        ]);
+        row.extend(record::servo_values(state, target));
     }
     row
 }
@@ -1782,8 +1782,6 @@ const LINE_QUEUE: usize = 200;
 const RECORD_SYNC: Duration = Duration::from_secs(1);
 /// 이만큼 넘게 밀리면 밀린 박자를 따라잡으려 서두르지 않고 지금부터 다시 센다 [ns]
 const CATCH_UP_LIMIT_NS: u64 = 200_000_000;
-/// 깨어나는 지연의 기준 (0026의 2의 통과 기준) [µs]. 넘은 박자를 센다
-const WAKE_LIMIT_US: u64 = 1_000;
 
 /// 실행 루프가 순서의 사람 쪽 일을 넘기는 곳: 말은 터미널 줄로 보내고(기다리지 않는다), 누름은 표준 입력과
 /// 게임패드를 읽는 스레드가 세운 표시로 본다. Enter는 멈춤에서 다음, 움직이거나 버티는 동안은 서기다. 게임패드의
@@ -1957,39 +1955,6 @@ fn watch_enter(enter: Arc<AtomicBool>) {
         });
 }
 
-/// 실행 루프의 박자 시간.
-#[derive(Debug, Default, Clone, Copy)]
-struct LoopStats {
-    ticks: u64,
-    wake_max_us: u64,
-    tick_max_us: u64,
-    /// 깨어나는 지연이 기준(1 ms)을 넘은 박자
-    wake_over: u64,
-    /// 한 주기보다 늦게 깬 박자
-    late: u64,
-}
-
-impl LoopStats {
-    fn add(&mut self, wake_us: u64, tick_us: u64, period_us: u64) {
-        self.ticks += 1;
-        self.wake_max_us = self.wake_max_us.max(wake_us);
-        self.tick_max_us = self.tick_max_us.max(tick_us);
-        self.wake_over += u64::from(wake_us > WAKE_LIMIT_US);
-        self.late += u64::from(wake_us > period_us);
-    }
-
-    fn to_json(self) -> Value {
-        json!({
-            "ticks": self.ticks,
-            "wake_max_us": self.wake_max_us,
-            "tick_max_us": self.tick_max_us,
-            "wake_limit_us": WAKE_LIMIT_US,
-            "wake_over_limit": self.wake_over,
-            "late_ticks": self.late,
-        })
-    }
-}
-
 /// 실행 루프 스레드에 넘기는 것.
 struct LoopJob {
     /// 시험 순서 (궤적의 계산 스레드는 이 스레드에서 띄웠다)
@@ -2148,7 +2113,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
         "tick_us".to_owned(),
     ];
     for name in &names {
-        for field in RUN_FIELDS {
+        for field in record::SERVO_FIELDS {
             columns.push(format!("{name}_{field}"));
         }
     }
