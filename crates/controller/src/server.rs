@@ -47,6 +47,7 @@ use tokio::time::MissedTickBehavior;
 use crate::arm::{Request, View};
 use crate::jog::{self, JogStatus};
 use crate::kinematics::{Kinematics, Pose, quaternion};
+use crate::record;
 use crate::recorder::{Entry, Records, SessionChange};
 use crate::settings::GRIPPER_IDS;
 
@@ -177,6 +178,16 @@ pub struct Info {
 /// 웹소켓의 주소.
 pub fn url(address: SocketAddr) -> String {
     format!("ws://{address}{PATH}")
+}
+
+/// 다른 컴퓨터가 붙을 웹소켓 주소. 모든 주소로 들으면(0.0.0.0, [::]) 이 컴퓨터가 집 랜에 알리는 이름
+/// (`<이름>.local`, 0026의 4)으로 보인다.
+pub fn reach_url(address: SocketAddr) -> String {
+    if address.ip().is_unspecified() {
+        format!("ws://{}.local:{}{PATH}", record::hostname(), address.port())
+    } else {
+        url(address)
+    }
 }
 
 /// 인증이 들어갈 자리 (0023의 4). 지금은 집 랜이라 모두 받는다.
@@ -837,6 +848,8 @@ async fn upgrade(
     if hub.closing() {
         return (StatusCode::SERVICE_UNAVAILABLE, "서비스를 멈추는 중이다").into_response();
     }
+    // [::]로 들으면 IPv4 손님은 ::ffff:a.b.c.d로 온다: 로그와 기록에는 IPv4 꼴로 남긴다
+    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
     ws.max_message_size(MAX_MESSAGE)
         .on_upgrade(move |socket| connection(socket, peer, hub))
 }
@@ -1168,6 +1181,17 @@ mod tests {
     type Socket = tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
+
+    #[test]
+    fn listening_everywhere_is_reached_by_the_announced_name() {
+        let named = format!("ws://{}.local:5700/api", record::hostname());
+        assert_eq!(reach_url("[::]:5700".parse().unwrap()), named);
+        assert_eq!(reach_url("0.0.0.0:5700".parse().unwrap()), named);
+        assert_eq!(
+            reach_url("127.0.0.1:5700".parse().unwrap()),
+            "ws://127.0.0.1:5700/api"
+        );
+    }
 
     /// 지금 팔과 같은 꼴의 기구학
     fn kinematics() -> Kinematics {

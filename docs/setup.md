@@ -134,7 +134,7 @@ code --install-extension rust-lang.rust-analyzer
 
 ## 9. 컨트롤러 파이
 
-컨트롤러 파이(hori1)는 PC의 배포 명령으로 처음 설정하고, 판을 올린다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4, 5). 파이에는 Ubuntu와 SSH 키, 비밀번호 없는 sudo가 들어 있어야 한다 (OS를 깔 때 넣었다). 서보 전원은 없어도 된다. 아래 `hori1`은 ssh에 주는 이름이다 (`사용자@192.168.0.101`도 된다).
+컨트롤러 파이(hori1)는 PC의 배포 명령으로 처음 설정하고, 판을 올린다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4, 5). 파이에는 Ubuntu와 SSH 키, 비밀번호 없는 sudo가 들어 있어야 한다 (OS를 깔 때 넣었다). 서보 전원은 없어도 된다. 아래 `hori1`은 ssh에 주는 이름이다 (`사용자@192.168.0.101`도 된다). 처음 설정이 파이 이름을 집 랜에 알려서(mDNS), 명령 줄 도구와 펜던트는 `hori1.local`로 붙는다 (`ws://hori1.local:5700/api`). 윈도우에서 이 이름으로 붙는 데 20초쯤 걸리다 실패하면 공유기의 DNS를 본다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4).
 
 1. 처음 설정: `uv run tools/deploy.py setup hori1`로 지금 상태를 보고("할 것"), `--yes`를 붙여 넣는다. 여러 번 돌려도 같다. 컨트롤러 서비스의 유닛과 서비스 사용자, 설치 설정(`/var/lib/horilab/settings/installation.toml`, 없을 때만 처음 값)도 이때 넣는다 ([0047](decisions/0047-controller-service.md)의 8).
 2. 파이를 다시 켠다 (`ssh hori1 sudo reboot`). 부팅 인자와 그룹이 이때 걸린다.

@@ -5,6 +5,8 @@
 # 실행 루프의 SCHED_FIFO와 메모리 잠금 한도는 로그인 세션의 한도(limits.d)가 서비스에 걸리지 않아 여기서 준다.
 # 실행 사용자는 서보 어댑터(dialout)와 게임패드(input)를 열고, 판 폴더를 읽고 기록 폴더에 쓴다 (horilab 그룹).
 # 멈추기와 띄우기는 PC의 배포 명령으로 한다: uv run tools/deploy.py stop|start <파이> (꺼짐일 때만 멈춘다).
+# API는 [::]로 IPv6와 IPv4를 같이 듣는다 (리눅스 기본 net.ipv6.bindv6only=0). 파이가 알리는 <이름>.local은 IPv6
+# 링크 주소도 실어서, 윈도우는 IPv6로 먼저 붙는다: IPv4로만 들으면 거절당하고 2초 뒤에야 IPv4로 넘어간다.
 [Unit]
 Description=horilab: 컨트롤러 서비스
 After=network.target horilab-cpu.service
@@ -16,7 +18,7 @@ User=horilab-controller
 Group=horilab
 UMask=0002
 WorkingDirectory=/opt/horilab/current
-ExecStart=/opt/horilab/current/horibot-controller serve --listen 0.0.0.0:5700 --records /var/lib/horilab/records --power-off
+ExecStart=/opt/horilab/current/horibot-controller serve --listen [::]:5700 --records /var/lib/horilab/records --power-off
 LimitRTPRIO=90
 LimitMEMLOCK=infinity
 WatchdogSec=3

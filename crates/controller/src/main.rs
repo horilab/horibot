@@ -116,7 +116,8 @@ const USAGE: &str = "\
   --sim <주소>        서보 대신 시뮬레이션 서버에 붙는다 (run, serve, 예: 127.0.0.1:5600)
   --no-realtime       리눅스에서도 실행 루프를 보통 스레드로 돌린다 (run, timing, serve. 실시간 설정이 안 걸릴
                       때만)
-  --listen <주소>     API 서버의 주소 (serve, 기본 127.0.0.1:5700. 집 랜의 다른 컴퓨터가 붙으려면 0.0.0.0:5700)
+  --listen <주소>     API 서버의 주소 (serve, 기본 127.0.0.1:5700. 집 랜의 다른 컴퓨터가 붙으려면 0.0.0.0:5700.
+                      컨트롤러 파이의 유닛은 [::]:5700: 리눅스에서는 IPv6와 IPv4를 같이 듣는다)
   --auto              자동 모드로 시작한다 (serve --sim에서만: 사람이 없는 판)
   --power-off         끄기를 마치면 남은 기록을 올리고(2분까지) \"꺼도 된다\"를 이벤트와 게임패드 떨림으로 알린 뒤
                       이 컴퓨터를 끈다 (serve, 실물에서만. 컨트롤러 파이의 유닛이 준다. sudo 규칙은 처음 설정)
@@ -314,10 +315,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             }
             "--listen" => {
                 let text = args.next().ok_or("--listen 뒤에 주소가 없다")?;
-                options.listen =
-                    Some(text.parse().map_err(|_| {
-                        format!("--listen은 주소:포트다 (예: 0.0.0.0:5700): {text}")
-                    })?);
+                options.listen = Some(text.parse().map_err(|_| {
+                    format!("--listen은 주소:포트다 (예: 0.0.0.0:5700, [::]:5700): {text}")
+                })?);
             }
             "--auto" => options.auto = true,
             "--power-off" => options.power_off = true,
@@ -1397,7 +1397,7 @@ fn run_service<B: ServoBus + Send + 'static>(config: Config<B>) -> Result<(), St
     println!(
         "API: {} (명령 줄 도구: cargo run -p horibot-client -- --url {} state)",
         service.url(),
-        service.url()
+        server::reach_url(service.address())
     );
     if let Some(folder) = service.records() {
         println!("기록: {}", folder.display());
@@ -2673,7 +2673,7 @@ mod tests {
     fn the_pi_unit_serves_without_a_port_and_powers_off() {
         // 컨트롤러 파이의 유닛이 주는 인자 (pi/controller/horilab-controller.service)
         let options = parse_args(args(
-            "serve --listen 0.0.0.0:5700 --records /var/lib/horilab/records --power-off",
+            "serve --listen [::]:5700 --records /var/lib/horilab/records --power-off",
         ))
         .unwrap();
         assert_eq!(options.command, Command::Serve);

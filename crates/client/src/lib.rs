@@ -25,7 +25,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-/// 컨트롤러 API의 기본 주소 (PC에서 띄운 서비스). 컨트롤러 파이는 `ws://hori1:5700/api`다
+/// 컨트롤러 API의 기본 주소 (PC에서 띄운 서비스). 컨트롤러 파이는 `ws://hori1.local:5700/api`다 (파이가 집 랜에
+/// 이름을 알린다, docs/decisions/0026-pi-runtime-deploy-records.md의 4)
 pub const DEFAULT_URL: &str = "ws://127.0.0.1:5700/api";
 /// 답을 기다리는 시간: 이동은 계획과 부딪힘 검사를 마친 뒤에 답한다 (파이에서 긴 이동도 1초 안팎, 0041)
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);

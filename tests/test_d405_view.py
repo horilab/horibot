@@ -2,6 +2,7 @@
 
 import csv
 import json
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -32,18 +33,12 @@ def test_depth_colors_near_red_far_blue_and_empty_black() -> None:
     ).all()
 
 
-def test_ssh_names_resolve_through_the_ssh_config(monkeypatch) -> None:
-    def no_dns(host: str) -> str:
-        raise OSError("No such host is known")
-
-    class Done:
-        stdout = "user hori2\nhostname 192.168.0.102\nport 22\n"
-
-    monkeypatch.setattr(d405_view.socket, "gethostbyname", no_dns)
-    monkeypatch.setattr(d405_view.subprocess, "run", lambda *a, **k: Done())
-    assert d405_view.resolve("hori2") == "192.168.0.102"
-    monkeypatch.setattr(d405_view.socket, "gethostbyname", lambda host: host)
-    assert d405_view.resolve("127.0.0.1") == "127.0.0.1"
+def test_the_folder_is_named_after_the_pi() -> None:
+    started = datetime(2026, 11, 30, 19, 45, 0)
+    named = d405_view.view_folder(started, "hori2.local")  # 파이가 집 랜에 알리는 이름
+    assert named.name == "2026-11-30_194500_d405-view-hori2"
+    by_address = d405_view.view_folder(started, "192.168.0.102")
+    assert by_address.name == "2026-11-30_194500_d405-view-192.168.0.102"
 
 
 def test_gray_yuyv_becomes_gray() -> None:

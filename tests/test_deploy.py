@@ -158,11 +158,11 @@ def test_the_controller_unit_runs_the_service_of_the_current_release() -> None:
     command = unit["ExecStart"].split()
     assert command[0] == f"{deploy.CURRENT}/{deploy.BINARY}"
     assert unit["WorkingDirectory"] == deploy.CURRENT
-    # 서보 어댑터는 찾는다(--port 없음), API는 집 랜에 연다, 끄기를 마치면 파이를 끈다
+    # 서보 어댑터는 찾는다(--port 없음), API는 집 랜에 IPv6와 IPv4로 연다, 끄기를 마치면 파이를 끈다
     assert command[1:] == [
         "serve",
         "--listen",
-        "0.0.0.0:5700",
+        "[::]:5700",
         "--records",
         deploy.RECORDS,
         "--power-off",

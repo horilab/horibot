@@ -19,6 +19,7 @@
 # - 업로드 사용자(horilab-upload)는 서보 장치를 쓰지 못하고(dialout에 넣지 않는다) 판 폴더도 쓰지 못한다
 #   (horilab에 넣지 않는다). 드라이브 토큰은 이 사용자만 읽는다.
 # - 설치 설정은 처음 한 번만 깔고 덮지 않는다 (파이에서 고친 값이다).
+# - 이 파이의 이름을 집 네트워크에 알린다 (mDNS, avahi-daemon): PC와 휴대폰이 <이름>.local로 찾는다.
 # - 부팅 인자와 그룹은 다시 켜거나 다시 로그인해야 걸린다.
 set -eu
 
@@ -345,6 +346,21 @@ if [ "$governors" = "performance " ]; then
   ok "클럭 정책 (지금)" performance
 else
   need "클럭 정책 (지금)" "${governors:-읽지 못함}"
+fi
+
+# 12b. 이름 알리기 (mDNS, 0026의 4): 집 네트워크의 PC와 휴대폰이 이 파이를 <이름>.local로 찾는다 (컨트롤러 API는
+#      ws://<이름>.local:5700/api). 이름은 ssh 설정에만 있어서, 도구마다 주소를 따로 찾지 않게 파이가 알린다
+NAME=$(hostname)
+if dpkg-query -W -f='${Status}' avahi-daemon 2>/dev/null | grep -q 'ok installed' &&
+  systemctl is-active --quiet avahi-daemon; then
+  ok "이름 알리기" "$NAME.local (avahi-daemon)"
+elif [ "$MODE" = check ]; then
+  need "이름 알리기" "avahi-daemon을 깔아 $NAME.local을 알린다"
+else
+  apt-get -q -o DPkg::Lock::Timeout=300 update >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 install avahi-daemon >/dev/null
+  systemctl enable --now avahi-daemon >/dev/null 2>&1
+  did "이름 알리기" "avahi-daemon을 깔아 $NAME.local을 알린다"
 fi
 
 # 13. 드라이브 로그인 (사람이 브라우저로 한 번: uv run tools/deploy.py login <파이>)

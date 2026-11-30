@@ -2,7 +2,7 @@
 //! 확인, 모드, 상태, 이동을 한다. PC는 게임패드를 읽지 못해서(0023의 8) 시뮬레이션의 서비스를 이것으로 쓴다.
 //!
 //!     cargo run -p horibot-client -- wake
-//!     cargo run -p horibot-client -- --url ws://hori1:5700/api state
+//!     cargo run -p horibot-client -- --url ws://hori1.local:5700/api state
 //!
 //! 움직이는 명령은 조종권을 받아 보내고, 끝날 때까지 이벤트를 보이며 기다린 뒤 조종권을 놓는다. 기다리는 동안
 //! Ctrl+C로 끊으면 컨트롤러가 팔을 세운다: 조종하던 연결이 끊기면 서고, 움직이던 중이었으면 보호 정지라 `recover`로
@@ -42,7 +42,7 @@ const USAGE: &str = "\
   speed <%>                     속도 비율 (1 ~ 100): 모든 이동과 조그의 빠르기에 곱한다
 
 옵션:
-  --url <주소>     컨트롤러 API. 기본 ws://127.0.0.1:5700/api (컨트롤러 파이는 ws://hori1:5700/api)
+  --url <주소>     컨트롤러 API. 기본 ws://127.0.0.1:5700/api (컨트롤러 파이는 ws://hori1.local:5700/api)
   --name <이름>    조종권 주인으로 보일 이름. 기본 remote@<컴퓨터 이름>
   --speed <값>     move-joint의 빠르기 [%] (기본 50), move-line의 끝점 빠르기 [mm/s] (기본은 로봇 설정)
   --tool           move-line의 거리를 도구 좌표계로 본다 (기본은 베이스 좌표계)
@@ -745,8 +745,8 @@ mod tests {
     fn commands_parse() {
         assert_eq!(args("wake").unwrap().command, Command::Wake);
         assert_eq!(args("wake").unwrap().url, DEFAULT_URL);
-        let parsed = args("--url ws://hori1:5700/api --name 시험 state").unwrap();
-        assert_eq!(parsed.url, "ws://hori1:5700/api");
+        let parsed = args("--url ws://hori1.local:5700/api --name 시험 state").unwrap();
+        assert_eq!(parsed.url, "ws://hori1.local:5700/api");
         assert_eq!(parsed.name, "시험");
         assert_eq!(parsed.command, Command::State);
         assert_eq!(

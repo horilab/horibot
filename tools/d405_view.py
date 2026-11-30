@@ -4,7 +4,7 @@
 저장한다. 처음 전원 날 관절을 돌릴 때 D405 고리가 화면에 들어오는지 본다. 카메라 파이에서 보내는 프로그램
 (pi/camera/send.py)이 먼저 돌고 있어야 한다.
 
-uv run tools/d405_view.py [--host hori2] [--port 5555] [--every 1.0] [--seconds 0] [--no-window]
+uv run tools/d405_view.py [--host hori2.local] [--port 5555] [--every 1.0] [--seconds 0] [--no-window]
 
 - 창: 왼쪽 컬러, 오른쪽 뎁스(가까울수록 붉다, 0 ~ 0.5 m. 값이 없는 곳은 검정). 위 줄은 초당 장 수, 찍은 때부터
   받기까지의 늦음, 빠진 장(파이 → PC, 카메라 → 파이의 뎁스·컬러), 저장한 장 수다. q나 Esc, 창 닫기로 끝내고,
@@ -19,8 +19,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import socket
-import subprocess
 import sys
 import time
 from dataclasses import asdict
@@ -42,25 +40,10 @@ WAIT_NOTE_S = 5.0
 FRAME_COLUMNS = ["captured", "received", "depth_no", "color_no", "seq", "color", "depth"]
 
 
-def resolve(host: str) -> str:
-    """ssh에 주는 이름(hori2)도 받는다: 이름이 풀리지 않으면 ssh 설정(ssh -G)의 hostname을 쓴다.
-    파이 이름은 PC의 ssh 설정에만 있어서 zmq가 바로 풀지 못한다 (2026-11-28)."""
-    try:
-        socket.gethostbyname(host)
-        return host
-    except OSError:
-        pass
-    try:
-        out = subprocess.run(
-            ["ssh", "-G", host], capture_output=True, text=True, timeout=10, check=True
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return host
-    for line in out.splitlines():
-        key, _, value = line.partition(" ")
-        if key == "hostname" and value:
-            return value
-    return host
+def view_folder(started: datetime, host: str) -> Path:
+    """저장 폴더: records/camera/<날짜>_<시각>_d405-view-<파이>. 파이가 알리는 이름의 .local은 뺀다."""
+    label = host.removesuffix(".local")
+    return ROOT / "records" / "camera" / f"{started:%Y-%m-%d_%H%M%S}_d405-view-{label}"
 
 
 def to_bgr(color_yuyv: np.ndarray) -> np.ndarray:
@@ -130,7 +113,11 @@ def window_closed() -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="D405 화면 보기")
-    parser.add_argument("--host", default="hori2", help="카메라 파이 (ssh 이름이나 주소)")
+    parser.add_argument(
+        "--host",
+        default="hori2.local",
+        help="카메라 파이 (이름이나 주소. 파이는 집 랜에 <이름>.local을 알린다)",
+    )
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument(
         "--every", type=float, default=1.0, help="저장 간격 [s], 0이면 저장하지 않는다"
@@ -142,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     started = datetime.now()
-    folder = ROOT / "records" / "camera" / f"{started:%Y-%m-%d_%H%M%S}_d405-view-{args.host}"
+    folder = view_folder(started, args.host)
     snapshots = Snapshots(folder) if args.every > 0 else None
     print(
         f"받는다: {args.host}:{args.port}" + (f", 저장: {folder}" if snapshots else ""), flush=True
@@ -154,10 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     end_at = time.monotonic() + args.seconds if args.seconds > 0 else None
     latency_ms: float | None = None
     shown = False  # 창에 한 번이라도 띄웠는지 (그 전에는 창이 닫혔는지 묻지 않는다)
-    address = resolve(args.host)
-    if address != args.host:
-        print(f"{args.host}의 주소: {address} (ssh 설정)", flush=True)
-    with Receiver(address, args.port) as receiver:
+    with Receiver(args.host, args.port) as receiver:
         if not args.no_window:
             cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         while end_at is None or time.monotonic() < end_at:
