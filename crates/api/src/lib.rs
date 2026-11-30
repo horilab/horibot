@@ -28,7 +28,22 @@ pub use common::*;
 pub use report::*;
 
 /// API 판. 정의 파일의 `x-api-version`과 인사([`Hello`], [`Answer::Welcome`])에 실린다.
-pub const API_VERSION: &str = "0.1";
+pub const API_VERSION: &str = "0.2";
+
+/// 두 판이 같이 쓸 수 있는가: 앞자리가 같아야 한다. 앞자리가 0인 동안은 뒷자리를 올리며 바꾸므로(0046의 9)
+/// 뒷자리까지 같아야 한다. 판의 꼴이 틀리면 쓸 수 없다.
+pub fn compatible(a: &str, b: &str) -> bool {
+    let parse = |text: &str| -> Option<(u32, u32)> {
+        let (major, minor) = text.split_once('.')?;
+        Some((major.parse().ok()?, minor.parse().ok()?))
+    };
+    match (parse(a), parse(b)) {
+        (Some((major_a, minor_a)), Some((major_b, minor_b))) => {
+            major_a == major_b && (major_a > 0 || minor_a == minor_b)
+        }
+        _ => false,
+    }
+}
 
 /// 봉투: 모든 메시지의 겉 (0023의 4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -41,7 +56,8 @@ pub struct Envelope<M> {
     /// 보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
     /// 것을 버린다)
     pub seq: u64,
-    /// 보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    /// 보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    /// 값을 읽은 박자의 때다
     pub t: u64,
     /// 메시지 종류(`type`)와 내용(`body`)
     #[serde(flatten)]

@@ -150,6 +150,21 @@ impl Kinematics {
         self.tool
     }
 
+    /// 로봇 모델의 지문 (API 인사의 답과 상태의 `kinematics_hash`, 0044의 4): 관절 원점, 플랜지의 회전과 위치,
+    /// 도구 끝점 [m]을 이 차례의 JSON 배열로 쓴 글의 SHA-256 앞 8자리. 숫자는 serde_json의 가장 짧은 글이라 같은
+    /// 값이면 어디서 계산해도 같다. 보정이 들어오면 원점이 바뀌어 지문도 바뀐다. 로봇 모듈이 같은 기구학 크레이트로
+    /// 견준다 (0046의 5).
+    pub fn fingerprint(&self) -> String {
+        let model = (
+            &self.origins,
+            &self.flange_rotation,
+            &self.flange_position,
+            &self.tool,
+        );
+        let text = serde_json::to_string(&model).unwrap_or_default();
+        crate::installation::fingerprint(&text)
+    }
+
     /// 도구 끝점의 자세: 회전은 플랜지와 같고, 위치는 도구 끝점이다.
     pub fn tool_pose(&self, q: &[f64; 6]) -> Pose {
         let flange = self.forward(q);
@@ -585,6 +600,18 @@ mod tests {
             .zip(&b.position)
             .all(|(x, y)| (x - y).abs() < 1e-9);
         rotation && position
+    }
+
+    /// 로봇 모델의 지문: 같은 값이면 같고, 도구 끝점이나 원점이 바뀌면 다르다.
+    #[test]
+    fn the_fingerprint_follows_the_model() {
+        let first = arm().fingerprint();
+        assert_eq!(first.len(), 8);
+        assert_eq!(arm().fingerprint(), first);
+        assert_ne!(arm().with_tool([0.0, 0.0, 0.0904]).fingerprint(), first);
+        let mut moved = arm();
+        moved.origins[2][2] += 1e-6;
+        assert_ne!(moved.fingerprint(), first);
     }
 
     /// 사원수와 회전 행렬은 서로 바꿔도 같고(API의 자세), 알려진 값이 맞다.

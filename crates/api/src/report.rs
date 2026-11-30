@@ -68,14 +68,19 @@ pub enum Answer {
         session: u64,
         /// 셀 안에서 이 로봇을 부르는 이름 (설치 설정). 버스 키에도 쓴다 (0046의 2의 셀)
         robot: String,
+        /// 단 도구의 이름 (설치 설정)
+        tool: String,
         /// 컨트롤러 프로그램과 커밋 (기록에 남긴다)
         controller: String,
         /// 서보 자리에 붙은 것
         backend: Backend,
-        /// 로봇 모델(설계 값, 보정 결과, 단 도구)의 지문. 상태의 링크 자리와 끝점은 이 모델로 계산한다
+        /// 로봇 모델(설계 값, 보정 결과, 단 도구)의 지문: 관절 원점, 플랜지, 도구 끝점 [m]을 JSON 배열로 쓴 글의
+        /// SHA-256 앞 8자리. 상태의 링크 자리와 끝점은 이 모델로 계산한다
         kinematics_hash: String,
-        /// 부딪힘 검사 형상의 지문 (`data/collision/`)
+        /// 부딪힘 검사 형상의 지문: `data/collision/`의 파일(자리와 내용, 줄바꿈은 LF)의 SHA-256 앞 8자리
         collision_hash: String,
+        /// 설치 설정의 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리 (0047의 7)
+        installation_hash: String,
         /// 이름 붙은 자세
         poses: Vec<String>,
     },
@@ -112,29 +117,38 @@ pub struct State {
     pub running: Option<CommandRef>,
     /// 줄에서 기다리는 명령 수
     pub queued: u32,
-    /// 관절 각 [°]: 서보가 읽은 값
-    pub q_deg: [f64; 6],
-    /// 관절 목표 [°]: 실행 루프가 따르는 값
-    pub target_deg: [f64; 6],
-    /// 서보 부하 [%]: 부호가 있다
-    pub load_percent: [f64; 6],
+    /// 관절 각 [°]: 서보가 읽은 값. 읽지 못한 관절은 null이다 (서보 전원이 꺼졌을 때 등)
+    pub q_deg: [Option<f64>; 6],
+    /// 관절 목표 [°]: 실행 루프가 따르는 값. 토크가 꺼져 있으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_deg: Option<[f64; 6]>,
+    /// 서보 부하 [%]: 부호가 있다. 읽지 못한 서보는 null이다 (아래 셋도 같다)
+    pub load_percent: [Option<f64>; 6],
     /// 서보 온도 [°C]
-    pub temp_c: [i32; 6],
+    pub temp_c: [Option<i32>; 6],
     /// 서보 전압 [V]
-    pub voltage_v: [f64; 6],
+    pub voltage_v: [Option<f64>; 6],
     /// 서보 오류 비트 (서보의 상태 칸, 0이면 없다)
-    pub servo_errors: [u8; 6],
-    /// 끝점 자세 (단 도구의 끝점)
-    pub tcp: Pose,
+    pub servo_errors: [Option<u8>; 6],
+    /// 끝점 자세 (단 도구의 끝점). 여섯 관절을 다 읽었을 때만 있다 (링크와 플랜지도 같다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<Pose>,
     /// J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)
-    pub links: [Pose; 6],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<[Pose; 6]>,
     /// 플랜지 자세
-    pub flange: Pose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flange: Option<Pose>,
     /// 그리퍼. 없으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gripper: Option<GripperState>,
     /// 조그 상태
     pub jog: JogStatus,
+    /// 단 도구의 이름 (설치 설정)
+    pub tool: String,
+    /// 흐름이나 안전 상태의 까닭 (서보가 답하지 않음, 일어나지 못한 까닭, 멈춘 까닭)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// 링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)
     pub kinematics_hash: String,
 }
@@ -192,10 +206,12 @@ pub struct GripperState {
     /// 가려는 폭 [mm]
     pub target_mm: f64,
     pub grip: Grip,
-    /// 서보 부하 [%]
-    pub load_percent: f64,
+    /// 서보 부하 [%]. 읽지 못했으면 없다 (온도도 같다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_percent: Option<f64>,
     /// 서보 온도 [°C]
-    pub temp_c: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<i32>,
 }
 
 /// 그리퍼의 움직임 (0023).

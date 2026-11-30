@@ -1,0 +1,791 @@
+//! 명령 줄 도구 (docs/decisions/0047-controller-service.md의 9): 컨트롤러 서비스에 붙어 일어나기, 쉬러 가기, 끄기,
+//! 확인, 모드, 상태, 이동을 한다. PC는 게임패드를 읽지 못해서(0023의 8) 시뮬레이션의 서비스를 이것으로 쓴다.
+//!
+//!     cargo run -p horibot-client -- wake
+//!     cargo run -p horibot-client -- --url ws://hori1:5700/api state
+//!
+//! 움직이는 명령은 조종권을 받아 보내고, 끝날 때까지 이벤트를 보이며 기다린 뒤 조종권을 놓는다. 기다리는 동안
+//! Ctrl+C로 끊으면 컨트롤러가 팔을 세운다: 조종하던 연결이 끊기면 서고, 움직이던 중이었으면 보호 정지라 `recover`로
+//! 확인한다 (0047의 3).
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use horibot_api::{
+    Backend, ClientKind, CommandRef, Event, FaultCause, Frame, Grip, GripperGrasp, GripperOpen,
+    JogStatus, Mode, Motion, MoveJoint, MoveLine, Phase, ReplyCode, Safety, SetMode, SetSpeed,
+    State, StopCause, Target, ToController,
+};
+use horibot_client::{DEFAULT_URL, Finished, Robot, StateAt, code_name, end_of};
+
+const USAGE: &str = "\
+쓰는 법: horibot-remote [옵션] <명령> [값]
+
+명령:
+  state                         지금 상태를 한 번 보인다
+  watch                         이벤트와 상태를 계속 보인다 (Ctrl+C로 끝낸다)
+
+  움직이는 명령은 끝날 때까지 기다린다. 그 사이 Ctrl+C로 끊으면 팔이 서고 보호 정지가 된다 (recover로 확인한다)
+
+  wake                          일어나기: 점검하고 토크를 켜서 홈 자세로 간다. 준비가 될 때까지 기다린다
+  rest                          쉬러 가기: 쉬는 자세에 앉아 토크를 끈다
+  shutdown                      끄기: 쉬러 간 뒤 컨트롤러를 끈다 (시뮬레이션은 서비스만 끝난다)
+  recover                       확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다
+  mode <manual|auto>            모드를 바꾼다 (응용은 자동 모드에서만 움직인다)
+  move-joint <자세 | J1 … J6>    관절 이동: 이름 붙은 자세(home 등)나 관절 각 여섯 [°]
+  move-line <자세 | x y z>       직선 이동: 이름 붙은 자세나, 끝점을 지금 자리에서 옮길 거리 [mm] (방향은 그대로)
+  gripper open [폭]             그리퍼를 연다 (폭 [mm]을 주지 않으면 다 연다)
+  gripper grasp <폭>            그 폭 [mm]을 향해 닫아 잡는다
+  stop                          정지: 서고 줄을 비운다 (조종권 없이 된다)
+  speed <%>                     속도 비율 (1 ~ 100): 모든 이동과 조그의 빠르기에 곱한다
+
+옵션:
+  --url <주소>     컨트롤러 API. 기본 ws://127.0.0.1:5700/api (컨트롤러 파이는 ws://hori1:5700/api)
+  --name <이름>    조종권 주인으로 보일 이름. 기본 remote@<컴퓨터 이름>
+  --speed <값>     move-joint의 빠르기 [%] (기본 50), move-line의 끝점 빠르기 [mm/s] (기본은 로봇 설정)
+  --tool           move-line의 거리를 도구 좌표계로 본다 (기본은 베이스 좌표계)
+";
+
+/// move-joint의 기본 빠르기 [%]: 일어나기, 쉬러 가기와 같다 (0047)
+const DEFAULT_JOINT_SPEED: f64 = 50.0;
+/// 한 번 보는 상태를 기다리는 시간
+const STATE_WAIT: Duration = Duration::from_secs(3);
+/// 끄기 뒤 컨트롤러가 연결을 닫기를 기다리는 시간
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Command {
+    State,
+    Watch,
+    Wake,
+    Rest,
+    Shutdown,
+    Recover,
+    Mode(Mode),
+    MoveJoint(Target),
+    MoveLine(Target),
+    GripperOpen(Option<f64>),
+    GripperGrasp(f64),
+    Stop,
+    Speed(f64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Args {
+    url: String,
+    name: String,
+    speed: Option<f64>,
+    command: Command,
+}
+
+/// 명령이 끝나지 못한 까닭 (사람이 읽는 글).
+#[derive(Debug, Clone, PartialEq)]
+struct Failure(String);
+
+impl From<horibot_client::Error> for Failure {
+    fn from(error: horibot_client::Error) -> Self {
+        Failure(error.to_string())
+    }
+}
+
+/// 이 컴퓨터의 이름 (기본 손님 이름).
+fn host() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|text| text.trim().to_owned())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "pc".to_owned())
+}
+
+fn number(text: &str, what: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("{what}은 수다: {text}"))
+}
+
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut url = DEFAULT_URL.to_owned();
+    let mut name = None;
+    let mut speed = None;
+    let mut tool = false;
+    let mut words: Vec<String> = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--url" => url = args.next().ok_or("--url 뒤에 주소가 없다")?,
+            "--name" => name = Some(args.next().ok_or("--name 뒤에 이름이 없다")?),
+            "--speed" => {
+                let text = args.next().ok_or("--speed 뒤에 값이 없다")?;
+                speed = Some(number(&text, "빠르기")?);
+            }
+            "--tool" => tool = true,
+            "-h" | "--help" => return Err(String::new()),
+            // 음수(-30)는 값이다
+            other if other.starts_with("--") => return Err(format!("모르는 옵션이다: {other}")),
+            _ => words.push(arg),
+        }
+    }
+    let (first, rest) = words.split_first().ok_or("명령이 없다")?;
+    let values: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let none = |command: Command| {
+        if values.is_empty() {
+            Ok(command)
+        } else {
+            Err(format!("{first} 뒤에는 값이 없다: {}", values.join(" ")))
+        }
+    };
+    let command = match first.as_str() {
+        "state" => none(Command::State)?,
+        "watch" => none(Command::Watch)?,
+        "wake" => none(Command::Wake)?,
+        "rest" => none(Command::Rest)?,
+        "shutdown" => none(Command::Shutdown)?,
+        "recover" => none(Command::Recover)?,
+        "stop" => none(Command::Stop)?,
+        "mode" => match values.as_slice() {
+            ["manual"] => Command::Mode(Mode::Manual),
+            ["auto"] => Command::Mode(Mode::Auto),
+            _ => return Err("mode 뒤에는 manual이나 auto다".to_owned()),
+        },
+        "speed" => match values.as_slice() {
+            [percent] => Command::Speed(number(percent, "속도 비율")?),
+            _ => return Err("speed 뒤에는 속도 비율 [%] 하나다".to_owned()),
+        },
+        "move-joint" => Command::MoveJoint(match values.as_slice() {
+            [pose] if pose.parse::<f64>().is_err() => Target::Named {
+                name: (*pose).to_owned(),
+            },
+            angles if angles.len() == 6 => {
+                let mut q_deg = [0.0; 6];
+                for (slot, text) in q_deg.iter_mut().zip(angles) {
+                    *slot = number(text, "관절 각")?;
+                }
+                Target::Joints { q_deg }
+            }
+            _ => {
+                return Err("move-joint 뒤에는 자세 이름 하나나 관절 각 여섯 [°]이다".to_owned());
+            }
+        }),
+        "move-line" => Command::MoveLine(match values.as_slice() {
+            [pose] if pose.parse::<f64>().is_err() => Target::Named {
+                name: (*pose).to_owned(),
+            },
+            [x, y, z] => Target::Offset {
+                frame: if tool { Frame::Tool } else { Frame::Base },
+                offset_mm: [number(x, "거리")?, number(y, "거리")?, number(z, "거리")?],
+            },
+            _ => {
+                return Err("move-line 뒤에는 자세 이름 하나나 옮길 거리 x y z [mm]다".to_owned());
+            }
+        }),
+        "gripper" => match values.as_slice() {
+            ["open"] => Command::GripperOpen(None),
+            ["open", width] => Command::GripperOpen(Some(number(width, "폭")?)),
+            ["grasp", width] => Command::GripperGrasp(number(width, "폭")?),
+            _ => return Err("gripper 뒤에는 open [폭]이나 grasp <폭>이다".to_owned()),
+        },
+        other => return Err(format!("모르는 명령이다: {other}")),
+    };
+    if tool && !matches!(command, Command::MoveLine(Target::Offset { .. })) {
+        return Err("--tool은 move-line에서 거리를 줄 때만 쓴다".to_owned());
+    }
+    if speed.is_some() && !matches!(command, Command::MoveJoint(_) | Command::MoveLine(_)) {
+        return Err("--speed는 move-joint와 move-line에서만 쓴다".to_owned());
+    }
+    Ok(Args {
+        url,
+        name: name.unwrap_or_else(|| format!("remote@{}", host())),
+        speed,
+        command,
+    })
+}
+
+fn main() -> ExitCode {
+    let args = match parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(error) => {
+            if !error.is_empty() {
+                eprintln!("{error}\n");
+            }
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("오류: 실행기를 만들지 못했다: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(args)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure(error)) => {
+            eprintln!("오류: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(args: Args) -> Result<(), Failure> {
+    let mut robot = Robot::connect(&args.url, ClientKind::Tool, &args.name).await?;
+    let welcome = robot.welcome();
+    println!(
+        "{} ({}, 도구 {}): 연결 {}",
+        welcome.robot,
+        match welcome.backend {
+            Backend::Real => "실물",
+            Backend::Sim => "시뮬레이션",
+        },
+        welcome.tool,
+        welcome.session
+    );
+    let result = match args.command.clone() {
+        Command::State => show_state(&mut robot).await,
+        Command::Watch => watch(&robot).await,
+        Command::Wake => wake(&mut robot).await,
+        Command::Rest => rest(&mut robot).await,
+        Command::Shutdown => shutdown(&mut robot).await,
+        Command::Recover => {
+            robot.command(ToController::Recover).await?;
+            println!("확인했다: 준비로 돌아왔다");
+            Ok(())
+        }
+        Command::Mode(mode) => {
+            robot
+                .command(ToController::SetMode(SetMode { mode }))
+                .await?;
+            println!("모드: {}", mode_name(mode));
+            Ok(())
+        }
+        Command::Stop => {
+            robot.command(ToController::Stop).await?;
+            println!("정지했다 (줄을 비우고 조종권을 풀었다)");
+            Ok(())
+        }
+        Command::Speed(percent) => {
+            with_control(&mut robot, async |robot: &mut Robot| {
+                robot
+                    .command(ToController::SetSpeed(SetSpeed { percent }))
+                    .await?;
+                println!("속도 비율: {percent} %");
+                Ok(())
+            })
+            .await
+        }
+        Command::MoveJoint(to) => {
+            let speed_percent = Some(args.speed.unwrap_or(DEFAULT_JOINT_SPEED));
+            let command = ToController::MoveJoint(MoveJoint { to, speed_percent });
+            with_control(&mut robot, async |robot: &mut Robot| {
+                run_motion(robot, command).await
+            })
+            .await
+        }
+        Command::MoveLine(to) => {
+            let command = ToController::MoveLine(MoveLine {
+                to,
+                speed_mm_s: args.speed,
+            });
+            with_control(&mut robot, async |robot: &mut Robot| {
+                run_motion(robot, command).await
+            })
+            .await
+        }
+        Command::GripperOpen(width_mm) => {
+            let command = ToController::GripperOpen(GripperOpen {
+                width_mm,
+                queued: false,
+            });
+            with_control(&mut robot, async |robot: &mut Robot| {
+                run_motion(robot, command).await
+            })
+            .await
+        }
+        Command::GripperGrasp(width_mm) => {
+            let command = ToController::GripperGrasp(GripperGrasp {
+                width_mm,
+                queued: false,
+            });
+            with_control(&mut robot, async |robot: &mut Robot| {
+                run_motion(robot, command).await
+            })
+            .await
+        }
+    };
+    robot.close().await;
+    result
+}
+
+/// 조종권을 받아 `work`를 하고 놓는다 (못 끝내도 놓는다).
+async fn with_control(
+    robot: &mut Robot,
+    work: impl AsyncFnOnce(&mut Robot) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    robot.command(ToController::TakeControl).await?;
+    let result = work(robot).await;
+    if robot.closed().is_none() {
+        let _ = robot.request(ToController::ReleaseControl).await;
+    }
+    result
+}
+
+/// 이벤트를 보이며 `check`가 끝을 낼 때까지 기다린다.
+async fn until(
+    robot: &mut Robot,
+    check: impl Fn(&Event) -> Option<Result<(), String>>,
+) -> Result<(), Failure> {
+    loop {
+        let event = robot.next_event().await?;
+        println!("  {}", describe(&event));
+        if let Some(done) = check(&event) {
+            return done.map_err(Failure);
+        }
+    }
+}
+
+/// 이동이나 그리퍼 명령을 보내고 끝날 때까지 기다린다.
+async fn run_motion(robot: &mut Robot, command: ToController) -> Result<(), Failure> {
+    let (id, reply) = robot.request(command).await?;
+    if reply.code != ReplyCode::Ok {
+        return Err(Failure(format!(
+            "{} ({})",
+            reply.detail.unwrap_or_default(),
+            code_name(reply.code)
+        )));
+    }
+    match reply.detail {
+        Some(detail) => println!("줄에 넣었다: {detail}"),
+        None => println!("줄에 넣었다"),
+    }
+    let command = CommandRef {
+        session: robot.session(),
+        id,
+    };
+    until(robot, |event| {
+        end_of(event, command).map(|finished| match finished {
+            Finished::Done | Finished::Gripper { .. } => Ok(()),
+            Finished::Failed(why) => Err(why),
+            Finished::Cancelled => Err("시작하지 않고 버렸다".to_owned()),
+        })
+    })
+    .await
+}
+
+/// 흐름을 끝내지 못하게 하는 이벤트 (보호 정지, 고장).
+fn tripped(event: &Event) -> Option<Result<(), String>> {
+    match event {
+        Event::ProtectiveStop { detail, .. } | Event::Fault { detail, .. } => {
+            Some(Err(detail.clone()))
+        }
+        _ => None,
+    }
+}
+
+async fn wake(robot: &mut Robot) -> Result<(), Failure> {
+    with_control(robot, async |robot: &mut Robot| {
+        robot.command(ToController::Wake).await?;
+        println!("일어나는 중: 점검을 마치고 토크를 켰다. 홈 자세로 간다");
+        until(robot, |event| match event {
+            Event::PhaseChanged {
+                phase: Phase::Ready,
+                ..
+            } => Some(Ok(())),
+            Event::PhaseChanged {
+                phase: Phase::Off,
+                detail,
+            } => Some(Err(detail
+                .clone()
+                .unwrap_or_else(|| "꺼짐으로 돌아갔다".to_owned()))),
+            other => tripped(other),
+        })
+        .await?;
+        println!("준비: 홈 자세에서 버틴다");
+        Ok(())
+    })
+    .await
+}
+
+async fn rest(robot: &mut Robot) -> Result<(), Failure> {
+    with_control(robot, async |robot: &mut Robot| {
+        // 길을 고른 뒤에 답한다
+        robot.command(ToController::Rest).await?;
+        println!("쉬러 가는 중");
+        until(robot, |event| match event {
+            Event::PhaseChanged {
+                phase: Phase::Off, ..
+            } => Some(Ok(())),
+            Event::PhaseChanged {
+                phase: Phase::Ready,
+                detail,
+            } => Some(Err(detail
+                .clone()
+                .unwrap_or_else(|| "쉬러 가지 못하고 준비로 돌아왔다".to_owned()))),
+            other => tripped(other),
+        })
+        .await?;
+        println!("꺼짐: 쉬는 자세에 앉아 토크를 껐다");
+        Ok(())
+    })
+    .await
+}
+
+async fn shutdown(robot: &mut Robot) -> Result<(), Failure> {
+    // 끄기는 사람 쪽이 보내면 조종권을 스스로 가져간다
+    robot.command(ToController::Shutdown).await?;
+    println!("끄는 중: 쉬러 가서 토크를 끈 뒤 컨트롤러를 끈다");
+    until(robot, |event| match event {
+        Event::PhaseChanged {
+            phase: Phase::ShuttingDown,
+            ..
+        } => Some(Ok(())),
+        Event::PhaseChanged {
+            phase: Phase::Ready,
+            detail,
+        } => Some(Err(detail
+            .clone()
+            .unwrap_or_else(|| "쉬러 가지 못하고 준비로 돌아왔다".to_owned()))),
+        other => tripped(other),
+    })
+    .await?;
+    // 서비스가 끝나며 연결을 닫는다
+    let _ = tokio::time::timeout(SHUTDOWN_WAIT, async {
+        while robot.next_event().await.is_ok() {}
+    })
+    .await;
+    match robot.welcome().backend {
+        Backend::Sim => println!("서비스가 끝났다 (시뮬레이션은 컨트롤러만 끝난다)"),
+        Backend::Real => {
+            println!("컨트롤러가 끝났다. 파이가 꺼지면 서보 전원의 + 플러그를 빼고 멀티탭을 끈다")
+        }
+    }
+    Ok(())
+}
+
+async fn show_state(robot: &mut Robot) -> Result<(), Failure> {
+    robot.subscribe(10.0).await?;
+    let state = tokio::time::timeout(STATE_WAIT, robot.next_state())
+        .await
+        .map_err(|_| Failure("상태가 오지 않았다".to_owned()))??;
+    print!("{}", state_text(&state));
+    Ok(())
+}
+
+async fn watch(robot: &Robot) -> Result<(), Failure> {
+    let mut events = robot.events();
+    let mut states = robot.states();
+    robot.subscribe(1.0).await?;
+    println!("이벤트와 상태를 보인다 (Ctrl+C로 끝낸다)");
+    let mut last = String::new();
+    // 연결이 닫히면 (서비스를 끝냈을 때 등) 까닭을 보이고 끝낸다
+    let closed = |robot: &Robot| {
+        println!(
+            "{}",
+            robot.closed().unwrap_or_else(|| "연결이 끊겼다".to_owned())
+        );
+        Ok(())
+    };
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => println!("{}", describe(&event)),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return closed(robot),
+            },
+            changed = states.changed() => {
+                if changed.is_err() {
+                    return closed(robot);
+                }
+                let state: Option<Arc<StateAt>> = states.borrow_and_update().clone();
+                if let Some(state) = state {
+                    let line = summary(&state.state);
+                    if line != last {
+                        println!("{line}");
+                        last = line;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Off => "꺼짐",
+        Phase::Waking => "일어나는 중",
+        Phase::Ready => "준비",
+        Phase::Resting => "쉬러 가는 중",
+        Phase::ShuttingDown => "끄는 중",
+    }
+}
+
+fn safety_name(safety: Safety) -> &'static str {
+    match safety {
+        Safety::Normal => "정상",
+        Safety::Stopped => "보호 정지",
+        Safety::Fault => "고장",
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Manual => "수동",
+        Mode::Auto => "자동",
+    }
+}
+
+fn motion_name(motion: Motion) -> &'static str {
+    match motion {
+        Motion::Still => "서 있다",
+        Motion::Moving => "움직인다",
+        Motion::Paused => "멈춤",
+        Motion::Stopping => "서는 중",
+        Motion::Jogging => "조그 중",
+    }
+}
+
+fn kind_name(kind: ClientKind) -> &'static str {
+    match kind {
+        ClientKind::Pendant => "펜던트",
+        ClientKind::Gamepad => "게임패드",
+        ClientKind::RobotModule => "로봇 모듈",
+        ClientKind::Script => "순서 파일",
+        ClientKind::Tool => "명령 줄 도구",
+        ClientKind::Test => "시험",
+    }
+}
+
+fn joint_text(joint: Option<u8>) -> String {
+    match joint {
+        Some(7) => ", 그리퍼".to_owned(),
+        Some(k) => format!(", J{k}"),
+        None => String::new(),
+    }
+}
+
+/// 이벤트 한 줄.
+fn describe(event: &Event) -> String {
+    match event {
+        Event::Done { command } => format!("끝났다 (명령 {})", command.id),
+        Event::GripperDone {
+            grasped, width_mm, ..
+        } => format!(
+            "그리퍼가 섰다: {} ({width_mm:.1} mm)",
+            if *grasped {
+                "잡았다"
+            } else {
+                "가려던 폭에 닿았다"
+            }
+        ),
+        Event::Failed { detail, .. } => format!("끝내지 못했다: {detail}"),
+        Event::Cancelled { command } => format!("시작하지 않고 버렸다 (명령 {})", command.id),
+        Event::ProtectiveStop {
+            cause,
+            joint,
+            detail,
+        } => format!(
+            "보호 정지 ({}{}): {detail}",
+            match cause {
+                StopCause::Collision => "부딪힘",
+                StopCause::Overheat => "과열",
+                StopCause::Disconnected => "연결 끊김",
+                StopCause::Other => "그 밖",
+            },
+            joint_text(*joint)
+        ),
+        Event::Fault {
+            cause,
+            joint,
+            detail,
+        } => format!(
+            "고장 ({}{}): {detail}",
+            match cause {
+                FaultCause::ServoProtection => "서보 보호",
+                FaultCause::TorqueLost => "토크 꺼짐",
+                FaultCause::Comms => "통신",
+                FaultCause::Loop => "실행 루프",
+                FaultCause::Other => "그 밖",
+            },
+            joint_text(*joint)
+        ),
+        Event::Recovered { by } => format!("확인으로 준비로 돌아왔다 ({})", by.name),
+        Event::ControlChanged { owner } => match owner {
+            Some(owner) => format!("조종권: {} ({})", owner.name, kind_name(owner.kind)),
+            None => "조종권: 없음".to_owned(),
+        },
+        Event::ModeChanged { mode } => format!("모드: {}", mode_name(*mode)),
+        Event::PhaseChanged { phase, detail } => match detail {
+            Some(detail) => format!("흐름: {} ({detail})", phase_name(*phase)),
+            None => format!("흐름: {}", phase_name(*phase)),
+        },
+        Event::Warning { detail, .. } => format!("알림: {detail}"),
+    }
+}
+
+/// 상태 한 줄 (watch).
+fn summary(state: &State) -> String {
+    let mut line = format!(
+        "{} · {} · {} · {}",
+        phase_name(state.phase),
+        safety_name(state.safety),
+        mode_name(state.mode),
+        motion_name(state.motion)
+    );
+    if let Some(tcp) = &state.tcp {
+        line.push_str(&format!(
+            " · 끝점 {:.1}, {:.1}, {:.1} mm",
+            tcp.xyz_mm[0], tcp.xyz_mm[1], tcp.xyz_mm[2]
+        ));
+    }
+    if let Some(note) = &state.note {
+        line.push_str(&format!(" · {note}"));
+    }
+    line
+}
+
+fn jog_text(jog: &JogStatus) -> String {
+    format!("{:?} {:?} {:?}", jog.kind, jog.frame, jog.mode).to_lowercase()
+}
+
+/// 상태 (state).
+fn state_text(at: &StateAt) -> String {
+    let state = &at.state;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "흐름 {} · 안전 {} · 모드 {} · 움직임 {} · 속도 비율 {:.0} % · 줄 {}\n",
+        phase_name(state.phase),
+        safety_name(state.safety),
+        mode_name(state.mode),
+        motion_name(state.motion),
+        state.speed_percent,
+        state.queued
+    ));
+    out.push_str(&format!(
+        "조종권     {}\n",
+        state.control.as_ref().map_or_else(
+            || "없음".to_owned(),
+            |owner| format!("{} ({})", owner.name, kind_name(owner.kind))
+        )
+    ));
+    let angles: Vec<String> = state
+        .q_deg
+        .iter()
+        .enumerate()
+        .map(|(k, q)| match q {
+            Some(q) => format!("J{} {q:.1}", k + 1),
+            None => format!("J{} -", k + 1),
+        })
+        .collect();
+    out.push_str(&format!("관절 각 [°] {}\n", angles.join("  ")));
+    if let Some(tcp) = &state.tcp {
+        out.push_str(&format!(
+            "끝점 [mm]  x {:.1}  y {:.1}  z {:.1}\n",
+            tcp.xyz_mm[0], tcp.xyz_mm[1], tcp.xyz_mm[2]
+        ));
+    }
+    let temps: Vec<String> = state
+        .temp_c
+        .iter()
+        .map(|t| t.map_or_else(|| "-".to_owned(), |t| t.to_string()))
+        .collect();
+    out.push_str(&format!("온도 [°C]  {}\n", temps.join(" ")));
+    if let Some(gripper) = &state.gripper {
+        out.push_str(&format!(
+            "그리퍼     {:.1} mm ({})\n",
+            gripper.width_mm,
+            match gripper.grip {
+                Grip::Idle => "기다림",
+                Grip::Moving => "움직임",
+                Grip::Reached => "닿음",
+                Grip::Grasped => "잡음",
+            }
+        ));
+    }
+    out.push_str(&format!("도구       {}\n", state.tool));
+    out.push_str(&format!("조그       {}\n", jog_text(&state.jog)));
+    if let Some(note) = &state.note {
+        out.push_str(&format!("까닭       {note}\n"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(text: &str) -> Result<Args, String> {
+        parse(text.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn commands_parse() {
+        assert_eq!(args("wake").unwrap().command, Command::Wake);
+        assert_eq!(args("wake").unwrap().url, DEFAULT_URL);
+        let parsed = args("--url ws://hori1:5700/api --name 시험 state").unwrap();
+        assert_eq!(parsed.url, "ws://hori1:5700/api");
+        assert_eq!(parsed.name, "시험");
+        assert_eq!(parsed.command, Command::State);
+        assert_eq!(
+            args("mode auto").unwrap().command,
+            Command::Mode(Mode::Auto)
+        );
+        assert_eq!(args("speed 30").unwrap().command, Command::Speed(30.0));
+        assert_eq!(
+            args("gripper open").unwrap().command,
+            Command::GripperOpen(None)
+        );
+        assert_eq!(
+            args("gripper grasp 12.5").unwrap().command,
+            Command::GripperGrasp(12.5)
+        );
+    }
+
+    #[test]
+    fn moves_take_names_angles_and_offsets() {
+        assert_eq!(
+            args("move-joint home").unwrap().command,
+            Command::MoveJoint(Target::Named {
+                name: "home".to_owned()
+            })
+        );
+        // 음수는 옵션이 아니라 값이다
+        assert_eq!(
+            args("move-joint 0 -30 100 20 90 0").unwrap().command,
+            Command::MoveJoint(Target::Joints {
+                q_deg: [0.0, -30.0, 100.0, 20.0, 90.0, 0.0]
+            })
+        );
+        let line = args("move-line 0 0 30 --tool --speed 20").unwrap();
+        assert_eq!(
+            line.command,
+            Command::MoveLine(Target::Offset {
+                frame: Frame::Tool,
+                offset_mm: [0.0, 0.0, 30.0]
+            })
+        );
+        assert_eq!(line.speed, Some(20.0));
+        assert!(args("move-joint 1 2 3").is_err());
+        assert!(args("move-line 1 2").is_err());
+    }
+
+    #[test]
+    fn mistakes_are_refused() {
+        assert!(args("").is_err());
+        assert!(args("fly").is_err());
+        assert!(args("wake now").is_err());
+        assert!(args("mode fast").is_err());
+        assert!(args("--tool wake").is_err());
+        assert!(args("--speed 50 rest").is_err());
+        assert!(args("move-joint home --frobnicate").is_err());
+        assert_eq!(args("--help"), Err(String::new()));
+    }
+}

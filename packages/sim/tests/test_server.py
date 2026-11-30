@@ -133,6 +133,19 @@ def test_arm_falls_when_torque_is_off_or_too_weak(ask: Ask) -> None:
     assert abs(after - before) > 0.05 or abs(after) > 1.0  # 힘이 없으면 계속 떨어진다
 
 
+def test_arm_rests_when_every_servo_is_off(ask: Ask) -> None:
+    """토크가 모두 꺼지면 받침에 앉아 있다고 보고 세워 둔다 (모델에는 받침과 책상의 닿음이 없다). 시간은 간다."""
+    enable(ask, 3, 2048)
+    enable(ask, 2, TILT)
+    run(ask, 300)
+    ask(op="write", id=2, register="torque_enable", value=0)
+    ask(op="write", id=3, register="torque_enable", value=0)
+    before = ask(op="state")["angles"]
+    reply = run(ask, 100)
+    assert ask(op="state")["angles"] == before
+    assert math.isclose(reply["time"], 4.0, abs_tol=1e-9)
+
+
 def test_power_cycle_resets_ram(ask: Ask) -> None:
     enable(ask, 2, TILT)
     ask(op="write_trial", id=2, values=[["position_offset", 100]])

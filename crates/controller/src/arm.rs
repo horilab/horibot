@@ -112,6 +112,8 @@ pub struct View {
     pub running: Option<CommandRef>,
     /// 줄에서 기다리는 명령 수 (계획을 기다리는 것 포함)
     pub queued: usize,
+    /// 토크가 켜져 있다 (실행 루프가 돈다)
+    pub torque_on: bool,
     /// 서보가 읽은 관절 각 [rad] (모르면 수가 아니다)
     pub q: [f64; 6],
     /// 실행 루프가 따르는 목표 [rad] (꺼짐이면 읽은 각)
@@ -597,6 +599,36 @@ impl<B: ServoBus> Arm<B> {
         self.mode
     }
 
+    /// 토크가 켜져 있다 (실행 루프가 돈다).
+    pub fn torque_on(&self) -> bool {
+        matches!(self.power, Power::On(_))
+    }
+
+    /// 팔이 서 있다 (토크가 꺼졌거나 버틴다): 움직이거나, 감속하거나, 조그하는 중이 아니다.
+    pub fn still(&self) -> bool {
+        !matches!(
+            self.motion(),
+            Motion::Moving | Motion::Stopping | Motion::Jogging
+        )
+    }
+
+    /// 서보 버스가 시뮬레이션이면 그 시간 [s] (API 메시지의 시각, `horibot-api`의 봉투). 실물이면 없다.
+    pub fn sim_time(&self) -> Option<f64> {
+        match &self.power {
+            Power::On(run) => run.joints().bus().sim_time(),
+            Power::Off(joints) => joints.bus().sim_time(),
+            Power::Bus(bus) => bus.sim_time(),
+            Power::Taken => None,
+        }
+    }
+
+    /// 서비스를 멈춘다 (SIGTERM, Ctrl+C): 하던 움직임을 감속해 세우고, 줄과 흐름을 버리고, 조종권을 푼다. 토크는 켠
+    /// 채 둔다: 다시 뜬 서비스가 이어받는다 (0047의 2).
+    pub fn stop_for_exit(&mut self) {
+        self.halt("서비스를 멈춘다");
+        self.set_control(None);
+    }
+
     /// 상태로 낼 날 값.
     pub fn view(&self) -> View {
         let mut q = [f64::NAN; 6];
@@ -646,6 +678,7 @@ impl<B: ServoBus> Arm<B> {
             mode: self.mode,
             control: self.control.clone(),
             speed: self.speed,
+            torque_on: self.torque_on(),
             running: self.running.as_ref().and_then(|running| running.cmd),
             queued: self.queue.len() + self.waiting.len() + usize::from(self.planning.is_some()),
             q,

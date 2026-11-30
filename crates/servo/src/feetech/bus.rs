@@ -718,6 +718,11 @@ pub trait ServoBus {
     fn stats(&self) -> &BTreeMap<u8, LinkStats>;
     /// 기다린다.
     fn pause(&mut self, duration: Duration);
+    /// 시뮬레이션 시간 [s]. 실물 버스는 없다. 컨트롤러는 시뮬레이션에서 API 메시지의 시각을 이 시계로 낸다
+    /// (`horibot-api`의 봉투, docs/decisions/0047-controller-service.md).
+    fn sim_time(&self) -> Option<f64> {
+        None
+    }
 }
 
 impl<P: Port> ServoBus for Bus<P> {

@@ -8,7 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# API 서버 (docs/decisions/0047-controller-service.md의 10): 웹소켓과 나중의 펜던트 화면 파일을 한 포트로 낸다
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# API 서버가 웹소켓을 보내는 쪽과 받는 쪽으로 나눈다
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 # 메시지 타입의 원본 (docs/decisions/0044-controller-structure.md의 2): 동작 층이 명령, 답, 이벤트를 그대로 쓴다
 horibot-api = { version = "0.1.0", path = "../api" }
 horibot-servo = { version = "0.1.0", path = "../servo" }
@@ -19,6 +23,14 @@ serde_json = "1.0.154"
 # 설정 지문 (docs/decisions/0047-controller-service.md의 10): Python hashlib과 같은 SHA-256
 sha2 = "0.11.1"
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
+# API 서버의 실행기 (0047의 10): API 스레드 하나에서 돈다
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# 서비스의 통합 시험은 로봇 모듈과 같은 클라이언트로 붙는다 (0023의 4)
+horibot-client = { version = "0.1.0", path = "../client" }
+# API 서버 시험에서 클라이언트가 보내지 않는 틀린 메시지(다른 판의 인사 등)를 손으로 보낸다
+tokio-tungstenite = "0.29.0"
 
 [lints]
 workspace = true

@@ -8,6 +8,9 @@
   그 각에서 시작한다: 시험 순서의 시작 자세(예: 쉬는 자세)에서 실물과 같은 길로 움직여 본다 (0034).
 - 토크가 켜진 서보는 목표(각도 한계 안으로 자른 값)로 가는 위치 액추에이터이고, 힘은 토크 한도만큼이다.
   토크가 꺼지면 힘이 없고 기어의 감쇠와 마찰만 남는다.
+- 토크가 모두 꺼지면 팔은 쉬는 자세의 받침에 앉아 있다고 보고 세워 둔다 (시간은 간다). 이 모델에는 받침과 책상의
+  닿음이 없어서, 그대로 두면 토크가 꺼진 팔이 책상을 뚫고 떨어진다. 컨트롤러 서비스는 꺼짐에서 서보를 읽으며
+  기다린다 (0047). 하나라도 켜져 있으면 물리를 돌린다: 토크가 꺼진 관절은 떨어진다.
 - 강성, 감쇠, 기어 마찰은 어림이다. 강성은 STS3250이 20 kg·cm에 1.23° 처진다는 다른 사람의 값(0012)에서 잡아
   멈춤 토크에 비례시킨다. 다 만든 팔에서 잰 처짐으로 맞춘다.
 - 로봇 모델은 설계가 쓴 MJCF 파일이다 (`uv run python -m horibot_design.mjcf`: 막대 모양에 팔 검토 모델의 링크
@@ -178,8 +181,13 @@ class World:
         """서보 레지스터로 액추에이터를 정하고, 한 주기만큼 물리를 진행한 뒤 레지스터를 고친다."""
         for servo in self.servos.values():
             self._drive(servo)
-        for _ in range(self.substeps):
-            mujoco.mj_step(self.model, self.data)
+        if any(servo.regs["torque_enable"] == 1 for servo in self.servos.values()):
+            for _ in range(self.substeps):
+                mujoco.mj_step(self.model, self.data)
+        else:
+            # 토크가 모두 꺼졌다: 받침에 앉아 있다고 보고 세워 둔다 (모듈 설명)
+            self.data.qvel[:] = 0.0
+            mujoco.mj_forward(self.model, self.data)
         self.time += self.substeps * self.model.opt.timestep
         self._read_back()
         self._apply_heats()

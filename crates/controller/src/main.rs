@@ -13,6 +13,7 @@
 //!     cargo run -p horibot-controller -- run --script <파일> --port COM5 [--yes]
 //!     cargo run -p horibot-controller -- run --script <파일> --sim 127.0.0.1:5600 --yes
 //!     horibot-controller selfcheck                                    (컨트롤러 파이: 판과 실행 환경)
+//!     cargo run -p horibot-controller -- serve --sim 127.0.0.1:5600    (컨트롤러 서비스, 0047)
 //!
 //! 컨트롤러 파이(리눅스)에서 실물 서보로 `run`을 돌리면 실행 루프 스레드를 코어 3에 묶고 SCHED_FIFO 80으로
 //! 돌리며 메모리를 잠근다. 기록은 다른 코어의 낮은 우선순위 스레드가 쓴다 (0026의 2, 5).
@@ -20,6 +21,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -33,16 +35,18 @@ use horibot_controller::bus_timing;
 use horibot_controller::check::{
     self, BENCH_RANGE, Check, Console, SPARE_IDS, STEPS, Terminal, WallClock,
 };
-use horibot_controller::collision::{Fingers, Model};
+use horibot_controller::collision::{self, Fingers, Model};
 use horibot_controller::gamepad::{Buzz, Gamepad, PadShared, PadState, Press};
 use horibot_controller::installation::{self, Installation};
-use horibot_controller::jog::{Guard, JogKit};
+use horibot_controller::jog::JogKit;
 use horibot_controller::joints::{BENCH_CAPS, Caps, Joints, Servo, Snapshot};
 use horibot_controller::prepare::{self, Change};
 use horibot_controller::record::{self, Log};
 use horibot_controller::rt;
 use horibot_controller::runloop::{Mode, RunLoop};
 use horibot_controller::runner::{Runner, Script, Status, Step};
+use horibot_controller::server;
+use horibot_controller::service::{Config, Service};
 use horibot_controller::settings::{Direction, GRIPPER_NAME, JOINT_NAMES, Joint, Settings};
 use horibot_controller::system::{self, Environment, LoopThread};
 use horibot_controller::trial::{self, Trials};
@@ -83,6 +87,12 @@ const USAGE: &str = "\
                       잠근 채 0으로 바꿔 한 번 더 잰다). 리눅스에서는 실행 루프처럼 실시간으로 잰다
   selfcheck           판(커밋), 로봇 설정, 설치 설정, 실행 환경(부팅 인자, 클럭 정책, 시각, 실시간 설정), 서보
                       어댑터 경로를 보여 준다. 로봇 설정이나 설치 설정을 읽지 못하면 실패한다. 서보에 닿지 않는다
+  serve               컨트롤러 서비스: 늘 돌며 API 서버(웹소켓, --listen)로 손님을 받고, 컨트롤러 파이에서는
+                      게임패드도 읽는다 (0047). 꺼짐(토크 꺼짐)에서 시작해 서보를 읽기만 하고, 일어나기·쉬러
+                      가기·끄기와 이동은 손님(명령 줄 도구 horibot-remote, 게임패드)이 시킨다. 토크가 켜진 팔을
+                      만나면 이어받아 버틴다. --port(서보)나 --sim(시뮬레이션, 쉬는 자세에서 시작한다)에 붙는다.
+                      끄기를 마치면 끝난다. 리눅스에서 Ctrl+C나 SIGTERM을 받으면 움직임을 감속해 세우고 토크를
+                      켠 채 끝낸다 (다시 띄우면 이어받는다)
 
 옵션:
   --settings <파일>   로봇 설정 파일. 기본 data/robot.toml (레포 루트에서 돌릴 때)
@@ -98,8 +108,11 @@ const USAGE: &str = "\
   --records <폴더>    기록 폴더. 기본 records (그 아래 servo/, run/에 쓴다)
   --direction <1|-1>  영점을 잴 때 방향을 재지 않고 이 값을 쓴다 (zero)
   --script <파일>     시험 순서 (run). 쓰는 법은 crates/controller/src/runner.rs
-  --sim <주소>        서보 대신 시뮬레이션 서버에 붙는다 (run, 예: 127.0.0.1:5600)
-  --no-realtime       리눅스에서도 실행 루프를 보통 스레드로 돌린다 (run, timing. 실시간 설정이 안 걸릴 때만)
+  --sim <주소>        서보 대신 시뮬레이션 서버에 붙는다 (run, serve, 예: 127.0.0.1:5600)
+  --no-realtime       리눅스에서도 실행 루프를 보통 스레드로 돌린다 (run, timing, serve. 실시간 설정이 안 걸릴
+                      때만)
+  --listen <주소>     API 서버의 주소 (serve, 기본 127.0.0.1:5700. 집 랜의 다른 컴퓨터가 붙으려면 0.0.0.0:5700)
+  --auto              자동 모드로 시작한다 (serve --sim에서만: 사람이 없는 판)
   --no-collision      부딪힘 검사를 끈다 (run. 팔을 다 조립하지 않은 시험대처럼 형상이 실물과 다를 때만.
                       기록에 남는다)
   --hold-max <초>     순서의 버티기를 이 시간까지로 줄인다 (run --sim에서만. 시뮬레이션은 온도를 흉내 내지
@@ -130,6 +143,7 @@ enum Command {
     Run,
     Timing,
     SelfCheck,
+    Serve,
 }
 
 #[derive(Debug)]
@@ -155,6 +169,10 @@ struct Options {
     count: Option<usize>,
     /// --trial로 준 시험 값 (읽기는 순서를 읽은 뒤에 한다: 순서의 관절이 있어야 한다)
     trials: Vec<String>,
+    /// API 서버의 주소 (serve)
+    listen: Option<SocketAddr>,
+    /// 자동 모드로 시작한다 (serve --sim)
+    auto: bool,
 }
 
 impl Options {
@@ -195,6 +213,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         no_gamepad: false,
         count: None,
         trials: Vec::new(),
+        listen: None,
+        auto: false,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -282,6 +302,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                         .ok_or_else(|| format!("횟수는 1 이상의 수다: {text}"))?,
                 );
             }
+            "--listen" => {
+                let text = args.next().ok_or("--listen 뒤에 주소가 없다")?;
+                options.listen =
+                    Some(text.parse().map_err(|_| {
+                        format!("--listen은 주소:포트다 (예: 0.0.0.0:5700): {text}")
+                    })?);
+            }
+            "--auto" => options.auto = true,
             "-h" | "--help" => return Err(String::new()),
             name if command.is_none() && !name.starts_with('-') => {
                 command = Some(match name {
@@ -294,6 +322,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                     "run" => Command::Run,
                     "timing" => Command::Timing,
                     "selfcheck" => Command::SelfCheck,
+                    "serve" => Command::Serve,
                     other => return Err(format!("모르는 명령이다: {other}")),
                 })
             }
@@ -324,6 +353,18 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         if options.port.is_some() == options.sim.is_some() {
             return Err("run은 --port(서보)나 --sim(시뮬레이션) 가운데 하나에 붙는다".to_owned());
         }
+    }
+    if options.command == Command::Serve && options.port.is_some() == options.sim.is_some() {
+        return Err("serve는 --port(서보)나 --sim(시뮬레이션) 가운데 하나에 붙는다".to_owned());
+    }
+    if options.listen.is_some() && options.command != Command::Serve {
+        return Err("--listen은 serve에서만 쓴다".to_owned());
+    }
+    if options.auto && (options.command != Command::Serve || options.sim.is_none()) {
+        return Err(
+            "--auto는 serve --sim에서만 쓴다 (실물은 수동 모드로 켜고 사람이 바꾼다, 0047의 3)"
+                .to_owned(),
+        );
     }
     if options.hold_max.is_some() && (options.command != Command::Run || options.sim.is_none()) {
         return Err(
@@ -360,6 +401,7 @@ fn main() -> ExitCode {
         Command::Run => run_script(&options),
         Command::Timing => measure_bus_timing(&options),
         Command::SelfCheck => self_check(&options),
+        Command::Serve => serve(&options),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1075,11 +1117,11 @@ fn run_script(options: &Options) -> Result<(), String> {
     let model = if options.no_collision {
         None
     } else {
-        let dir = options
-            .settings
-            .parent()
-            .map_or_else(|| PathBuf::from("collision"), |p| p.join("collision"));
-        Some(Model::load(&dir, &settings, Fingers::Swept)?)
+        Some(Model::load(
+            &collision_dir(options),
+            &settings,
+            Fingers::Swept,
+        )?)
     };
     if let Some(address) = &options.sim {
         let sim: Vec<SimServo> = joints
@@ -1163,6 +1205,158 @@ fn run_script(options: &Options) -> Result<(), String> {
         link,
         model,
     )
+}
+
+/// 부딪힘 검사의 형상 폴더: 로봇 설정 옆의 `collision/`.
+fn collision_dir(options: &Options) -> PathBuf {
+    options
+        .settings
+        .parent()
+        .map_or_else(|| PathBuf::from("collision"), |p| p.join("collision"))
+}
+
+/// 시뮬레이션 서보: 팔 여섯과 그리퍼를 로봇 설정의 방향과 위치 오프셋으로 단다 (영점이 없는 관절은 범위 가운데가
+/// 서보 값 2048이다, 0033).
+fn sim_servos(settings: &Settings) -> Result<Vec<SimServo>, String> {
+    let mut joints = Vec::new();
+    for name in JOINT_NAMES {
+        joints.push(
+            settings
+                .joint(name)
+                .ok_or_else(|| format!("로봇 설정에 {name}이 없다"))?,
+        );
+    }
+    if let Some(gripper) = &settings.gripper {
+        joints.push(&gripper.joint);
+    }
+    Ok(joints
+        .into_iter()
+        .map(|joint| SimServo {
+            id: joint.id,
+            joint: joint.name.to_owned(),
+            model: joint.model_number,
+            direction: joint.calibration.map_or(1, |c| c.direction.number()),
+            position_offset: joint.calibration.map_or(0, |c| c.position_offset),
+        })
+        .collect())
+}
+
+/// 컨트롤러 서비스 (0047): 서보 버스(실물이나 시뮬레이션)에 붙어 서비스를 띄우고 끝나기를 기다린다.
+fn serve(options: &Options) -> Result<(), String> {
+    let (mut settings, installation, installation_path) = options.installed_settings()?;
+    println!(
+        "설치 설정: {} (지문 {}, 로봇 {}, 도구 {})",
+        installation_path.display(),
+        installation.fingerprint,
+        installation.robot,
+        installation.tool
+    );
+    let dir = collision_dir(options);
+    let model = Model::load(&dir, &settings, Fingers::Swept)?;
+    let collision_hash = collision::fingerprint(&dir)?;
+    let listen = options
+        .listen
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], server::DEFAULT_PORT)));
+    let listener =
+        TcpListener::bind(listen).map_err(|e| format!("API 주소 {listen}을 열지 못했다: {e}"))?;
+    let off = realtime_off_reason(options);
+    if off.is_none() {
+        for finding in Environment::read().findings().iter().filter(|f| !f.ok) {
+            println!("알림: {}: {}", finding.name, finding.detail);
+        }
+    }
+    // 리눅스: SIGTERM(systemd)과 Ctrl+C면 실행 루프가 팔을 세우고 끝낸다. 다른 OS에서는 바로 끝난다
+    let _ = rt::catch_stop_signals();
+    let gamepad = cfg!(target_os = "linux");
+    match &options.sim {
+        Some(address) => {
+            // 시뮬레이션의 서보에는 정지 마찰이 없어, 출발 밀어 주기는 팔을 그만큼 밀어 출렁이게 한다 (실행 명령과 같다)
+            if settings.run_loop.sag_breakaway > 0.0 {
+                settings.run_loop.sag_breakaway = 0.0;
+                println!("시뮬레이션: 정지 마찰이 없어 출발 밀어 주기를 끈다");
+            }
+            let servos = sim_servos(&settings)?;
+            let rest = settings
+                .pose("rest")
+                .ok_or("로봇 설정에 쉬는 자세(rest)가 없다")?;
+            let start: Vec<(String, f64)> = JOINT_NAMES
+                .iter()
+                .zip(rest)
+                .map(|(name, angle)| ((*name).to_owned(), *angle))
+                .collect();
+            let bus = SimBus::connect_at(address, LOOP_PERIOD, &servos, &start)
+                .map_err(|e| e.to_string())?;
+            println!("시뮬레이션 {address}에 붙었다 (쉬는 자세에서 시작한다)");
+            run_service(Config {
+                bus,
+                settings,
+                installation,
+                model,
+                collision_hash,
+                sim: true,
+                auto: options.auto,
+                realtime: off.is_none(),
+                gamepad,
+                listener,
+                period: LOOP_PERIOD,
+                liveness: server::LIVENESS,
+            })
+        }
+        None => {
+            let port = options.port.as_deref().unwrap_or_default();
+            let bus = Bus::open(port, BAUD_RATES[0].1, LOOP_LATENCY).map_err(|e| e.to_string())?;
+            run_service(Config {
+                bus,
+                settings,
+                installation,
+                model,
+                collision_hash,
+                sim: false,
+                auto: false,
+                realtime: off.is_none(),
+                gamepad,
+                listener,
+                period: LOOP_PERIOD,
+                liveness: server::LIVENESS,
+            })
+        }
+    }
+}
+
+fn run_service<B: ServoBus + Send + 'static>(config: Config<B>) -> Result<(), String> {
+    let sim = config.sim;
+    let service = Service::start(config)?;
+    match service.loop_thread() {
+        Some(t) => println!(
+            "실행 루프: {} {}, 코어 {:?}, 메모리 잠금",
+            t.policy, t.priority, t.affinity
+        ),
+        None => println!("실행 루프: 보통 스레드"),
+    }
+    println!(
+        "API: {} (명령 줄 도구: cargo run -p horibot-client -- --url {} state)",
+        service.url(),
+        service.url()
+    );
+    let ended = service.wait()?;
+    let lost = if ended.lost_reports > 0 {
+        format!(", 넣지 못한 보고 {}", ended.lost_reports)
+    } else {
+        String::new()
+    };
+    println!("서비스를 끝냈다: 박자 {}{lost}", ended.ticks);
+    if ended.shutdown {
+        if sim {
+            println!("끄기를 마쳤다 (시뮬레이션은 서비스만 끝난다)");
+        } else {
+            println!("끄기를 마쳤다: 파이를 끈 뒤 서보 전원의 + 플러그를 빼고 멀티탭을 끈다");
+        }
+    } else if ended.torque_on {
+        println!(
+            "토크는 켠 채 버틴다: 다시 띄우면 이어받는다 (사람이 확인한 뒤 움직인다). 끝내려면 팔을 받친 뒤 + 플러그를 뺀다"
+        );
+    }
+    Ok(())
 }
 
 /// 움직이기 전의 부딪힘 검사 (0041): 지금 팔 자세를 읽어 순서의 모든 움직이기를 거른다. 막히면 오류라 서보에
@@ -1306,31 +1500,6 @@ fn start_script<B: ServoBus + Send + 'static>(
     }
     drive_script(options, source, script, joints, link, pad, model)
 }
-
-/// 조그 단계에 쓰는 것 (0043): 조그 설정, 도구 끝점을 단 기구학, 쉬는 자세·쉬는 자세 위·홈 자세, 홈으로 갈
-/// 빠르기, 부딪힘 지킴이 스레드. 실행 루프 스레드가 아닌 곳에서 부른다.
-fn jog_kit(settings: &Settings, model: Model, home_speed: f64) -> Result<JogKit, String> {
-    let pose = |name: &str| {
-        settings
-            .pose(name)
-            .copied()
-            .ok_or_else(|| format!("조그에는 로봇 설정의 자세 {name}이 있어야 한다"))
-    };
-    Ok(JogKit {
-        settings: settings.jog,
-        kinematics: settings.kinematics.clone(),
-        rest: pose("rest")?,
-        rest_above: pose("rest_above")?,
-        home: pose("home")?,
-        seat_within: SEAT_WITHIN_DEG.to_radians(),
-        home_speed,
-        guard: Guard::spawn(model, settings.run_loop.max_acceleration)?,
-    })
-}
-
-/// 조그에서 아래팔이 선반에 앉았다고 보는 폭 [°]: J1 ~ J3이 쉬는 자세와 쉬는 자세 위를 잇는 길에서 이만큼 안이면
-/// 움직이는 키를 받지 않는다 (0043). 부딪힘 검사가 앉는 길에서만 닿음을 봐주는 폭(2°)보다 넓게 잡는다
-const SEAT_WITHIN_DEG: f64 = 5.0;
 
 /// 게임패드 이름과 경로, 떨림이 있는지.
 fn pad_label(pad: &Gamepad) -> String {
@@ -2012,7 +2181,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
     if runner.has_jog()
         && let Some(model) = model
     {
-        match jog_kit(source.settings, model, home_speed) {
+        match JogKit::from_settings(source.settings, model, home_speed) {
             Ok(kit) => runner.set_jog(kit),
             Err(error) => {
                 drop(record_tx);

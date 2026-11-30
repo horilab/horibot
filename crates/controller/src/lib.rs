@@ -4,9 +4,10 @@
 //! 재기(bus_timing), 기록(record), 관절 층과 안전 검사(joints), 맨 서보 확인(check), 실행 루프(runloop)와 시험
 //! 순서(runner), 시험 순서에서 서보 게인을 바꿔 보는 시험 값(trial), 경로 계획(kinematics, plan), 부딪힘
 //! 검사(collision), 실행 루프 스레드의 실시간 설정과 실행 환경 점검(rt, system), 게임패드(gamepad)와 게임패드
-//! 조그(jog)가 있다. 서보를 움직이는 명령은
-//! joints만 낸다 (0009의 한곳 안전 검사). prepare와 zero는 EEPROM만 쓰고, bus_timing은 토크가 꺼진 서보에 읽은
-//! 값을 다시 쓰고 응답 지연만 잠근 채 바꿔서 서보를 움직이지 않는다.
+//! 조그(jog), 컨트롤러 서비스(service: 동작 층 arm과 이동 계획 motion을 실행 루프 스레드에서 돌리고, API 서버
+//! server로 손님을 받는다, 0047)가 있다. 서보를 움직이는 명령은 joints만 낸다 (0009의 한곳 안전 검사). prepare와
+//! zero는 EEPROM만 쓰고, bus_timing은 토크가 꺼진 서보에 읽은 값을 다시 쓰고 응답 지연만 잠근 채 바꿔서 서보를
+//! 움직이지 않는다.
 
 pub mod arm;
 pub mod bus_timing;
@@ -24,6 +25,8 @@ pub mod record;
 pub mod rt;
 pub mod runloop;
 pub mod runner;
+pub mod server;
+pub mod service;
 pub mod settings;
 pub mod system;
 mod timing;

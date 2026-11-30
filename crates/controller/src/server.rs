@@ -1,0 +1,1570 @@
+//! API 서버 (docs/decisions/0047-controller-service.md의 1, 3, 4, 0023의 4): 손님(명령 줄 도구, 펜던트 화면, 로봇
+//! 모듈, 시험)이 웹소켓으로 붙는다. 주소는 `ws://<컴퓨터>:5700/api`다 ([`DEFAULT_PORT`], [`PATH`]). TLS는 펜던트 때
+//! 얹는다.
+//!
+//! - tokio 실행기 하나가 API 스레드에서 돈다. 실행 루프와는 길이를 정한 줄로만 주고받는다 ([`link`]): 실행 루프는
+//!   넣고 꺼내기만 하고, 이쪽은 줄을 잠들어 기다리지 않고 [`POLL`]마다 들여다본다 (실행 루프가 깨우는 데 들지
+//!   않게, 0047의 1).
+//! - 연결마다 세션이다. 첫 메시지는 인사다: 판이 맞지 않거나 컨트롤러 안의 손님(게임패드, 순서 파일)이면 까닭을
+//!   답하고 끊는다. 인증이 들어갈 자리는 [`admit`]이다 (0023의 4: 지금은 집 랜이라 그냥 통과시킨다).
+//! - 인사와 받을 상태는 여기서 받고, 다른 명령은 손님을 붙여 동작 층에 넘긴다. 조종권과 모드는 동작 층이 지킨다.
+//! - 상태는 손님마다 고른 주기로 보낸다. 끝점·링크 자리와 JSON은 상태 한 번에 한 번만 만들어 같이 쓰고, 느린
+//!   연결에는 가장 새것만 간다. 답과 이벤트는 버리지 않는다: 연결의 보낼 줄([`OUTBOX`])이 넘치면 그 연결을 끊고,
+//!   실행 루프가 보고를 넣지 못했으면(이 스레드가 밀렸다) 모든 연결을 끊는다.
+//! - [`LIVENESS`] 동안 아무것도 오지 않으면 끊긴 것으로 본다 (핑은 그 1/5마다 보내고, 손님의 답도 센다):
+//!   와이파이가 1 ~ 2초 끊겨서는 보호 정지가 나지 않고, 죽은 손님은 몇 초 안에 안다 (TCP만으로는 몇 시간 걸릴 수
+//!   있다).
+//! - 끊긴 연결은 동작 층에 알린다: 조종하던 연결이면 서고 줄을 버리고, 움직이던 중이면 보호 정지다 (0047의 3).
+//! - 실행 루프가 끝나면(끄기, 멈춤 신호) 남은 답과 이벤트를 보낸 뒤 모든 연결을 닫고 돌아온다.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State as Extract};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use chrono::Local;
+use futures_util::stream::SplitSink;
+use futures_util::{SinkExt, StreamExt};
+use horibot_api::{
+    API_VERSION, Answer, Backend, Client, ClientKind, Envelope, Event, FromController,
+    GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog,
+    Pose as ApiPose, Reply, ReplyCode, State, StepSize, Subscribe, ToController, compatible,
+};
+use tokio::sync::{mpsc as tmpsc, oneshot, watch};
+use tokio::time::MissedTickBehavior;
+
+use crate::arm::{Request, View};
+use crate::jog::{self, JogStatus};
+use crate::kinematics::{Kinematics, Pose, quaternion};
+use crate::settings::GRIPPER_IDS;
+
+/// API 서버의 기본 포트 (시뮬레이션 서버 5600 옆)
+pub const DEFAULT_PORT: u16 = 5700;
+/// 웹소켓의 자리. `/`는 펜던트 화면 파일에 둔다
+pub const PATH: &str = "/api";
+/// API 스레드가 실행 루프의 줄을 들여다보는 간격
+pub const POLL: Duration = Duration::from_millis(2);
+/// 연결마다 보낼 답과 이벤트의 줄. 넘치면 그 연결을 끊는다
+pub const OUTBOX: usize = 256;
+/// 이만큼 아무것도 오지 않으면 끊긴 것으로 본다 (핑의 답도 센다)
+pub const LIVENESS: Duration = Duration::from_secs(5);
+/// 끊긴 것으로 보는 시간 안에 보내는 핑의 수 (5초에 1초마다)
+const PINGS_PER_LIVENESS: u32 = 5;
+/// 받는 메시지 하나의 상한 [바이트]
+const MAX_MESSAGE: usize = 1 << 20;
+/// 명령 줄 (API → 실행 루프). 차면 받지 못했다고 답한다
+const INBOUND: usize = 256;
+/// 보고 줄 (실행 루프 → API). 10 ms 박자로 40초 몫이다
+const REPORTS: usize = 4096;
+/// 상태 줄 (실행 루프 → API). 가장 새것만 쓴다
+const SAMPLES: usize = 4;
+/// 닫는 까닭의 상한 [바이트] (웹소켓의 닫기 틀)
+const REASON_BYTES: usize = 123;
+/// 실행 루프가 끝난 뒤 연결들이 닫히기를 기다리는 시간
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// API 스레드 → 실행 루프.
+#[derive(Debug)]
+pub enum Inbound {
+    /// 손님의 명령 (손님을 붙였다)
+    Command(Request),
+    /// 인사한 연결이 끊겼다 (연결 번호)
+    Gone(u64),
+}
+
+/// 실행 루프 → API 스레드: 한 박자에 나온 답, 이벤트, 기록할 글. 버리지 않는다.
+#[derive(Debug)]
+pub struct Report {
+    /// 컨트롤러 시각 [ms] (실물은 유닉스 시각, 시뮬레이션은 시뮬레이션 시각)
+    pub t_ms: u64,
+    /// (연결 번호, 명령 번호, 답)
+    pub replies: Vec<(u64, u64, Reply)>,
+    pub events: Vec<Event>,
+    pub notes: Vec<String>,
+}
+
+/// 실행 루프 → API 스레드: 상태로 낼 날 값. 가장 새것만 쓴다.
+#[derive(Debug)]
+pub struct Sample {
+    pub t_ms: u64,
+    pub view: View,
+}
+
+/// 두 쪽이 같이 보는 값.
+#[derive(Debug, Default)]
+pub struct Shared {
+    /// 상태를 몇 박자마다 넣을지 (0이면 넣지 않는다): 가장 빠른 손님의 주기로 API 쪽이 정한다
+    pub state_every: AtomicU32,
+    /// 실행 루프가 넣지 못한 보고 수 (줄이 찼다)
+    pub lost_reports: AtomicU64,
+    /// 컨트롤러 시각 [ms]: 실행 루프가 박자마다 쓴다 (API 쪽이 스스로 만드는 답의 시각)
+    pub clock_ms: AtomicU64,
+}
+
+/// 실행 루프 쪽 끝.
+pub struct LoopSide {
+    pub inbound: Receiver<Inbound>,
+    pub reports: SyncSender<Report>,
+    pub samples: SyncSender<Sample>,
+    pub shared: Arc<Shared>,
+}
+
+/// API 스레드 쪽 끝.
+pub struct ApiSide {
+    inbound: SyncSender<Inbound>,
+    reports: Receiver<Report>,
+    samples: Receiver<Sample>,
+    shared: Arc<Shared>,
+}
+
+/// 실행 루프와 API 스레드를 잇는 줄을 만든다.
+pub fn link() -> (LoopSide, ApiSide) {
+    let (inbound_tx, inbound_rx) = mpsc::sync_channel(INBOUND);
+    let (reports_tx, reports_rx) = mpsc::sync_channel(REPORTS);
+    let (samples_tx, samples_rx) = mpsc::sync_channel(SAMPLES);
+    let shared = Arc::new(Shared::default());
+    (
+        LoopSide {
+            inbound: inbound_rx,
+            reports: reports_tx,
+            samples: samples_tx,
+            shared: Arc::clone(&shared),
+        },
+        ApiSide {
+            inbound: inbound_tx,
+            reports: reports_rx,
+            samples: samples_rx,
+            shared,
+        },
+    )
+}
+
+/// 인사의 답과 상태에 싣는 로봇 정보.
+#[derive(Debug, Clone)]
+pub struct Info {
+    /// 셀 안에서 이 로봇을 부르는 이름 (설치 설정)
+    pub robot: String,
+    /// 단 도구의 이름 (설치 설정)
+    pub tool: String,
+    /// 컨트롤러 프로그램과 커밋
+    pub controller: String,
+    pub backend: Backend,
+    /// 도구 끝점을 단 기구학 (상태의 끝점과 링크 자리)
+    pub kinematics: Kinematics,
+    pub kinematics_hash: String,
+    pub collision_hash: String,
+    pub installation_hash: String,
+    /// 이름 붙은 자세
+    pub poses: Vec<String>,
+    /// 실행 루프의 박자 [s] (상태의 가장 빠른 주기)
+    pub period: f64,
+    /// 끊긴 것으로 보는 시간 ([`LIVENESS`], 시험에서 줄인다)
+    pub liveness: Duration,
+}
+
+/// 웹소켓의 주소.
+pub fn url(address: SocketAddr) -> String {
+    format!("ws://{address}{PATH}")
+}
+
+/// 인증이 들어갈 자리 (0023의 4). 지금은 집 랜이라 모두 받는다.
+fn admit(_hello: &Hello, _peer: SocketAddr) -> Result<(), String> {
+    Ok(())
+}
+
+/// 손님 종류를 사람이 읽는 말로.
+pub fn kind_name(kind: ClientKind) -> &'static str {
+    match kind {
+        ClientKind::Pendant => "펜던트",
+        ClientKind::Gamepad => "게임패드",
+        ClientKind::RobotModule => "로봇 모듈",
+        ClientKind::Script => "순서 파일",
+        ClientKind::Tool => "명령 줄 도구",
+        ClientKind::Test => "시험",
+    }
+}
+
+/// 서비스의 글 한 줄 (때와 같이 표준 출력에. 파이에서는 systemd 기록에 남는다).
+pub fn log(text: &str) {
+    println!("{} {text}", Local::now().format("%H:%M:%S%.3f"));
+}
+
+/// API 서버를 이 스레드에서 돌린다. 실행 루프가 끝나 보고 줄이 닫히면 남은 것을 보내고 모든 연결을 닫은 뒤
+/// 돌아온다.
+pub fn run(listener: std::net::TcpListener, info: Info, side: ApiSide) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("API 서버의 실행기를 만들지 못했다: {e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("API 서버의 소켓을 설정하지 못했다: {e}"))?;
+    runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::from_std(listener)
+            .map_err(|e| format!("API 서버의 소켓을 넘기지 못했다: {e}"))?;
+        let ApiSide {
+            inbound,
+            reports,
+            samples,
+            shared,
+        } = side;
+        let (states, _) = watch::channel(None);
+        let hub = Arc::new(Hub {
+            info,
+            inbound,
+            shared,
+            sessions: Mutex::new(Sessions::default()),
+            states,
+        });
+        let app = Router::new()
+            .route(PATH, get(upgrade))
+            .with_state(Arc::clone(&hub));
+        let (done_tx, done_rx) = oneshot::channel();
+        tokio::spawn(bridge(Arc::clone(&hub), reports, samples, done_tx));
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = done_rx.await;
+        })
+        .await
+        .map_err(|e| format!("API 서버가 멈췄다: {e}"))
+    })
+}
+
+/// 세션의 닫기 요청.
+#[derive(Debug, Clone, PartialEq)]
+enum Closing {
+    /// 바로 닫는다 (넘침, 잃은 보고, 끊긴 쪽)
+    Now(u16, String),
+    /// 보낼 줄에 남은 것을 보낸 뒤 닫는다 (서비스를 끝낼 때)
+    AfterQueue(u16, String),
+}
+
+/// 연결에 보낼 것.
+#[derive(Debug)]
+enum Out {
+    Reply {
+        t_ms: u64,
+        id: u64,
+        reply: Reply,
+    },
+    Event {
+        t_ms: u64,
+        event: Event,
+    },
+    /// 앞의 것을 보낸 뒤 닫는다 (인사를 받지 않을 때)
+    Close(u16, String),
+}
+
+/// 만든 상태: 본문 JSON은 모든 연결이 같이 쓴다 (봉투의 차례 번호만 연결마다 다르다).
+#[derive(Debug)]
+struct StateFrame {
+    t_ms: u64,
+    body: String,
+}
+
+struct Session {
+    /// 인사한 손님 (인사 전에는 없다)
+    client: Option<Client>,
+    /// 보낼 줄. 서비스를 끝낼 때 버린다
+    outbox: Option<tmpsc::Sender<Out>>,
+    /// 받을 상태의 주기 [Hz] (f64 비트, 0이면 받지 않는다)
+    rate: Arc<AtomicU64>,
+    closing: watch::Sender<Option<Closing>>,
+}
+
+#[derive(Default)]
+struct Sessions {
+    next: u64,
+    open: HashMap<u64, Session>,
+    /// 서비스를 끝내는 중이다: 새 연결을 받지 않고, 끊겨도 동작 층에 알리지 않는다
+    closing: bool,
+}
+
+struct Hub {
+    info: Info,
+    inbound: SyncSender<Inbound>,
+    shared: Arc<Shared>,
+    sessions: Mutex<Sessions>,
+    states: watch::Sender<Option<Arc<StateFrame>>>,
+}
+
+fn reply(code: ReplyCode, detail: impl Into<String>) -> Reply {
+    Reply {
+        code,
+        detail: Some(detail.into()),
+        result: None,
+    }
+}
+
+/// 닫는 까닭을 웹소켓의 상한 안으로 자른다 (글자 가운데서 자르지 않는다).
+fn short(reason: &str) -> String {
+    if reason.len() <= REASON_BYTES {
+        return reason.to_owned();
+    }
+    let mut end = REASON_BYTES;
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason[..end].to_owned()
+}
+
+impl Hub {
+    fn lock(&self) -> MutexGuard<'_, Sessions> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn clock(&self) -> u64 {
+        self.shared.clock_ms.load(Ordering::Relaxed)
+    }
+
+    /// 새 연결의 세션. 서비스를 끝내는 중이면 없다.
+    fn open(
+        &self,
+        outbox: tmpsc::Sender<Out>,
+        closing: watch::Sender<Option<Closing>>,
+        rate: Arc<AtomicU64>,
+    ) -> Option<u64> {
+        let mut sessions = self.lock();
+        if sessions.closing {
+            return None;
+        }
+        sessions.next += 1;
+        let session = sessions.next;
+        sessions.open.insert(
+            session,
+            Session {
+                client: None,
+                outbox: Some(outbox),
+                rate,
+                closing,
+            },
+        );
+        Some(session)
+    }
+
+    fn closing(&self) -> bool {
+        self.lock().closing
+    }
+
+    fn open_count(&self) -> usize {
+        self.lock().open.len()
+    }
+
+    /// 연결이 끝났다: 세션을 지우고, 인사한 손님이면 동작 층에 알린다.
+    fn forget(&self, session: u64) {
+        let (client, closing) = {
+            let mut sessions = self.lock();
+            let closing = sessions.closing;
+            (
+                sessions.open.remove(&session).and_then(|gone| gone.client),
+                closing,
+            )
+        };
+        self.update_rate();
+        if let Some(client) = client {
+            log(&format!(
+                "연결 {session} 끊김: {} ({})",
+                client.name,
+                kind_name(client.kind)
+            ));
+            if !closing {
+                self.tell_gone(session);
+            }
+        }
+    }
+
+    /// 동작 층에 끊긴 연결을 알린다. 이 알림은 버리지 않는다: 줄이 차면 들여다보며 다시 넣는다.
+    fn tell_gone(&self, session: u64) {
+        match self.inbound.try_send(Inbound::Gone(session)) {
+            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Full(message)) => {
+                let inbound = self.inbound.clone();
+                tokio::spawn(async move {
+                    let mut message = message;
+                    loop {
+                        tokio::time::sleep(POLL).await;
+                        match inbound.try_send(message) {
+                            Ok(()) | Err(TrySendError::Disconnected(_)) => return,
+                            Err(TrySendError::Full(back)) => message = back,
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /// 그 세션에 보낸다. 줄이 넘치면 그 연결을 끊는다 (답과 이벤트는 버리지 않는다).
+    fn push(&self, session: u64, out: Out) {
+        let sessions = self.lock();
+        let Some(open) = sessions.open.get(&session) else {
+            return;
+        };
+        let Some(outbox) = &open.outbox else {
+            return;
+        };
+        if let Err(tmpsc::error::TrySendError::Full(_)) = outbox.try_send(out) {
+            open.closing.send_replace(Some(Closing::Now(
+                1008,
+                short("보낼 줄이 넘쳤다 (받는 쪽이 느리다)"),
+            )));
+            drop(sessions);
+            log(&format!(
+                "연결 {session}: 보낼 줄({OUTBOX}개)이 넘쳐 끊었다"
+            ));
+        }
+    }
+
+    fn answer(&self, session: u64, id: Option<u64>, answer: Reply) {
+        if let Some(id) = id {
+            let t_ms = self.clock();
+            self.push(
+                session,
+                Out::Reply {
+                    t_ms,
+                    id,
+                    reply: answer,
+                },
+            );
+        }
+    }
+
+    /// 이 세션을 바로 닫는다.
+    fn kill(&self, session: u64, code: u16, reason: &str) {
+        if let Some(open) = self.lock().open.get(&session) {
+            open.closing
+                .send_replace(Some(Closing::Now(code, short(reason))));
+        }
+    }
+
+    /// 앞서 넣은 답을 보낸 뒤 닫는다.
+    fn close_after(&self, session: u64, code: u16, reason: &str) {
+        let sessions = self.lock();
+        if let Some(open) = sessions.open.get(&session)
+            && let Some(outbox) = &open.outbox
+            && outbox.try_send(Out::Close(code, short(reason))).is_err()
+        {
+            open.closing
+                .send_replace(Some(Closing::Now(code, short(reason))));
+        }
+    }
+
+    /// 손님이 보낸 글 하나.
+    fn receive(&self, session: u64, peer: SocketAddr, text: &str) {
+        let envelope: Envelope<ToController> = match serde_json::from_str(text) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                let id = serde_json::from_str::<serde_json::Value>(text)
+                    .ok()
+                    .and_then(|value| value.get("id").and_then(serde_json::Value::as_u64));
+                match id {
+                    Some(id) => self.answer(
+                        session,
+                        Some(id),
+                        reply(
+                            ReplyCode::BadValue,
+                            format!("메시지를 읽지 못했다: {error}"),
+                        ),
+                    ),
+                    None => {
+                        log(&format!(
+                            "연결 {session}: 번호 없는 메시지를 읽지 못해 끊었다: {error}"
+                        ));
+                        self.kill(session, 1007, "메시지를 읽지 못했다");
+                    }
+                }
+                return;
+            }
+        };
+        let id = envelope.id;
+        let client = self
+            .lock()
+            .open
+            .get(&session)
+            .and_then(|open| open.client.clone());
+        match (client, envelope.msg) {
+            (None, ToController::Hello(hello)) => self.hello(session, peer, id, hello),
+            (None, _) => self.answer(
+                session,
+                id,
+                reply(ReplyCode::BadState, "먼저 인사한다 (hello)"),
+            ),
+            (Some(_), ToController::Hello(_)) => {
+                self.answer(session, id, reply(ReplyCode::BadState, "이미 인사했다"));
+            }
+            (Some(_), ToController::Subscribe(Subscribe { state_hz })) => {
+                self.subscribe(session, id, state_hz);
+            }
+            (Some(client), command) => {
+                let request = Request {
+                    client,
+                    id,
+                    command,
+                };
+                match self.inbound.try_send(Inbound::Command(request)) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => self.answer(
+                        session,
+                        id,
+                        reply(
+                            ReplyCode::Failed,
+                            "컨트롤러가 명령을 받지 못했다 (줄이 찼다)",
+                        ),
+                    ),
+                    Err(TrySendError::Disconnected(_)) => self.answer(
+                        session,
+                        id,
+                        reply(ReplyCode::Failed, "컨트롤러가 끝나는 중이다"),
+                    ),
+                }
+            }
+        }
+    }
+
+    /// 인사: 판, 손님 종류, 인증을 보고 로봇 정보를 답한다. 받지 않으면 까닭을 답하고 닫는다.
+    fn hello(&self, session: u64, peer: SocketAddr, id: Option<u64>, hello: Hello) {
+        let refusal = if !compatible(&hello.api_version, API_VERSION) {
+            Some(format!(
+                "API 판이 맞지 않는다: 손님 {}, 컨트롤러 {API_VERSION}",
+                hello.api_version
+            ))
+        } else if matches!(hello.client, ClientKind::Gamepad | ClientKind::Script) {
+            Some(format!(
+                "{}는 컨트롤러 안의 손님이라 API로 붙지 않는다",
+                kind_name(hello.client)
+            ))
+        } else {
+            admit(&hello, peer).err()
+        };
+        if let Some(why) = refusal {
+            log(&format!(
+                "연결 {session} ({peer}, {}): 받지 않았다: {why}",
+                hello.name
+            ));
+            self.answer(session, id, reply(ReplyCode::BadValue, why.clone()));
+            self.close_after(session, 1008, &why);
+            return;
+        }
+        let client = Client {
+            kind: hello.client,
+            name: hello.name,
+            session: Some(session),
+        };
+        log(&format!(
+            "연결 {session}: {} ({}, {peer})",
+            client.name,
+            kind_name(client.kind)
+        ));
+        if let Some(open) = self.lock().open.get_mut(&session) {
+            open.client = Some(client);
+        }
+        let info = &self.info;
+        let welcome = Reply {
+            code: ReplyCode::Ok,
+            detail: None,
+            result: Some(Answer::Welcome {
+                api_version: API_VERSION.to_owned(),
+                session,
+                robot: info.robot.clone(),
+                tool: info.tool.clone(),
+                controller: info.controller.clone(),
+                backend: info.backend,
+                kinematics_hash: info.kinematics_hash.clone(),
+                collision_hash: info.collision_hash.clone(),
+                installation_hash: info.installation_hash.clone(),
+                poses: info.poses.clone(),
+            }),
+        };
+        self.answer(session, id, welcome);
+    }
+
+    /// 받을 상태의 주기를 고른다.
+    fn subscribe(&self, session: u64, id: Option<u64>, state_hz: f64) {
+        if !(state_hz.is_finite() && state_hz >= 0.0) {
+            self.answer(
+                session,
+                id,
+                reply(
+                    ReplyCode::BadValue,
+                    format!("상태의 주기는 0 이상의 수다 [Hz]: {state_hz}"),
+                ),
+            );
+            return;
+        }
+        let hz = state_hz.min(1.0 / self.info.period);
+        if let Some(open) = self.lock().open.get(&session) {
+            open.rate.store(hz.to_bits(), Ordering::Relaxed);
+        }
+        self.update_rate();
+        self.answer(
+            session,
+            id,
+            Reply {
+                code: ReplyCode::Ok,
+                detail: None,
+                result: None,
+            },
+        );
+    }
+
+    /// 실행 루프가 상태를 넣을 간격 [박자]: 가장 빠른 손님의 주기보다 자주 넣는다.
+    fn update_rate(&self) {
+        let fastest = self
+            .lock()
+            .open
+            .values()
+            .map(|open| f64::from_bits(open.rate.load(Ordering::Relaxed)))
+            .fold(0.0, f64::max);
+        let every = if fastest > 0.0 {
+            // 줄이므로 넣는 주기는 고른 주기 이상이다
+            let ticks = (1.0 / (self.info.period * fastest)).floor().max(1.0);
+            ticks.min(f64::from(u32::MAX)) as u32
+        } else {
+            0
+        };
+        self.shared.state_every.store(every, Ordering::Relaxed);
+    }
+
+    /// 실행 루프의 보고를 연결들에 나눈다.
+    fn route(&self, report: Report) {
+        let Report {
+            t_ms,
+            replies,
+            events,
+            notes,
+        } = report;
+        for (session, id, answer) in replies {
+            self.push(
+                session,
+                Out::Reply {
+                    t_ms,
+                    id,
+                    reply: answer,
+                },
+            );
+        }
+        if !events.is_empty() {
+            let listeners: Vec<u64> = self
+                .lock()
+                .open
+                .iter()
+                .filter(|(_, open)| open.client.is_some())
+                .map(|(session, _)| *session)
+                .collect();
+            for event in events {
+                for session in &listeners {
+                    self.push(
+                        *session,
+                        Out::Event {
+                            t_ms,
+                            event: event.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        for note in notes {
+            log(&note);
+        }
+    }
+
+    /// 새 상태를 만들어 모든 연결이 같이 쓰게 둔다.
+    fn publish(&self, sample: Sample) {
+        let state = state_of(&sample.view, &self.info);
+        match serde_json::to_string(&state) {
+            Ok(body) => {
+                self.states.send_replace(Some(Arc::new(StateFrame {
+                    t_ms: sample.t_ms,
+                    body,
+                })));
+            }
+            Err(error) => log(&format!("상태를 JSON으로 쓰지 못했다: {error}")),
+        }
+    }
+
+    /// 모든 연결을 바로 닫는다.
+    fn kill_all(&self, reason: &str) {
+        for open in self.lock().open.values() {
+            open.closing
+                .send_replace(Some(Closing::Now(1011, short(reason))));
+        }
+    }
+
+    /// 서비스를 끝낸다: 새 연결을 받지 않고, 연결마다 남은 것을 보낸 뒤 닫는다.
+    fn shut_down(&self) {
+        let mut sessions = self.lock();
+        sessions.closing = true;
+        for open in sessions.open.values_mut() {
+            open.closing
+                .send_replace(Some(Closing::AfterQueue(1001, short("서비스를 멈춘다"))));
+        }
+    }
+}
+
+/// 실행 루프의 줄을 [`POLL`]마다 들여다본다. 실행 루프가 끝나 보고 줄이 닫히면 연결들을 닫고 서버를 세운다.
+async fn bridge(
+    hub: Arc<Hub>,
+    reports: Receiver<Report>,
+    samples: Receiver<Sample>,
+    done: oneshot::Sender<()>,
+) {
+    let mut tick = tokio::time::interval(POLL);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut lost_seen = 0;
+    loop {
+        tick.tick().await;
+        let mut ended = false;
+        loop {
+            match reports.try_recv() {
+                Ok(report) => hub.route(report),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        let lost = hub.shared.lost_reports.load(Ordering::Relaxed);
+        if lost > lost_seen {
+            lost_seen = lost;
+            log(
+                "실행 루프가 답이나 이벤트를 넣지 못했다 (API 스레드가 밀렸다): 모든 연결을 끊는다",
+            );
+            hub.kill_all("답이나 이벤트를 잃었다");
+        }
+        let mut latest = None;
+        while let Ok(sample) = samples.try_recv() {
+            latest = Some(sample);
+        }
+        if let Some(sample) = latest {
+            hub.publish(sample);
+        }
+        if ended {
+            break;
+        }
+    }
+    hub.shut_down();
+    let deadline = Instant::now() + CLOSE_WAIT;
+    while hub.open_count() > 0 && Instant::now() < deadline {
+        tokio::time::sleep(POLL * 5).await;
+    }
+    let _ = done.send(());
+}
+
+async fn upgrade(
+    ws: WebSocketUpgrade,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extract(hub): Extract<Arc<Hub>>,
+) -> Response {
+    if hub.closing() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "서비스를 멈추는 중이다").into_response();
+    }
+    ws.max_message_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| connection(socket, peer, hub))
+}
+
+/// 연결 하나: 받는 일은 이 작업이, 보내는 일은 [`write`] 작업이 한다.
+async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
+    let (sink, mut stream) = socket.split();
+    let (outbox, outbox_rx) = tmpsc::channel(OUTBOX);
+    let (closing, mut closed) = watch::channel(None);
+    let rate = Arc::new(AtomicU64::new(0f64.to_bits()));
+    let Some(session) = hub.open(outbox, closing.clone(), Arc::clone(&rate)) else {
+        return;
+    };
+    let writer = tokio::spawn(write(
+        sink,
+        outbox_rx,
+        hub.states.subscribe(),
+        rate,
+        closing.subscribe(),
+        hub.info.period,
+        hub.info.liveness / PINGS_PER_LIVENESS,
+    ));
+    let liveness = hub.info.liveness;
+    loop {
+        let next = tokio::select! {
+            next = tokio::time::timeout(liveness, stream.next()) => next,
+            changed = closed.changed() => {
+                if changed.is_err() || matches!(*closed.borrow_and_update(), Some(Closing::Now(..))) {
+                    break;
+                }
+                continue;
+            }
+        };
+        match next {
+            Err(_) => {
+                log(&format!(
+                    "연결 {session}: {:.1} s 동안 아무것도 오지 않아 끊었다",
+                    liveness.as_secs_f64()
+                ));
+                closing.send_replace(Some(Closing::Now(1001, short("답이 없다"))));
+                break;
+            }
+            Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => break,
+            Ok(Some(Ok(Message::Text(text)))) => hub.receive(session, peer, text.as_str()),
+            Ok(Some(Ok(Message::Binary(_)))) => {
+                hub.close_after(session, 1003, "글(JSON) 메시지만 받는다");
+            }
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
+        }
+    }
+    // 아직 닫기 요청이 없으면 보내는 쪽도 바로 끝낸다
+    closing.send_if_modified(|request| {
+        if request.is_none() {
+            *request = Some(Closing::Now(1000, String::new()));
+            true
+        } else {
+            false
+        }
+    });
+    hub.forget(session);
+    let _ = tokio::time::timeout(CLOSE_WAIT, writer).await;
+}
+
+type Sink = SplitSink<WebSocket, Message>;
+
+async fn close_with(sink: &mut Sink, code: u16, reason: String) {
+    let _ = sink
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await;
+}
+
+/// 보낼 것 하나를 봉투에 넣어 보낸다. 닫기면 닫고 `false`.
+async fn send_out(sink: &mut Sink, out: Out, seq: &mut u64) -> bool {
+    let (id, t, msg) = match out {
+        Out::Reply { t_ms, id, reply } => (Some(id), t_ms, FromController::Reply(reply)),
+        Out::Event { t_ms, event } => (None, t_ms, FromController::Event(event)),
+        Out::Close(code, reason) => {
+            close_with(sink, code, reason).await;
+            return false;
+        }
+    };
+    let Ok(text) = serde_json::to_string(&Envelope {
+        id,
+        seq: *seq,
+        t,
+        msg,
+    }) else {
+        return true;
+    };
+    *seq += 1;
+    sink.send(Message::Text(text.into())).await.is_ok()
+}
+
+/// 상태 봉투: 같이 쓰는 본문에 이 연결의 차례 번호를 붙인다.
+fn state_text(frame: &StateFrame, seq: u64) -> String {
+    format!(
+        "{{\"seq\":{seq},\"t\":{},\"type\":\"state\",\"body\":{}}}",
+        frame.t_ms, frame.body
+    )
+}
+
+/// 보내는 작업: 답과 이벤트를 차례대로, 상태는 고른 주기로 가장 새것을, 핑은 `ping_every`마다 보낸다.
+async fn write(
+    mut sink: Sink,
+    mut outbox: tmpsc::Receiver<Out>,
+    mut states: watch::Receiver<Option<Arc<StateFrame>>>,
+    rate: Arc<AtomicU64>,
+    mut closing: watch::Receiver<Option<Closing>>,
+    period: f64,
+    ping_every: Duration,
+) {
+    let mut seq = 0u64;
+    let mut ping = tokio::time::interval(ping_every);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_state: Option<Instant> = None;
+    let mut states_open = true;
+    let mut closing_open = true;
+    loop {
+        tokio::select! {
+            biased;
+            changed = closing.changed(), if closing_open => {
+                if changed.is_err() {
+                    closing_open = false;
+                    continue;
+                }
+                let request = closing.borrow_and_update().clone();
+                match request {
+                    Some(Closing::Now(code, reason)) => {
+                        close_with(&mut sink, code, reason).await;
+                        return;
+                    }
+                    Some(Closing::AfterQueue(code, reason)) => {
+                        while let Ok(out) = outbox.try_recv() {
+                            if !send_out(&mut sink, out, &mut seq).await {
+                                return;
+                            }
+                        }
+                        close_with(&mut sink, code, reason).await;
+                        return;
+                    }
+                    None => {}
+                }
+            }
+            out = outbox.recv() => match out {
+                Some(out) => {
+                    if !send_out(&mut sink, out, &mut seq).await {
+                        return;
+                    }
+                }
+                None => return,
+            },
+            changed = states.changed(), if states_open => {
+                if changed.is_err() {
+                    states_open = false;
+                    continue;
+                }
+                let hz = f64::from_bits(rate.load(Ordering::Relaxed));
+                // 실행 루프는 가장 빠른 손님의 주기로 넣는다: 한 박자 일찍 온 것도 받는다
+                let due = hz > 0.0
+                    && last_state.is_none_or(|t| t.elapsed().as_secs_f64() + period >= 1.0 / hz);
+                if !due {
+                    continue;
+                }
+                let frame = states.borrow_and_update().clone();
+                if let Some(frame) = frame {
+                    let text = state_text(&frame, seq);
+                    seq += 1;
+                    if sink.send(Message::Text(text.into())).await.is_err() {
+                        return;
+                    }
+                    last_state = Some(Instant::now());
+                }
+            }
+            _ = ping.tick() => {
+                if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+// ===== 상태 =====
+
+fn round(value: f64, step: f64) -> f64 {
+    (value / step).round() * step
+}
+
+fn pose_of(pose: &Pose) -> ApiPose {
+    ApiPose {
+        xyz_mm: pose.position.map(|v| round(v * 1e3, 1e-3)),
+        quat_xyzw: quaternion(&pose.rotation).map(|v| round(v, 1e-7)),
+    }
+}
+
+fn jog_of(status: &JogStatus) -> ApiJog {
+    ApiJog {
+        kind: match status.kind {
+            jog::Kind::Joint => JogKind::Joint,
+            jog::Kind::Cartesian => JogKind::Cartesian,
+        },
+        frame: match status.frame {
+            jog::Frame::Base => JogFrame::Base,
+            jog::Frame::Tool => JogFrame::Tool,
+        },
+        mode: match status.mode {
+            jog::JogMode::Move => JogMode::Move,
+            jog::JogMode::Step => JogMode::Step,
+        },
+        speed: match status.speed {
+            jog::Speed::Slow => JogSpeed::Slow,
+            jog::Speed::Normal => JogSpeed::Normal,
+            jog::Speed::Fast => JogSpeed::Fast,
+        },
+        step: match status.step {
+            jog::StepSize::Small => StepSize::Small,
+            jog::StepSize::Medium => StepSize::Medium,
+            jog::StepSize::Large => StepSize::Large,
+        },
+        input: None,
+        note: None,
+    }
+}
+
+/// 날 값 → API의 상태: 각은 °, 길이는 mm, 끝점과 링크 자리는 여섯 관절을 다 읽었을 때 정기구학으로 낸다.
+fn state_of(view: &View, info: &Info) -> State {
+    let degrees = |v: f64| round(v.to_degrees(), 1e-4);
+    let q_deg = view.q.map(|v| v.is_finite().then(|| degrees(v)));
+    let target_deg = (view.torque_on && view.targets.iter().all(|v| v.is_finite()))
+        .then(|| view.targets.map(degrees));
+    let percent = |load: i32| f64::from(load) / 10.0;
+    let mut load_percent = [None; 6];
+    let mut temp_c = [None; 6];
+    let mut voltage_v = [None; 6];
+    let mut servo_errors = [None; 6];
+    let mut gripper_servo = None;
+    for (id, snapshot) in &view.servos {
+        match usize::from(*id) {
+            k @ 1..=6 => {
+                load_percent[k - 1] = Some(percent(snapshot.load));
+                temp_c[k - 1] = Some(snapshot.temperature);
+                voltage_v[k - 1] = Some(f64::from(snapshot.voltage) / 10.0);
+                servo_errors[k - 1] = Some(snapshot.status.0);
+            }
+            _ if GRIPPER_IDS.contains(id) => gripper_servo = Some(snapshot),
+            _ => {}
+        }
+    }
+    let known = view.q.iter().all(|v| v.is_finite());
+    let kinematics = &info.kinematics;
+    State {
+        phase: view.phase,
+        safety: view.safety,
+        motion: view.motion,
+        mode: view.mode,
+        control: view.control.clone(),
+        speed_percent: round(view.speed * 100.0, 1e-3),
+        running: view.running,
+        queued: u32::try_from(view.queued).unwrap_or(u32::MAX),
+        q_deg,
+        target_deg,
+        load_percent,
+        temp_c,
+        voltage_v,
+        servo_errors,
+        tcp: known.then(|| pose_of(&kinematics.tool_pose(&view.q))),
+        links: known.then(|| kinematics.link_frames(&view.q).map(|frame| pose_of(&frame))),
+        flange: known.then(|| pose_of(&kinematics.forward(&view.q))),
+        gripper: view.gripper.as_ref().map(|gripper| GripperState {
+            width_mm: round(gripper.width, 1e-3),
+            target_mm: round(gripper.target, 1e-3),
+            grip: gripper.grip,
+            load_percent: gripper_servo.map(|s| percent(s.load)),
+            temp_c: gripper_servo.map(|s| s.temperature),
+        }),
+        jog: jog_of(&view.jog),
+        tool: view.tool.clone(),
+        note: view.note.clone(),
+        kinematics_hash: info.kinematics_hash.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+    use std::thread::{self, JoinHandle};
+
+    use horibot_api::{Mode, Motion, Phase, Safety, SetMode};
+    use horibot_client::{Error as ClientError, Robot};
+    use horibot_servo::feetech::registers::Fault;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    use super::*;
+    use crate::joints::Snapshot;
+
+    /// 시험에서 끊긴 것으로 보는 시간 (줄여 둔다)
+    const QUIET: Duration = Duration::from_millis(400);
+    /// 시험에서 하나를 기다리는 상한
+    const WAIT: Duration = Duration::from_secs(5);
+
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    /// 지금 팔과 같은 꼴의 기구학
+    fn kinematics() -> Kinematics {
+        let mm = |x: f64, y: f64, z: f64| [x * 1e-3, y * 1e-3, z * 1e-3];
+        let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        Kinematics::new(
+            [
+                mm(0.0, 0.0, 0.0),
+                mm(0.0, 0.0, 160.0),
+                mm(0.0, 0.0, 220.0),
+                mm(0.0, 0.0, 180.0),
+                mm(0.0, 63.0, 0.0),
+                mm(0.0, 0.0, 63.0),
+            ],
+            [z, y, y, y, z, y],
+            [x, y, z],
+            mm(0.0, 50.0, 0.0),
+        )
+        .unwrap()
+    }
+
+    fn info() -> Info {
+        let kinematics = kinematics();
+        Info {
+            robot: "horibot".to_owned(),
+            tool: "평행 그리퍼".to_owned(),
+            controller: "시험".to_owned(),
+            backend: Backend::Sim,
+            kinematics_hash: kinematics.fingerprint(),
+            kinematics,
+            collision_hash: "c0111510".to_owned(),
+            installation_hash: "1a2b3c4d".to_owned(),
+            poses: vec!["home".to_owned(), "rest".to_owned()],
+            period: 0.01,
+            liveness: QUIET,
+        }
+    }
+
+    /// 서버를 스레드에 띄운다: (실행 루프 쪽 끝, 웹소켓 주소, 서버 스레드).
+    fn start() -> (LoopSide, String, JoinHandle<Result<(), String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (loop_side, api_side) = link();
+        let server = thread::spawn(move || run(listener, info(), api_side));
+        (loop_side, url(address), server)
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn ok() -> Reply {
+        Reply {
+            code: ReplyCode::Ok,
+            detail: None,
+            result: None,
+        }
+    }
+
+    /// 가짜 실행 루프: 번호 있는 명령마다 됨으로 답하고, 모드 바꾸기에는 모드 이벤트를 낸다. 받은 것을 모으고,
+    /// `stop`이 서면 끝나며 줄을 닫는다 (서비스의 끝).
+    fn echo(side: LoopSide, stop: Arc<AtomicBool>) -> JoinHandle<Vec<Inbound>> {
+        thread::spawn(move || {
+            let mut seen = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                match side.inbound.recv_timeout(Duration::from_millis(5)) {
+                    Ok(Inbound::Command(request)) => {
+                        let events = match &request.command {
+                            ToController::SetMode(SetMode { mode }) => {
+                                vec![Event::ModeChanged { mode: *mode }]
+                            }
+                            _ => Vec::new(),
+                        };
+                        let replies = match (request.client.session, request.id) {
+                            (Some(session), Some(id)) => vec![(session, id, ok())],
+                            _ => Vec::new(),
+                        };
+                        side.reports
+                            .send(Report {
+                                t_ms: 42,
+                                replies,
+                                events,
+                                notes: Vec::new(),
+                            })
+                            .unwrap();
+                        seen.push(Inbound::Command(request));
+                    }
+                    Ok(other) => seen.push(other),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            seen
+        })
+    }
+
+    /// 핑과 퐁을 건너뛴 다음 메시지.
+    async fn next_message(socket: &mut Socket) -> WsMessage {
+        loop {
+            let message = tokio::time::timeout(WAIT, socket.next())
+                .await
+                .expect("시간 안에 와야 한다")
+                .expect("연결이 열려 있어야 한다")
+                .expect("읽혀야 한다");
+            if !matches!(message, WsMessage::Ping(_) | WsMessage::Pong(_)) {
+                return message;
+            }
+        }
+    }
+
+    /// 손으로 보낸 메시지의 답.
+    async fn answer_to(socket: &mut Socket, text: &str) -> Reply {
+        socket.send(WsMessage::Text(text.into())).await.unwrap();
+        let WsMessage::Text(answer) = next_message(socket).await else {
+            panic!("글 메시지가 와야 한다");
+        };
+        let envelope: Envelope<FromController> = serde_json::from_str(answer.as_str()).unwrap();
+        assert_eq!(envelope.id, Some(1));
+        match envelope.msg {
+            FromController::Reply(reply) => reply,
+            other => panic!("답이 와야 한다: {other:?}"),
+        }
+    }
+
+    fn hello_text(version: &str) -> String {
+        let body = format!(r#""api_version":"{version}","client":"tool","name":"손""#);
+        format!(r#"{{"type":"hello","id":1,"seq":0,"t":0,"body":{{{body}}}}}"#)
+    }
+
+    #[test]
+    fn hello_answers_the_robot_and_refuses_strangers() {
+        let (side, url, server) = start();
+        let stop = Arc::new(AtomicBool::new(false));
+        let fake = echo(side, Arc::clone(&stop));
+        runtime().block_on(async {
+            let robot = Robot::connect(&url, ClientKind::Tool, "도구")
+                .await
+                .unwrap();
+            let welcome = robot.welcome();
+            assert_eq!(welcome.api_version, API_VERSION);
+            assert_eq!(welcome.session, 1);
+            assert_eq!(welcome.robot, "horibot");
+            assert_eq!(welcome.tool, "평행 그리퍼");
+            assert_eq!(welcome.backend, Backend::Sim);
+            assert_eq!(welcome.kinematics_hash, kinematics().fingerprint());
+            assert_eq!(welcome.collision_hash, "c0111510");
+            assert_eq!(welcome.installation_hash, "1a2b3c4d");
+            assert_eq!(welcome.poses, ["home", "rest"]);
+            // 게임패드와 순서 파일은 컨트롤러 안의 손님이다
+            match Robot::connect(&url, ClientKind::Gamepad, "패드").await {
+                Err(ClientError::Refused { code, detail }) => {
+                    assert_eq!(code, ReplyCode::BadValue);
+                    assert!(detail.contains("컨트롤러 안의 손님"), "{detail}");
+                }
+                other => panic!("받지 않아야 한다: {:?}", other.map(|r| r.session())),
+            }
+            // 판이 맞지 않으면 까닭을 답하고 닫는다 (앞자리가 0인 동안은 뒷자리도 같아야 한다)
+            let (mut socket, _) = tokio_tungstenite::connect_async(url.as_str())
+                .await
+                .unwrap();
+            let refused = answer_to(&mut socket, &hello_text("0.1")).await;
+            assert_eq!(refused.code, ReplyCode::BadValue);
+            assert!(
+                refused
+                    .detail
+                    .as_deref()
+                    .unwrap()
+                    .contains("판이 맞지 않는다"),
+                "{refused:?}"
+            );
+            match next_message(&mut socket).await {
+                WsMessage::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 1008),
+                other => panic!("닫혀야 한다: {other:?}"),
+            }
+            // 인사 전의 명령은 받지 않는다
+            let (mut socket, _) = tokio_tungstenite::connect_async(url.as_str())
+                .await
+                .unwrap();
+            let early = answer_to(
+                &mut socket,
+                r#"{"type":"take_control","id":1,"seq":0,"t":0}"#,
+            )
+            .await;
+            assert_eq!(early.code, ReplyCode::BadState);
+            // 읽지 못한 메시지에는 번호가 있으면 답한다
+            let bad = answer_to(&mut socket, r#"{"type":"fly","id":1,"seq":1,"t":0}"#).await;
+            assert_eq!(bad.code, ReplyCode::BadValue);
+        });
+        stop.store(true, Ordering::Relaxed);
+        let seen = fake.join().unwrap();
+        // 인사, 거절, 인사 전의 명령은 동작 층에 가지 않는다
+        assert!(
+            !seen.iter().any(|m| matches!(m, Inbound::Command(_))),
+            "{seen:?}"
+        );
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn commands_carry_their_client_and_events_reach_everyone() {
+        let (side, url, server) = start();
+        let stop = Arc::new(AtomicBool::new(false));
+        let fake = echo(side, Arc::clone(&stop));
+        runtime().block_on(async {
+            let mut first = Robot::connect(&url, ClientKind::Tool, "하나")
+                .await
+                .unwrap();
+            let mut second = Robot::connect(&url, ClientKind::Pendant, "둘")
+                .await
+                .unwrap();
+            let command = first
+                .command(ToController::SetMode(SetMode { mode: Mode::Auto }))
+                .await
+                .unwrap();
+            assert_eq!(command.session, first.session());
+            for robot in [&mut first, &mut second] {
+                let event = tokio::time::timeout(WAIT, robot.next_event())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(event, Event::ModeChanged { mode: Mode::Auto });
+            }
+        });
+        stop.store(true, Ordering::Relaxed);
+        let seen = fake.join().unwrap();
+        let request = seen
+            .iter()
+            .find_map(|message| match message {
+                Inbound::Command(request) => Some(request),
+                Inbound::Gone(_) => None,
+            })
+            .expect("명령이 동작 층에 가야 한다");
+        assert_eq!(
+            request.client,
+            Client {
+                kind: ClientKind::Tool,
+                name: "하나".to_owned(),
+                session: Some(1),
+            }
+        );
+        assert_eq!(
+            request.command,
+            ToController::SetMode(SetMode { mode: Mode::Auto })
+        );
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn closed_and_silent_connections_are_told_to_the_loop() {
+        let (side, url, server) = start();
+        runtime().block_on(async {
+            let robot = Robot::connect(&url, ClientKind::Test, "닫는 쪽")
+                .await
+                .unwrap();
+            robot.close().await;
+            // 인사한 뒤 아무것도 보내지 않는 손님: 읽지 않으니 핑에도 답하지 않는다
+            let (mut socket, _) = tokio_tungstenite::connect_async(url.as_str())
+                .await
+                .unwrap();
+            let welcome = answer_to(&mut socket, &hello_text(API_VERSION)).await;
+            assert_eq!(welcome.code, ReplyCode::Ok);
+            tokio::time::sleep(QUIET * 3).await;
+        });
+        let mut gone = Vec::new();
+        while gone.len() < 2 {
+            match side.inbound.recv_timeout(WAIT) {
+                Ok(Inbound::Gone(session)) => gone.push(session),
+                Ok(other) => panic!("끊김만 와야 한다: {other:?}"),
+                Err(error) => panic!("끊김이 와야 한다 ({gone:?}): {error}"),
+            }
+        }
+        assert_eq!(gone, [1, 2]);
+        drop(side);
+        server.join().unwrap().unwrap();
+    }
+
+    fn view() -> View {
+        let snapshot = Snapshot {
+            torque_enable: 1,
+            acceleration: 0,
+            goal_position: 2048,
+            goal_speed: 0,
+            torque_limit: 1000,
+            lock: 1,
+            position: 2048,
+            speed: 0,
+            load: -125,
+            voltage: 121,
+            temperature: 33,
+            status: Fault(0),
+            moving: false,
+            current: 0,
+        };
+        let q = [0.0, 15.0, 110.0, 145.0, 90.0, 0.0].map(f64::to_radians);
+        View {
+            phase: Phase::Ready,
+            safety: Safety::Normal,
+            motion: Motion::Still,
+            mode: Mode::Manual,
+            control: None,
+            speed: 1.0,
+            torque_on: true,
+            running: None,
+            queued: 0,
+            q,
+            targets: q,
+            servos: (1..=6).map(|id| (id, snapshot)).collect(),
+            gripper: None,
+            jog: JogStatus {
+                kind: jog::Kind::Joint,
+                frame: jog::Frame::Base,
+                mode: jog::JogMode::Move,
+                speed: jog::Speed::Slow,
+                step: jog::StepSize::Small,
+            },
+            tool: "평행 그리퍼".to_owned(),
+            note: None,
+        }
+    }
+
+    /// 읽은 값은 단위를 바꿔 싣고, 읽지 못한 값은 null로, 끝점과 링크는 여섯 관절을 다 읽었을 때만 낸다.
+    #[test]
+    fn states_carry_readings_and_hide_what_is_unknown() {
+        let info = info();
+        let state = state_of(&view(), &info);
+        assert_eq!(state.q_deg[1], Some(15.0));
+        assert_eq!(state.target_deg.map(|t| t[3]), Some(145.0));
+        assert_eq!(state.load_percent[0], Some(-12.5));
+        assert_eq!(state.voltage_v[5], Some(12.1));
+        assert_eq!(state.temp_c[2], Some(33));
+        assert_eq!(state.servo_errors[4], Some(0));
+        let q = view().q;
+        let tcp = state.tcp.as_ref().unwrap();
+        let expected = info.kinematics.tool_pose(&q);
+        for k in 0..3 {
+            assert!((tcp.xyz_mm[k] - expected.position[k] * 1e3).abs() < 1e-3);
+        }
+        assert!(state.links.is_some() && state.flange.is_some());
+        assert_eq!(state.tool, "평행 그리퍼");
+        assert_eq!(state.kinematics_hash, info.kinematics_hash);
+
+        let mut unknown = view();
+        unknown.q[2] = f64::NAN;
+        unknown.torque_on = false;
+        unknown.servos.clear();
+        unknown.note = Some("서보가 답하지 않는다".to_owned());
+        let state = state_of(&unknown, &info);
+        assert_eq!(state.q_deg[2], None);
+        assert_eq!(state.q_deg[1], Some(15.0));
+        assert!(state.target_deg.is_none());
+        assert!(state.tcp.is_none() && state.links.is_none() && state.flange.is_none());
+        assert_eq!(state.temp_c, [None; 6]);
+        // 같이 쓰는 본문에 차례 번호를 붙인 봉투는 API의 메시지로 읽힌다
+        let frame = StateFrame {
+            t_ms: 5,
+            body: serde_json::to_string(&state).unwrap(),
+        };
+        let envelope: Envelope<FromController> =
+            serde_json::from_str(&state_text(&frame, 3)).unwrap();
+        assert_eq!((envelope.seq, envelope.t, envelope.id), (3, 5, None));
+        assert_eq!(envelope.msg, FromController::State(Box::new(state)));
+    }
+
+    /// 실행 루프는 가장 빠른 손님의 주기로 상태를 넣고, 손님마다 고른 주기로 받는다.
+    #[test]
+    fn states_go_out_at_each_clients_rate() {
+        let (side, url, server) = start();
+        runtime().block_on(async {
+            let mut slow = Robot::connect(&url, ClientKind::Test, "느린")
+                .await
+                .unwrap();
+            let mut fast = Robot::connect(&url, ClientKind::Test, "빠른")
+                .await
+                .unwrap();
+            let every = || side.shared.state_every.load(Ordering::Relaxed);
+            assert_eq!(every(), 0);
+            slow.subscribe(10.0).await.unwrap();
+            assert_eq!(every(), 10);
+            fast.subscribe(50.0).await.unwrap();
+            assert_eq!(every(), 2);
+            // 실행 루프처럼 10 ms마다 박자를 세며 1초 동안 넣는다
+            let feeder = {
+                let (samples, shared) = (side.samples.clone(), Arc::clone(&side.shared));
+                thread::spawn(move || {
+                    for tick in 0..100u64 {
+                        let every = u64::from(shared.state_every.load(Ordering::Relaxed));
+                        if every > 0 && tick.is_multiple_of(every) {
+                            let _ = samples.try_send(Sample {
+                                t_ms: tick * 10,
+                                view: view(),
+                            });
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                })
+            };
+            let count = async |robot: &mut Robot| {
+                let mut received = 0;
+                while let Ok(Ok(_)) =
+                    tokio::time::timeout(Duration::from_millis(300), robot.next_state()).await
+                {
+                    received += 1;
+                }
+                received
+            };
+            let (slow_count, fast_count) = tokio::join!(count(&mut slow), count(&mut fast));
+            feeder.join().unwrap();
+            assert!((6..=14).contains(&slow_count), "10 Hz: {slow_count}");
+            assert!((30..=55).contains(&fast_count), "50 Hz: {fast_count}");
+            // 받기를 그만두면 넣는 간격도 바뀐다
+            fast.subscribe(0.0).await.unwrap();
+            assert_eq!(every(), 10);
+            slow.subscribe(0.0).await.unwrap();
+            assert_eq!(every(), 0);
+            assert!(slow.subscribe(f64::NAN).await.is_err());
+        });
+        drop(side);
+        server.join().unwrap().unwrap();
+    }
+
+    /// 실행 루프가 보고를 넣지 못했으면 답이나 이벤트를 잃었으니 모든 연결을 끊는다.
+    #[test]
+    fn lost_reports_close_every_connection() {
+        let (side, url, server) = start();
+        runtime().block_on(async {
+            let mut robot = Robot::connect(&url, ClientKind::Test, "하나")
+                .await
+                .unwrap();
+            side.shared.lost_reports.fetch_add(1, Ordering::Relaxed);
+            match tokio::time::timeout(WAIT, robot.next_event()).await {
+                Ok(Err(ClientError::Closed(why))) => assert!(why.contains("잃었다"), "{why}"),
+                other => panic!("끊겨야 한다: {other:?}"),
+            }
+        });
+        drop(side);
+        server.join().unwrap().unwrap();
+    }
+
+    /// 실행 루프가 끝나면 남은 이벤트를 보낸 뒤 닫고, 서버도 끝난다.
+    #[test]
+    fn the_end_of_the_loop_sends_what_is_left_then_closes() {
+        let (side, url, server) = start();
+        runtime().block_on(async {
+            let mut robot = Robot::connect(&url, ClientKind::Test, "하나")
+                .await
+                .unwrap();
+            side.reports
+                .send(Report {
+                    t_ms: 9,
+                    replies: Vec::new(),
+                    events: vec![Event::PhaseChanged {
+                        phase: Phase::ShuttingDown,
+                        detail: None,
+                    }],
+                    notes: Vec::new(),
+                })
+                .unwrap();
+            drop(side);
+            let event = tokio::time::timeout(WAIT, robot.next_event())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                event,
+                Event::PhaseChanged {
+                    phase: Phase::ShuttingDown,
+                    detail: None
+                }
+            );
+            match tokio::time::timeout(WAIT, robot.next_event()).await {
+                Ok(Err(ClientError::Closed(why))) => {
+                    assert!(why.contains("서비스를 멈춘다"), "{why}");
+                }
+                other => panic!("닫혀야 한다: {other:?}"),
+            }
+        });
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn close_reasons_fit_the_frame() {
+        let long = "가".repeat(100);
+        let cut = short(&long);
+        assert!(cut.len() <= REASON_BYTES);
+        assert!(long.starts_with(&cut));
+        assert_eq!(short("짧다"), "짧다");
+    }
+}

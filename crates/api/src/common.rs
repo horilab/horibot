@@ -87,7 +87,7 @@ pub enum JogKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JogFrame {
-    /// 사람이 선 자리에서 본 방향 (로봇 설정의 `[jog]`)
+    /// 사람이 선 자리에서 본 방향 (설치 설정의 `[operator]`)
     Base,
     /// 도구의 축
     Tool,

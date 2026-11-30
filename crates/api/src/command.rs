@@ -11,8 +11,8 @@ use crate::common::{ClientKind, Frame, JogFrame, JogKind, JogSpeed, Mode, StepSi
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 #[schemars(extend("discriminator" = {"propertyName": "type"}))]
 pub enum ToController {
-    /// 인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판의 앞자리가 다르면 받지
-    /// 않고 끊는다
+    /// 인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판이 맞지 않으면(앞자리가
+    /// 다르거나, 앞자리가 0인 동안은 뒷자리도 다르면) 까닭을 답하고 끊는다. 인사 전의 다른 명령은 받지 않는다
     #[schemars(title = "HelloMsg")]
     Hello(Hello),
     /// 상태를 받을 주기를 고른다. 처음에는 상태를 보내지 않는다 (이벤트는 늘 보낸다)

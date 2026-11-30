@@ -311,4 +311,8 @@ impl ServoBus for SimBus {
 
     /// 시뮬레이션의 시간은 동기 읽기로만 간다. 기다리지 않는다.
     fn pause(&mut self, _duration: Duration) {}
+
+    fn sim_time(&self) -> Option<f64> {
+        Some(self.time)
+    }
 }

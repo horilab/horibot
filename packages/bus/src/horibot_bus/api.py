@@ -26,7 +26,8 @@ class TakeControlMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["take_control"] = "take_control"
 
@@ -48,7 +49,8 @@ class ReleaseControlMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["release_control"] = "release_control"
 
@@ -70,7 +72,8 @@ class WakeMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["wake"] = "wake"
 
@@ -92,7 +95,8 @@ class RestMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["rest"] = "rest"
 
@@ -114,7 +118,8 @@ class ShutdownMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["shutdown"] = "shutdown"
 
@@ -136,7 +141,8 @@ class RecoverMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["recover"] = "recover"
 
@@ -158,7 +164,8 @@ class PauseMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["pause"] = "pause"
 
@@ -180,7 +187,8 @@ class ResumeMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["resume"] = "resume"
 
@@ -202,7 +210,8 @@ class StopMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["stop"] = "stop"
 
@@ -224,7 +233,8 @@ class ClearQueueMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["clear_queue"] = "clear_queue"
 
@@ -426,7 +436,7 @@ class JogFrame(StrEnum):
 
     base = "base"
     """
-    사람이 선 자리에서 본 방향 (로봇 설정의 `[jog]`)
+    사람이 선 자리에서 본 방향 (설치 설정의 `[operator]`)
     """
     tool = "tool"
     """
@@ -500,7 +510,7 @@ class Backend(StrEnum):
     """
 
 
-type ServoError = Annotated[int, Field(ge=0, le=255)]
+type ServoError = Annotated[int | None, Field(ge=0, le=255)]
 
 
 class Phase(StrEnum):
@@ -872,7 +882,8 @@ class SubscribeMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["subscribe"] = "subscribe"
     body: Subscribe
@@ -895,7 +906,8 @@ class GripperOpenMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["gripper_open"] = "gripper_open"
     body: GripperOpen
@@ -918,7 +930,8 @@ class GripperGraspMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["gripper_grasp"] = "gripper_grasp"
     body: GripperGrasp
@@ -941,7 +954,8 @@ class SetSpeedMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["set_speed"] = "set_speed"
     body: SetSpeed
@@ -1089,6 +1103,10 @@ class Welcome(BaseModel):
     """
     셀 안에서 이 로봇을 부르는 이름 (설치 설정). 버스 키에도 쓴다 (0046의 2의 셀)
     """
+    tool: str
+    """
+    단 도구의 이름 (설치 설정)
+    """
     controller: str
     """
     컨트롤러 프로그램과 커밋 (기록에 남긴다)
@@ -1099,11 +1117,16 @@ class Welcome(BaseModel):
     """
     kinematics_hash: str
     """
-    로봇 모델(설계 값, 보정 결과, 단 도구)의 지문. 상태의 링크 자리와 끝점은 이 모델로 계산한다
+    로봇 모델(설계 값, 보정 결과, 단 도구)의 지문: 관절 원점, 플랜지, 도구 끝점 [m]을 JSON 배열로 쓴 글의
+    SHA-256 앞 8자리. 상태의 링크 자리와 끝점은 이 모델로 계산한다
     """
     collision_hash: str
     """
-    부딪힘 검사 형상의 지문 (`data/collision/`)
+    부딪힘 검사 형상의 지문: `data/collision/`의 파일(자리와 내용, 줄바꿈은 LF)의 SHA-256 앞 8자리
+    """
+    installation_hash: str
+    """
+    설치 설정의 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리 (0047의 7)
     """
     poses: list[str]
     """
@@ -1134,11 +1157,11 @@ class GripperState(BaseModel):
     가려는 폭 [mm]
     """
     grip: Grip
-    load_percent: float
+    load_percent: float | None = None
     """
-    서보 부하 [%]
+    서보 부하 [%]. 읽지 못했으면 없다 (온도도 같다)
     """
-    temp_c: int
+    temp_c: int | None = None
     """
     서보 온도 [°C]
     """
@@ -1235,8 +1258,8 @@ class WarningEvent(BaseModel):
 
 class HelloMsg(BaseModel):
     """
-    인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판의 앞자리가 다르면 받지
-    않고 끊는다
+    인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판이 맞지 않으면(앞자리가
+    다르거나, 앞자리가 0인 동안은 뒷자리도 다르면) 까닭을 답하고 끊는다. 인사 전의 다른 명령은 받지 않는다
     """
 
     id: Annotated[int | None, Field(ge=0)] = None
@@ -1251,7 +1274,8 @@ class HelloMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["hello"] = "hello"
     body: Hello
@@ -1274,7 +1298,8 @@ class SetModeMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["set_mode"] = "set_mode"
     body: SetMode
@@ -1297,7 +1322,8 @@ class MoveLineMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["move_line"] = "move_line"
     body: MoveLine
@@ -1321,7 +1347,8 @@ class JogMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["jog"] = "jog"
     body: Jog
@@ -1344,7 +1371,8 @@ class JogStepMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["jog_step"] = "jog_step"
     body: JogStep
@@ -1388,7 +1416,8 @@ class EventMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["event"] = "event"
     body: Annotated[
@@ -1466,23 +1495,23 @@ class State(BaseModel):
     """
     줄에서 기다리는 명령 수
     """
-    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    q_deg: Annotated[list[float | None], Field(max_length=6, min_length=6)]
     """
-    관절 각 [°]: 서보가 읽은 값
+    관절 각 [°]: 서보가 읽은 값. 읽지 못한 관절은 null이다 (서보 전원이 꺼졌을 때 등)
     """
-    target_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    target_deg: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
     """
-    관절 목표 [°]: 실행 루프가 따르는 값
+    관절 목표 [°]: 실행 루프가 따르는 값. 토크가 꺼져 있으면 없다
     """
-    load_percent: Annotated[list[float], Field(max_length=6, min_length=6)]
+    load_percent: Annotated[list[float | None], Field(max_length=6, min_length=6)]
     """
-    서보 부하 [%]: 부호가 있다
+    서보 부하 [%]: 부호가 있다. 읽지 못한 서보는 null이다 (아래 셋도 같다)
     """
-    temp_c: Annotated[list[int], Field(max_length=6, min_length=6)]
+    temp_c: Annotated[list[int | None], Field(max_length=6, min_length=6)]
     """
     서보 온도 [°C]
     """
-    voltage_v: Annotated[list[float], Field(max_length=6, min_length=6)]
+    voltage_v: Annotated[list[float | None], Field(max_length=6, min_length=6)]
     """
     서보 전압 [V]
     """
@@ -1490,15 +1519,15 @@ class State(BaseModel):
     """
     서보 오류 비트 (서보의 상태 칸, 0이면 없다)
     """
-    tcp: Pose
+    tcp: Pose | None = None
     """
-    끝점 자세 (단 도구의 끝점)
+    끝점 자세 (단 도구의 끝점). 여섯 관절을 다 읽었을 때만 있다 (링크와 플랜지도 같다)
     """
-    links: Annotated[list[Pose], Field(max_length=6, min_length=6)]
+    links: Annotated[list[Pose] | None, Field(max_length=6, min_length=6)] = None
     """
     J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)
     """
-    flange: Pose
+    flange: Pose | None = None
     """
     플랜지 자세
     """
@@ -1509,6 +1538,14 @@ class State(BaseModel):
     jog: JogStatus
     """
     조그 상태
+    """
+    tool: str
+    """
+    단 도구의 이름 (설치 설정)
+    """
+    note: str | None = None
+    """
+    흐름이나 안전 상태의 까닭 (서보가 답하지 않음, 일어나지 못한 까닭, 멈춘 까닭)
     """
     kinematics_hash: str
     """
@@ -1533,7 +1570,8 @@ class MoveJointMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["move_joint"] = "move_joint"
     body: MoveJoint
@@ -1556,7 +1594,8 @@ class ReplyMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["reply"] = "reply"
     body: Reply
@@ -1579,7 +1618,8 @@ class StateMsg(BaseModel):
     """
     t: Annotated[int, Field(ge=0)]
     """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
     """
     type: Literal["state"] = "state"
     body: State
@@ -1616,5 +1656,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.1"
+API_VERSION = "0.2"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

@@ -866,7 +866,11 @@ pub fn seated(q: &[f64; 6], rest: &[f64; 6], above: &[f64; 6], within: f64) -> b
 
 // ===== 조그 단계 (실행 명령의 순서, 0043의 1 ~ 5) =====
 
-/// 조그 단계에 쓰는 것. 실행 명령이 만들어 순서에 넘긴다 (`Runner::set_jog`).
+/// 조그에서 아래팔이 선반에 앉았다고 보는 폭 [°]: J1 ~ J3이 쉬는 자세와 쉬는 자세 위를 잇는 길에서 이만큼 안이면
+/// 움직이는 키를 받지 않는다 (0043). 부딪힘 검사가 앉는 길에서만 닿음을 봐주는 폭(2°)보다 넓게 잡는다
+pub const SEAT_WITHIN_DEG: f64 = 5.0;
+
+/// 조그 단계에 쓰는 것. 실행 명령이 만들어 순서에 넘기고(`Runner::set_jog`), 컨트롤러 서비스는 동작 층에 넘긴다.
 pub struct JogKit {
     pub settings: JogSettings,
     /// 도구 끝점을 단 기구학 (도구 기준의 축, 자세 남기기, 직교 조그의 관절 속도)
@@ -880,6 +884,34 @@ pub struct JogKit {
     /// 홈 자세로 갈 빠르기 (실행 루프의 한계에 곱한다. 순서의 speed_percent)
     pub home_speed: f64,
     pub guard: Guard,
+}
+
+impl JogKit {
+    /// 로봇 설정(설치 설정을 단 것)에서 만든다: 조그 설정, 도구 끝점을 단 기구학, 쉬는 자세·쉬는 자세 위·홈 자세,
+    /// 홈으로 갈 빠르기, 부딪힘 지킴이 스레드. 실행 루프 스레드가 아닌 곳에서 부른다 (지킴이 스레드가 실시간 설정을
+    /// 물려받지 않게).
+    pub fn from_settings(
+        settings: &crate::settings::Settings,
+        model: Model,
+        home_speed: f64,
+    ) -> Result<Self, String> {
+        let pose = |name: &str| {
+            settings
+                .pose(name)
+                .copied()
+                .ok_or_else(|| format!("조그에는 로봇 설정의 자세 {name}이 있어야 한다"))
+        };
+        Ok(Self {
+            settings: settings.jog,
+            kinematics: settings.kinematics.clone(),
+            rest: pose("rest")?,
+            rest_above: pose("rest_above")?,
+            home: pose("home")?,
+            seat_within: SEAT_WITHIN_DEG.to_radians(),
+            home_speed,
+            guard: Guard::spawn(model, settings.run_loop.max_acceleration)?,
+        })
+    }
 }
 
 /// 조그 단계에서 하는 일.

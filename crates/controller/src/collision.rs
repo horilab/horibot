@@ -47,6 +47,74 @@ pub const MIN_STEP_MM: f32 = 0.5;
 /// 이동 하나에서 검사할 자세 수의 상한 (막히지 않았는데 넘으면 알린다)
 const MAX_SAMPLES: usize = 20_000;
 
+/// 형상 자료 폴더의 지문 (API 인사의 답의 `collision_hash`, 0046의 5): 폴더 아래 모든 파일을 상대 자리(`/`로
+/// 잇는다) 차례로 늘어놓고, 자리와 내용(줄바꿈은 LF로 맞춘다)을 잇달아 넣은 SHA-256의 앞 8자리. 같은 자료면 어느
+/// PC에서 읽어도 같다.
+pub fn fingerprint(dir: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+
+    fn walk(
+        dir: &Path,
+        prefix: &str,
+        out: &mut Vec<(String, std::path::PathBuf)>,
+    ) -> Result<(), String> {
+        let entries =
+            fs::read_dir(dir).map_err(|e| format!("{}을 읽지 못했다: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}을 읽지 못했다: {e}", dir.display()))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if path.is_dir() {
+                walk(&path, &relative, out)?;
+            } else {
+                out.push((relative, path));
+            }
+        }
+        Ok(())
+    }
+
+    let mut files = Vec::new();
+    walk(dir, "", &mut files)?;
+    if files.is_empty() {
+        return Err(format!("{}에 형상 자료가 없다", dir.display()));
+    }
+    files.sort();
+    let mut hasher = Sha256::new();
+    for (relative, path) in &files {
+        let bytes = fs::read(path).map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
+        hasher.update(relative.as_bytes());
+        hasher.update([0u8]);
+        // 윈도우에서 받은 레포는 줄바꿈이 CRLF일 수 있다: LF로 맞춘다 (설치 설정의 지문과 같다)
+        let mut previous_cr = false;
+        let mut text = Vec::with_capacity(bytes.len());
+        for byte in bytes {
+            if previous_cr && byte != b'\n' {
+                text.push(b'\r');
+            }
+            previous_cr = byte == b'\r';
+            if !previous_cr {
+                text.push(byte);
+            }
+        }
+        if previous_cr {
+            text.push(b'\r');
+        }
+        hasher.update(&text);
+        hasher.update([0u8]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 /// 부딪힘 검사의 형상과 기준. 복제는 싸다 (조각은 나눠 쓴다): 조그 지킴이와 이동 계획이 하나씩 쥔다.
 #[derive(Clone)]
 pub struct Model {
@@ -968,6 +1036,27 @@ mod tests {
             normal: [0.0, 0.0, 1.0],
             offset_mm: 0.0,
         }
+    }
+
+    /// 형상 폴더의 지문: 줄바꿈이 CRLF여도 같고, 내용이나 파일 자리가 바뀌면 다르다.
+    #[test]
+    fn the_fingerprint_follows_files_not_line_endings() {
+        let dir = std::env::temp_dir().join(format!("horibot-collision-fp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("pieces")).unwrap();
+        fs::write(dir.join("parts.json"), "{\"parts\": []}\n").unwrap();
+        fs::write(dir.join("pieces/a.json"), "[1, 2]\n[3]\n").unwrap();
+        let first = fingerprint(&dir).unwrap();
+        assert_eq!(first.len(), 8);
+        fs::write(dir.join("pieces/a.json"), "[1, 2]\r\n[3]\r\n").unwrap();
+        assert_eq!(fingerprint(&dir).unwrap(), first, "CRLF");
+        fs::write(dir.join("pieces/a.json"), "[1, 2]\n[4]\n").unwrap();
+        let changed = fingerprint(&dir).unwrap();
+        assert_ne!(changed, first, "내용");
+        fs::rename(dir.join("pieces/a.json"), dir.join("pieces/b.json")).unwrap();
+        assert_ne!(fingerprint(&dir).unwrap(), changed, "자리");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(fingerprint(&dir).is_err(), "없는 폴더");
     }
 
     #[test]

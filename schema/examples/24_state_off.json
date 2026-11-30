@@ -1,0 +1,63 @@
+{
+  "type": "state",
+  "seq": 12,
+  "t": 1796010000300,
+  "body": {
+    "phase": "off",
+    "safety": "normal",
+    "motion": "still",
+    "mode": "manual",
+    "speed_percent": 100.0,
+    "queued": 0,
+    "q_deg": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "load_percent": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "temp_c": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "voltage_v": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "servo_errors": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "jog": {
+      "kind": "joint",
+      "frame": "base",
+      "mode": "move",
+      "speed": "slow",
+      "step": "small"
+    },
+    "tool": "평행 그리퍼",
+    "note": "서보가 답하지 않는다 (서보 전원?)",
+    "kinematics_hash": "3f9a1c07"
+  }
+}

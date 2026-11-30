@@ -65,6 +65,12 @@ CRATE_ALLOWED_INTERNAL: dict[str, set[str]] = {
     "horibot-bench": {"horibot-servo", "horibot-controller"},
 }
 
+# 시험에서만(dev-dependencies) 더 부를 수 있는 크레이트. 컨트롤러 서비스의 통합 시험은 로봇 모듈과 같은 클라이언트로
+# 붙는다 (0023의 4). 제품 코드의 방향(위)은 그대로다.
+CRATE_ALLOWED_DEV: dict[str, set[str]] = {
+    "horibot-controller": {"horibot-client"},
+}
+
 # 시리얼 포트를 여는 크레이트. 서보에 닿는 길이라 horibot-servo만 쓴다.
 SERIAL_CRATES = {"serialport", "serial2", "tokio-serial", "mio-serial", "rustypot"}
 
@@ -167,9 +173,14 @@ def test_crate_dependencies_follow_direction() -> None:
     for crate in _crates():
         name = crate["name"]
         dependencies = {dependency["name"] for dependency in crate["dependencies"]}
-        internal = {d for d in dependencies if d.startswith("horibot-")}
         allowed = CRATE_ALLOWED_INTERNAL.get(name, set())
-        assert internal <= allowed, f"{name}: {sorted(internal - allowed)}"
+        for dependency in crate["dependencies"]:
+            other = dependency["name"]
+            if not other.startswith("horibot-"):
+                continue
+            test_only = dependency["kind"] == "dev"
+            ok = other in allowed or (test_only and other in CRATE_ALLOWED_DEV.get(name, set()))
+            assert ok, f"{name}: {other}" + (" (시험에서)" if test_only else "")
         serial = dependencies & SERIAL_CRATES
         assert not serial or name == "horibot-servo", (
             f"{name}: {sorted(serial)}. 시리얼 포트는 horibot-servo만 연다"

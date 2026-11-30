@@ -1,0 +1,24 @@
+[package]
+name = "horibot-client"
+description = "컨트롤러 API의 웹소켓 클라이언트와 명령 줄 도구(horibot-remote): 로봇 모듈, 명령 줄 도구, 통합 시험이 쓴다 (docs/decisions/0023-robot-controller.md의 4, 0047-controller-service.md의 9)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+horibot-api = { version = "0.1.0", path = "../api" }
+serde_json = "1.0.154"
+# 실행기 (0047의 10): 명령 줄 도구는 스레드 하나로 돈다
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+# 웹소켓 클라이언트 (0047의 10). TLS는 펜던트 때 얹는다
+tokio-tungstenite = "0.29.0"
+
+[[bin]]
+name = "horibot-remote"
+path = "src/bin/remote.rs"
+
+[lints]
+workspace = true

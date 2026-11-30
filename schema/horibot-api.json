@@ -36,7 +36,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각"
+          "description": "보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그\n값을 읽은 박자의 때다"
         }
       },
       "required": [
@@ -61,7 +61,7 @@
             "body"
           ],
           "title": "HelloMsg",
-          "description": "인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판의 앞자리가 다르면 받지\n않고 끊는다"
+          "description": "인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판이 맞지 않으면(앞자리가\n다르거나, 앞자리가 0인 동안은 뒷자리도 다르면) 까닭을 답하고 끊는다. 인사 전의 다른 명령은 받지 않는다"
         },
         {
           "type": "object",
@@ -800,7 +800,7 @@
         {
           "type": "string",
           "const": "base",
-          "description": "사람이 선 자리에서 본 방향 (로봇 설정의 `[jog]`)",
+          "description": "사람이 선 자리에서 본 방향 (설치 설정의 `[operator]`)",
           "default": "base"
         },
         {
@@ -886,7 +886,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각"
+          "description": "보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그\n값을 읽은 박자의 때다"
         }
       },
       "required": [
@@ -1054,6 +1054,10 @@
               "type": "string",
               "description": "셀 안에서 이 로봇을 부르는 이름 (설치 설정). 버스 키에도 쓴다 (0046의 2의 셀)"
             },
+            "tool": {
+              "type": "string",
+              "description": "단 도구의 이름 (설치 설정)"
+            },
             "controller": {
               "type": "string",
               "description": "컨트롤러 프로그램과 커밋 (기록에 남긴다)"
@@ -1064,11 +1068,15 @@
             },
             "kinematics_hash": {
               "type": "string",
-              "description": "로봇 모델(설계 값, 보정 결과, 단 도구)의 지문. 상태의 링크 자리와 끝점은 이 모델로 계산한다"
+              "description": "로봇 모델(설계 값, 보정 결과, 단 도구)의 지문: 관절 원점, 플랜지, 도구 끝점 [m]을 JSON 배열로 쓴 글의\nSHA-256 앞 8자리. 상태의 링크 자리와 끝점은 이 모델로 계산한다"
             },
             "collision_hash": {
               "type": "string",
-              "description": "부딪힘 검사 형상의 지문 (`data/collision/`)"
+              "description": "부딪힘 검사 형상의 지문: `data/collision/`의 파일(자리와 내용, 줄바꿈은 LF)의 SHA-256 앞 8자리"
+            },
+            "installation_hash": {
+              "type": "string",
+              "description": "설치 설정의 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리 (0047의 7)"
             },
             "poses": {
               "type": "array",
@@ -1083,10 +1091,12 @@
             "api_version",
             "session",
             "robot",
+            "tool",
             "controller",
             "backend",
             "kinematics_hash",
             "collision_hash",
+            "installation_hash",
             "poses"
           ],
           "title": "Welcome",
@@ -1170,37 +1180,49 @@
         "q_deg": {
           "type": "array",
           "items": {
-            "type": "number",
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "minItems": 6,
           "maxItems": 6,
-          "description": "관절 각 [°]: 서보가 읽은 값"
+          "description": "관절 각 [°]: 서보가 읽은 값. 읽지 못한 관절은 null이다 (서보 전원이 꺼졌을 때 등)"
         },
         "target_deg": {
-          "type": "array",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "type": "number",
             "format": "double"
           },
           "minItems": 6,
           "maxItems": 6,
-          "description": "관절 목표 [°]: 실행 루프가 따르는 값"
+          "description": "관절 목표 [°]: 실행 루프가 따르는 값. 토크가 꺼져 있으면 없다"
         },
         "load_percent": {
           "type": "array",
           "items": {
-            "type": "number",
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "minItems": 6,
           "maxItems": 6,
-          "description": "서보 부하 [%]: 부호가 있다"
+          "description": "서보 부하 [%]: 부호가 있다. 읽지 못한 서보는 null이다 (아래 셋도 같다)"
         },
         "temp_c": {
           "type": "array",
           "items": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32"
           },
           "minItems": 6,
@@ -1210,7 +1232,10 @@
         "voltage_v": {
           "type": "array",
           "items": {
-            "type": "number",
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "minItems": 6,
@@ -1220,7 +1245,10 @@
         "servo_errors": {
           "type": "array",
           "items": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "uint8",
             "minimum": 0,
             "maximum": 255
@@ -1230,11 +1258,21 @@
           "description": "서보 오류 비트 (서보의 상태 칸, 0이면 없다)"
         },
         "tcp": {
-          "$ref": "#/$defs/Pose",
-          "description": "끝점 자세 (단 도구의 끝점)"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "끝점 자세 (단 도구의 끝점). 여섯 관절을 다 읽었을 때만 있다 (링크와 플랜지도 같다)"
         },
         "links": {
-          "type": "array",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "$ref": "#/$defs/Pose"
           },
@@ -1243,7 +1281,14 @@
           "description": "J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)"
         },
         "flange": {
-          "$ref": "#/$defs/Pose",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pose"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "플랜지 자세"
         },
         "gripper": {
@@ -1261,6 +1306,17 @@
           "$ref": "#/$defs/JogStatus",
           "description": "조그 상태"
         },
+        "tool": {
+          "type": "string",
+          "description": "단 도구의 이름 (설치 설정)"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "흐름이나 안전 상태의 까닭 (서보가 답하지 않음, 일어나지 못한 까닭, 멈춘 까닭)"
+        },
         "kinematics_hash": {
           "type": "string",
           "description": "링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)"
@@ -1274,15 +1330,12 @@
         "speed_percent",
         "queued",
         "q_deg",
-        "target_deg",
         "load_percent",
         "temp_c",
         "voltage_v",
         "servo_errors",
-        "tcp",
-        "links",
-        "flange",
         "jog",
+        "tool",
         "kinematics_hash"
       ],
       "description": "팔 상태."
@@ -1479,12 +1532,18 @@
           "$ref": "#/$defs/Grip"
         },
         "load_percent": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "format": "double",
-          "description": "서보 부하 [%]"
+          "description": "서보 부하 [%]. 읽지 못했으면 없다 (온도도 같다)"
         },
         "temp_c": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "int32",
           "description": "서보 온도 [°C]"
         }
@@ -1492,9 +1551,7 @@
       "required": [
         "width_mm",
         "target_mm",
-        "grip",
-        "load_percent",
-        "temp_c"
+        "grip"
       ],
       "description": "그리퍼 상태."
     },
@@ -1982,5 +2039,5 @@
       "description": "알림의 까닭."
     }
   },
-  "x-api-version": "0.1"
+  "x-api-version": "0.2"
 }

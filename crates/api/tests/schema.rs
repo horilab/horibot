@@ -83,6 +83,18 @@ fn bad_examples_are_rejected() {
     }
 }
 
+/// 앞자리가 0인 동안은 판이 다 같아야 같이 쓴다 (뒷자리를 올리며 바꾼다, 0046의 9).
+#[test]
+fn versions_must_match_while_major_is_zero() {
+    use horibot_api::compatible;
+    assert!(compatible("0.2", "0.2"));
+    assert!(!compatible("0.1", "0.2"));
+    assert!(compatible("1.2", "1.5"));
+    assert!(!compatible("1.2", "2.2"));
+    assert!(!compatible("2", "2.0"));
+    assert!(!compatible("x.1", "0.1"));
+}
+
 #[test]
 fn version_is_in_schema() {
     assert_eq!(

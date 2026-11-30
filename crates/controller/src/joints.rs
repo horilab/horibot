@@ -512,6 +512,11 @@ impl<B: ServoBus> Joints<B> {
         self.bus
     }
 
+    /// 버스 (읽기만: 시뮬레이션 시각을 볼 때).
+    pub fn bus(&self) -> &B {
+        &self.bus
+    }
+
     /// 토크를 끈다. 로봇 관절은 끄면 떨어지므로 부르는 쪽이 받쳐 둔 뒤에 끈다.
     pub fn disable(&mut self, id: u8) -> Result<(), String> {
         self.servo(id)?;

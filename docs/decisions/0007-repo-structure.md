@@ -39,7 +39,7 @@ horibot/
 ├── crates/
 │   ├── servo/        서보 버스: 메모리 표, 동기 읽기·쓰기, EEPROM 절차, 가짜 서보 (0024), 시뮬레이션 버스 (0033)
 │   ├── api/          명령·상태·이벤트·버스 메시지 타입. 정의의 원본 (0044, 0046)
-│   ├── client/       컨트롤러 API(WSS)의 클라이언트. 로봇 모듈, 명령 줄, 통합 시험이 쓴다
+│   ├── client/       컨트롤러 API(WSS)의 클라이언트와 명령 줄 도구(horibot-remote). 로봇 모듈, 통합 시험이 쓴다
 │   ├── kinematics/   컨트롤러에서 떼어 낸 기구학 (정기구학, IK). 컨트롤러와 로봇 모듈이 같이 쓴다
 │   ├── collision/    컨트롤러에서 떼어 낸 부딪힘 검사 (0041). 컨트롤러와 로봇 모듈이 같이 쓴다
 │   ├── robot-module/ 로봇 모듈: Zenoh와 컨트롤러 API를 잇는다. 명령 임대, 장면과 물체 검사 (0046)
@@ -77,9 +77,9 @@ horibot/
   - 서보에 직접 닿는 코드(시리얼 포트, 서보 SDK, servo 패키지)는 `crates/servo`와 Python 기준 구현(`packages/servo`)에만 있다. 모듈과 응용은 컨트롤러를 거친다.
   - 파이에서도 도는 servo, camera와 응용이 따로 설치해 쓸 bus, camera-calibration은 무거운 라이브러리를 불러오지 않는다.
   - 따로 설치되는 것(servo, camera, bus, camera-calibration)은 불러오는 것을 모두 자기 pyproject에 적는다. 한 환경에 다 깔린 PC에서는 빠진 의존성이 드러나지 않기 때문이다.
-  - Rust: servo, api, kinematics는 다른 horibot 크레이트를 부르지 않는다. collision은 kinematics만, client는 api만 부른다. controller는 servo, api, kinematics, collision을 부른다. robot-module은 api, client, kinematics, collision만 부르고 controller는 부르지 않는다: 컨트롤러 안쪽에 닿지 않고 같은 기구학과 부딪힘 검사를 쓴다 ([0046](0046-software-foundation.md)). bench는 servo와 controller의 실시간 함수(rt)를 부른다 (실행 명령과 같은 코드로 잰다, [0026](0026-pi-runtime-deploy-records.md)). 시리얼 크레이트는 servo만 쓴다.
+  - Rust: servo, api, kinematics는 다른 horibot 크레이트를 부르지 않는다. collision은 kinematics만, client는 api만 부른다. controller는 servo, api, kinematics, collision을 부른다 (시험에서는 client도 부른다: 서비스의 통합 시험이 로봇 모듈과 같은 클라이언트로 붙는다). robot-module은 api, client, kinematics, collision만 부르고 controller는 부르지 않는다: 컨트롤러 안쪽에 닿지 않고 같은 기구학과 부딪힘 검사를 쓴다 ([0046](0046-software-foundation.md)). bench는 servo와 controller의 실시간 함수(rt)를 부른다 (실행 명령과 같은 코드로 잰다, [0026](0026-pi-runtime-deploy-records.md)). 시리얼 크레이트는 servo만 쓴다.
 - 경계는 문서에만 두지 않고 코드 검사로 막는다.
-  - Python: `tests/test_structure.py`가 커밋 전 검사에서 위 규칙을 모두 본다. 규칙의 원본은 그 파일이고, 아직 없는 패키지(camera-calibration)와 크레이트(client, kinematics, collision, robot-module)의 규칙도 미리 들어 있다. 규칙이 없는 새 패키지는 테스트를 통과하지 못한다. 서보에 직접 닿는 import는 ruff(banned-api)가 편집기에서도 바로 표시한다.
+  - Python: `tests/test_structure.py`가 커밋 전 검사에서 위 규칙을 모두 본다. 규칙의 원본은 그 파일이고, 아직 없는 패키지(camera-calibration)와 크레이트(kinematics, collision, robot-module)의 규칙도 미리 들어 있다. 규칙이 없는 새 패키지는 테스트를 통과하지 못한다. 서보에 직접 닿는 import는 ruff(banned-api)가 편집기에서도 바로 표시한다.
   - Rust: 크레이트는 Cargo.toml에 적은 크레이트만 부를 수 있고, 크레이트 안의 경계(움직이는 명령은 joints만, [0024](0024-servo-bus.md))는 모듈 공개 범위로 컴파일러가 막는다. 크레이트 사이 방향과 시리얼 크레이트 자리는 같은 테스트가 `cargo metadata`로 본다.
 - 경로 계획(IK, 궤적)은 컨트롤러 안에 Rust로 둔다 ([0033](0033-planning-and-simulation.md)). 기구학과 부딪힘 검사는 로봇 모듈을 만들 때 크레이트(kinematics, collision)로 떼어 같이 쓴다 ([0046](0046-software-foundation.md)의 10).
 - 응용과 응용에 딸린 값(블록·박스 규격, 자리)과 출력물은 응용 레포에 둔다 ([0040](0040-github-organization.md)). 젠가 설계 코드만 팔 모델 입구가 생길 때까지 이 레포의 design에 임시로 둔다 ([0046](0046-software-foundation.md)의 6). 무거운 의존성(AI 모델 등)은 응용 레포에만 들어온다.
