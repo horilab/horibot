@@ -312,3 +312,15 @@ DS220+, DSM 7.2.2, Container Manager 24.0.2 ([hardware.md](hardware.md#가진-�
 - 확인하지 못한 것: 26.04 `linux-raspi-realtime`이 파이 4 Rev 1.5에서 부팅되는지, Raspberry Pi OS 실시간 커널 패키지, `drive.file` 범위 토큰이 PC가 만든 폴더를 보는지, Cloud Sync가 수정 시각을 보존하는지, PiShrink 자동 늘리기가 Ubuntu에서 되는지, 파이에서 Feetech 버스 왕복 시간, 파이 4의 Rust 빌드 시간.
 - 컨트롤러 파이에서 잴 것: 커널 선점 방식(`uname -v`), 클럭 정책, 스왑, 방열판·팬과 부하 때 온도, SD 카드 상표, 시각 동기, 어댑터가 `by-id` 경로로 잡히는지, 응답 지연 0과 500 µs에서 동기 읽기·쓰기 왕복(PC와 파이, 0024 만드는 순서 6번). 이 가운데 몇은 답이 났다: 통신이 끊겨도 서보는 마지막 목표에서 버틴다 (맨 서보 확인, [0024](decisions/0024-servo-bus.md)). rustypot은 쓰지 않기로 했고, Windows에서 zigbuild로 musl 빌드한 실행 루프 시험 프로그램(`crates/bench`)이 hori3에서 몇 시간 돌았다 ([0026](decisions/0026-pi-runtime-deploy-records.md)).
 - NAS와 공유기에서 볼 것: 평소 CPU 부하, 공유기 포트 포워딩·DMZ·UPnP, 파이들의 고정 IP 할당.
+
+## 7. 밖에서 펜던트로 들어오는 길 (2026-11-30)
+
+조건: 밖에서도 앱을 깔지 않고 브라우저로 들어오고 로그인을 받는다. 돈이 드는 길은 쓰지 않는다 (사용자). 결정은 [0023](decisions/0023-robot-controller.md)의 4에 있다. 아래 바깥 사실은 웹 검색 결과의 요약으로 봤고, 원문을 열어 확인하지는 않았다.
+
+- Cloudflare Tunnel + Access: Zero Trust 무료 요금제는 50명까지이고 Access(로그인)와 Tunnel이 든다 (제3자 글). 다른 DNS를 그대로 두는 부분 설정(CNAME)은 Business 이상이라, 무료로는 도메인 DNS 전체를 Cloudflare로 옮겨야 한다 ([공식 문서](https://developers.cloudflare.com/dns/zone-setups/partial-setup)). 무료·Pro·Business 요금제의 한국 접속이 서울 대신 도쿄·오사카·홍콩·미국으로 도는 일이 잦다는 보고가 여럿이다 ([커뮤니티](https://community.cloudflare.com/t/korean-visitor-traffic-consistently-routed-away-from-icn-seoul-to-distant-pops-h/961652), [로스앤젤레스로 돌아 2초 넘은 예](https://community.cloudflare.com/t/high-latency-from-south-korea-cloudflare-lax-routing-vs-direct-tokyo-origin/979119)). 공식 설명은 찾지 못했다. Tunnel로 카메라 영상이 끊기거나 몰려 온다는 사용 보고가 있고, 영상을 거기로 보내는 것이 약관상 되는지는 답이 엇갈린다 ([커뮤니티](https://community.cloudflare.com/t/clarification-on-compliance-of-cloudflare-tunnel-zero-trust-for-personal-media-st/816217)).
+- Tailscale Funnel: 무료이고 아직 베타다. 이름은 tailnet의 `ts.net`만 되고, 포트는 443·8443·10000만, 대역폭 제한이 있다고만 적혀 있다. 로그인은 없어 따로 둬야 한다 ([공식 문서](https://tailscale.com/kb/1223/tailscale-funnel)). DSM에서 되는지 적은 글은 찾지 못했다.
+- 돈이 드는 중계 서버: 서울의 작은 서버는 달마다 5달러쯤부터다 (제3자 글). Pangolin(AGPL-3.0)은 이런 서버에 띄우는 중계 프로그램으로, 집 안 연결 프로그램이 WireGuard로 먼저 붙고 로그인(계정, OIDC, 패스키, OTP)이 들어 있다 (제3자 글). Oracle의 무료 서버는 7일 동안 CPU·네트워크·메모리가 거의 놀면 회수할 수 있다는 규칙이 있어(제3자 글), 대부분 놀고 있을 중계에는 맞지 않는다.
+- 직접 연결(WebRTC): 직접 이어지지 않아 중계(TURN)가 드는 연결이 흔히 10~20%이고 폰 망은 더 많을 수 있다 (제3자 글, 어림). 한국 통신사의 자료는 찾지 못했다. Cloudflare TURN은 한 달 1,000 GB까지 무료이고 넘으면 GB당 0.05달러이며, 상한은 쓰는 쪽이 막아야 한다 ([공식 문서](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)).
+- 가전 방식(바깥 메시지 서비스): HiveMQ Cloud의 무료판(연결 100개, 한 달 10 GB, WebSocket)이 2026년 말에 끝난다는 글이 있다 (제3자 글, 엇갈림).
+- DSM에 들어 있는 역방향 프록시는 로그인을 받지 못해서, 로그인을 붙이려면 Docker에 웹 서버와 로그인 프로그램(Authelia 같은 것)을 따로 띄운다 ([Authelia 문서](https://authelia.com/integration/proxies/introduction)). 지우지 못하게 잠그는 스냅샷은 지원하는 모델에서만 된다 ([Synology](https://www.synology.com/en-us/dsm/7.4/software_spec/snapshot_replication)). DS220+가 되는지는 확인하지 못했다.
+- 집에서 확인한 것: 통신사 게이트웨이(LG U+ HGWD-1GR)는 WAN이 Auto일 때 IPv6로만 이어져 게이트웨이에 IPv4 인터넷 주소가 없었고, 포트포워딩·DMZ 메뉴가 막혀 있었다. IPv4 Only로 바꾸자 게이트웨이가 공인 IPv4를 직접 받았다: 게이트웨이에 보이는 IPv4와 밖에서 보이는 IP가 같고, 다음 칸이 같은 대역이다. 집 랜은 IPv6를 받지 않는다 (ipTIME이 넘기지 않는다).
