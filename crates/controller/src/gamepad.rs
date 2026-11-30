@@ -192,21 +192,25 @@ pub enum Buzz {
     Refuse,
     /// 아주 짧게 한 번: 부딪힐 것에 다가가 조그가 느려지는 동안 거리에 따라 거듭 튼다 (주차 센서, 0043)
     Tick,
+    /// 길게 세 번: 꺼도 된다 (끄기를 마쳤다, 0047의 2). 서보 전원의 + 플러그를 빼고 멀티탭을 끈다
+    PowerOff,
 }
 
-/// 떨림 효과: 짧은 것, 긴 것, 거절, 톡
+/// 떨림 효과: 짧은 것, 긴 것, 거절, 톡, 틈을 둔 긴 것
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Effect {
     Pulse,
     Long,
     Refuse,
     Tick,
+    LongApart,
 }
 
 /// 떨림 효과마다 한 번 떠는 길이와 그 앞에 쉬는 틈 (ms). 여러 번 틀면 틈을 두고 거듭 떤다
 const PULSE_MS: u16 = 150;
 const PULSE_GAP_MS: u16 = 120;
 const LONG_MS: u16 = 700;
+const LONG_GAP_MS: u16 = 300;
 const REFUSE_MS: u16 = 400;
 const REFUSE_GAP_MS: u16 = 200;
 const TICK_MS: u16 = 50;
@@ -219,6 +223,7 @@ impl Effect {
             Effect::Long => (LONG_MS, 0),
             Effect::Refuse => (REFUSE_MS, REFUSE_GAP_MS),
             Effect::Tick => (TICK_MS, 0),
+            Effect::LongApart => (LONG_MS, LONG_GAP_MS),
         }
     }
 }
@@ -233,6 +238,7 @@ impl Buzz {
             Buzz::Count(n) => (Effect::Pulse, u16::from(n.max(1))),
             Buzz::Refuse => (Effect::Refuse, 2),
             Buzz::Tick => (Effect::Tick, 1),
+            Buzz::PowerOff => (Effect::LongApart, 3),
         }
     }
 
@@ -245,6 +251,7 @@ impl Buzz {
             Buzz::Count(n) => format!("짧게 {n}번"),
             Buzz::Refuse => "길게 두 번 (받지 않음)".to_owned(),
             Buzz::Tick => "톡".to_owned(),
+            Buzz::PowerOff => "길게 세 번 (꺼도 된다)".to_owned(),
         }
     }
 
@@ -285,7 +292,13 @@ mod device {
     const HINT: &str = "게임패드를 켠다 (동글은 컨트롤러 파이에 꽂혀 있어야 한다)";
     const ENODEV: i32 = 19;
     /// 올리는 떨림 효과 (이 순서로 [`Gamepad::effects`]에 둔다)
-    const EFFECTS: [Effect; 4] = [Effect::Pulse, Effect::Long, Effect::Refuse, Effect::Tick];
+    const EFFECTS: [Effect; 5] = [
+        Effect::Pulse,
+        Effect::Long,
+        Effect::Refuse,
+        Effect::Tick,
+        Effect::LongApart,
+    ];
 
     /// 연 게임패드: 읽기는 [`Gamepad::wait_press`]로 하다가 [`Gamepad::spawn`]으로 스레드에 넘기고, 떨림은 이쪽에
     /// 남는다 (떨림 효과는 장치 파일을 따로 복제해 쥔다).
@@ -558,6 +571,8 @@ mod tests {
         // 거절은 틈 200 ms + 400 ms를 두 번, 톡은 50 ms
         assert_eq!(Buzz::Refuse.total_ms(), 1200);
         assert_eq!(Buzz::Tick.total_ms(), 50);
+        // 꺼도 된다는 틈 300 ms + 700 ms를 세 번
+        assert_eq!(Buzz::PowerOff.total_ms(), 3000);
     }
 
     /// 이벤트가 상태를 고친다: 스틱은 -1 ~ 1(위가 +), 트리거는 0 ~ 1, 십자 키는 위가 +, 버튼은 누르는 동안만.

@@ -1,17 +1,24 @@
 #!/bin/sh
-# 컨트롤러 파이의 처음 설정 (docs/decisions/0026-pi-runtime-deploy-records.md의 2, 4, 5, docs/setup.md의 컨트롤러 파이).
-# PC의 배포 명령이 이 폴더의 파일을 파이의 임시 폴더에 올려 root로 돌린다: uv run tools/deploy.py setup <파이>
+# 컨트롤러 파이의 처음 설정 (docs/decisions/0026-pi-runtime-deploy-records.md의 2, 4, 5, 0047-controller-service.md의
+# 7, 8, docs/setup.md의 컨트롤러 파이). PC의 배포 명령이 이 폴더의 파일을 파이의 임시 폴더에 올려 root로 돌린다:
+# uv run tools/deploy.py setup <파이>
 #
 #     sh setup.sh check <로그인 사용자>   바꾸지 않고 지금 상태만 본다 (할 것이 있으면 끝 코드 1)
 #     sh setup.sh apply <로그인 사용자>   빠진 것을 넣는다. 여러 번 돌려도 같다
 #
-# 같은 폴더에 배포 명령이 만든 horilab-upload.service(rclone 인자를 tools/sync.py에서 채운 것)와 rclone(공식
-# 배포의 linux-arm64 실행 파일, 해시를 맞춘 것)이 있어야 한다.
+# 같은 폴더에 배포 명령이 만든 horilab-upload.service와 horilab-upload-now.service(rclone 인자를 tools/sync.py에서
+# 채운 것), rclone(공식 배포의 linux-arm64 실행 파일, 해시를 맞춘 것), 설치 설정의 처음 값(installation.toml)이
+# 있어야 한다.
 #
 # - 로그인 사용자를 horilab 그룹에 넣는다. 이 그룹은 실행 루프의 SCHED_FIFO와 메모리 잠금 한도, 판 폴더와 기록
-#   폴더의 쓰기, 기록 올리기를 바로 돌리는 sudo 규칙을 받는다. 서보 어댑터(dialout)와 게임패드(input)도 연다.
+#   폴더의 쓰기, sudo 규칙(기록 올리기, 끄기 때 남은 기록 올리기, 파이 끄기)을 받는다. 서보 어댑터(dialout)와
+#   게임패드(input)도 연다.
+# - 컨트롤러 서비스(horilab-controller.service)는 로그인하지 않는 서비스 사용자(horilab-controller)로 돈다. 이
+#   사용자도 horilab, dialout, input 그룹이다. 실행 루프의 한도는 유닛이 준다. 켤 때마다 뜨게만 두고, 지금 띄우거나
+#   멈추는 것은 배포 명령(start, stop)이 한다.
 # - 업로드 사용자(horilab-upload)는 서보 장치를 쓰지 못하고(dialout에 넣지 않는다) 판 폴더도 쓰지 못한다
 #   (horilab에 넣지 않는다). 드라이브 토큰은 이 사용자만 읽는다.
+# - 설치 설정은 처음 한 번만 깔고 덮지 않는다 (파이에서 고친 값이다).
 # - 부팅 인자와 그룹은 다시 켜거나 다시 로그인해야 걸린다.
 set -eu
 
@@ -20,6 +27,8 @@ LOGIN=${2:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 GROUP=horilab
+CONTROLLER=horilab-controller
+SETTINGS=/var/lib/horilab/settings
 UPLOADER=horilab-upload
 UPLOAD_HOME=/var/lib/horilab-upload
 LIMITS=/etc/security/limits.d/90-horilab.conf
@@ -49,6 +58,7 @@ esac
 TODO=0
 RELOAD=0
 REBOOT=0
+RESTART=0
 ok() { printf '통과 %s: %s\n' "$1" "$2"; }
 need() {
   TODO=$((TODO + 1))
@@ -143,11 +153,47 @@ if id "$UPLOADER" >/dev/null 2>&1 || [ "$MODE" = apply ]; then
   want_dir "$UPLOAD_HOME" 700 "$UPLOADER:$UPLOADER"
 fi
 
-# 3. 판 폴더와 기록 폴더 (그룹 쓰기, 새로 만드는 것도 그룹이 따라온다)
+# 2b. 컨트롤러 서비스 사용자 (0047의 8): 로그인하지 않는다. horilab 그룹(판 폴더 읽기, 기록 폴더 쓰기, sudo 규칙)이
+#     첫 그룹이고, 서보 어댑터(dialout)와 게임패드(input)를 연다
+if id "$CONTROLLER" >/dev/null 2>&1; then
+  ok "서비스 사용자" "$CONTROLLER"
+elif [ "$MODE" = check ]; then
+  need "서비스 사용자" "$CONTROLLER가 없다"
+else
+  useradd --system --gid "$GROUP" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$CONTROLLER"
+  did "서비스 사용자" "$CONTROLLER"
+fi
+if id "$CONTROLLER" >/dev/null 2>&1; then
+  for g in dialout input; do
+    if in_group "$CONTROLLER" "$g"; then
+      ok "서비스 사용자" "$CONTROLLER은 $g 그룹이다"
+    elif [ "$MODE" = check ]; then
+      need "서비스 사용자" "$CONTROLLER을 $g 그룹에 넣는다"
+    else
+      usermod -aG "$g" "$CONTROLLER"
+      did "서비스 사용자" "$CONTROLLER을 $g 그룹에 넣었다"
+    fi
+  done
+fi
+
+# 3. 판 폴더, 기록 폴더, 설치 설정 폴더 (그룹 쓰기, 새로 만드는 것도 그룹이 따라온다)
 want_dir /opt/horilab 2775 "root:$GROUP"
 want_dir /opt/horilab/releases 2775 "root:$GROUP"
 want_dir /var/lib/horilab 2775 "root:$GROUP"
 want_dir /var/lib/horilab/records 2775 "root:$GROUP"
+want_dir "$SETTINGS" 2775 "root:$GROUP"
+
+# 3b. 설치 설정 (0047의 7): 처음 한 번만 레포의 처음 값을 깐다. 있으면 덮지 않는다 (파이에서 고친 값이다)
+if [ -f "$SETTINGS/installation.toml" ]; then
+  ok "설치 설정" "$SETTINGS/installation.toml (있는 것을 그대로 쓴다)"
+elif [ ! -f "$HERE/installation.toml" ]; then
+  need "설치 설정" "올린 처음 값이 없다 (배포 명령으로 돌린다)"
+elif [ "$MODE" = check ]; then
+  need "설치 설정" "$SETTINGS/installation.toml에 처음 값을 깐다"
+else
+  install -m 664 -o root -g "$GROUP" "$HERE/installation.toml" "$SETTINGS/installation.toml"
+  did "설치 설정" "$SETTINGS/installation.toml (처음 값)"
+fi
 
 # 4. 실행 루프의 실시간 한도: SCHED_FIFO 80을 쓰고(99는 커널 몫), 메모리를 모두 잠근다 (다시 로그인해야 걸린다)
 want_file "실시간 한도" "$LIMITS" 644 <<EOF || true
@@ -156,11 +202,12 @@ want_file "실시간 한도" "$LIMITS" 644 <<EOF || true
 @$GROUP - memlock unlimited
 EOF
 
-# 5. sudo 규칙: 시험 끝과 끄기 절차에서 기록 올리기를 바로 돌린다 (0026의 5)
+# 5. sudo 규칙: 시험 끝에 기록 올리기를 바로 돌린다 (0026의 5). 컨트롤러 서비스가 끄기를 마치면 남은 기록을 올리고
+#    파이를 끈다 (0047의 2). 컨트롤러(crates/controller/src/system.rs)가 부르는 명령 그대로다
 tmp=$(mktemp)
 cat >"$tmp" <<EOF
-# horilab: 기록 올리기를 바로 돌린다 (docs/decisions/0026의 5). pi/controller/setup.sh가 쓴다
-%$GROUP ALL=(root) NOPASSWD: /usr/bin/systemctl start horilab-upload.service
+# horilab: 기록 올리기와 끄기 (docs/decisions/0026의 5, 0047의 2). pi/controller/setup.sh가 쓴다
+%$GROUP ALL=(root) NOPASSWD: /usr/bin/systemctl start horilab-upload.service, /usr/bin/systemctl start horilab-upload-now.service, /usr/bin/systemctl poweroff
 EOF
 visudo -cqf "$tmp" || {
   echo "sudo 규칙이 틀렸다" >&2
@@ -257,6 +304,15 @@ fi
 if want_file "업로드 타이머" "$UNITS/horilab-upload.timer" 644 <"$HERE/horilab-upload.timer"; then
   RELOAD=1
 fi
+# 끄기 때 남은 기록 올리기: 컨트롤러 서비스가 sudo 규칙으로 띄운다 (켜 두는 유닛이 아니다)
+if want_file "업로드 유닛 (끄기 때)" "$UNITS/horilab-upload-now.service" 644 <"$HERE/horilab-upload-now.service"; then
+  RELOAD=1
+fi
+# 11b. 컨트롤러 서비스 (0047의 8)
+if want_file "컨트롤러 유닛" "$UNITS/horilab-controller.service" 644 <"$HERE/horilab-controller.service"; then
+  RELOAD=1
+  RESTART=1
+fi
 if [ "$RELOAD" -eq 1 ]; then
   systemctl daemon-reload
 fi
@@ -270,6 +326,18 @@ for unit in horilab-cpu.service horilab-upload.timer; do
     did 유닛 "$unit을 켰다"
   fi
 done
+# 컨트롤러 서비스는 켤 때마다 뜨게만 둔다. 지금 띄우거나 멈추는 것은 배포 명령이 한다 (꺼짐일 때만 멈춘다)
+if [ "$(systemctl is-enabled horilab-controller.service 2>/dev/null || true)" = enabled ]; then
+  ok 유닛 "horilab-controller.service 켜짐 (켤 때 뜬다)"
+elif [ "$MODE" = check ]; then
+  need 유닛 "horilab-controller.service가 켤 때 뜨게 한다"
+else
+  systemctl enable horilab-controller.service >/dev/null 2>&1
+  did 유닛 "horilab-controller.service가 켤 때 뜨게 했다 (지금 띄우기: uv run tools/deploy.py start <파이>)"
+fi
+if [ "$RESTART" -eq 1 ] && systemctl is-active --quiet horilab-controller.service; then
+  echo "바뀐 컨트롤러 유닛은 서비스를 다시 띄워야 걸린다: 팔이 꺼짐일 때 uv run tools/deploy.py stop <파이> 뒤 start"
+fi
 
 # 12. 지금 클럭 정책 (유닛이 걸었는지)
 governors=$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null | sort -u | tr '\n' ' ')

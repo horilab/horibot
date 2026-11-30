@@ -136,18 +136,19 @@ code --install-extension rust-lang.rust-analyzer
 
 컨트롤러 파이(hori1)는 PC의 배포 명령으로 처음 설정하고, 판을 올린다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4, 5). 파이에는 Ubuntu와 SSH 키, 비밀번호 없는 sudo가 들어 있어야 한다 (OS를 깔 때 넣었다). 서보 전원은 없어도 된다. 아래 `hori1`은 ssh에 주는 이름이다 (`사용자@192.168.0.101`도 된다).
 
-1. 처음 설정: `uv run tools/deploy.py setup hori1`로 지금 상태를 보고("할 것"), `--yes`를 붙여 넣는다. 여러 번 돌려도 같다.
+1. 처음 설정: `uv run tools/deploy.py setup hori1`로 지금 상태를 보고("할 것"), `--yes`를 붙여 넣는다. 여러 번 돌려도 같다. 컨트롤러 서비스의 유닛과 서비스 사용자, 설치 설정(`/var/lib/horilab/settings/installation.toml`, 없을 때만 처음 값)도 이때 넣는다 ([0047](decisions/0047-controller-service.md)의 8).
 2. 파이를 다시 켠다 (`ssh hori1 sudo reboot`). 부팅 인자와 그룹이 이때 걸린다.
 3. 드라이브 로그인: `uv run tools/deploy.py login hori1`. PC의 브라우저가 열리면 데이터를 둘 구글 계정으로 로그인한다 (이 PC가 먼저 `tools/sync.py login`을 해 둬야 한다, 7). 파이마다 한 번이다.
 4. `uv run tools/deploy.py setup hori1`을 다시 돌려 "할 것"이 없는지 본다.
-5. 판 올리기: `uv run tools/deploy.py deploy hori1 --yes`. 컨트롤러를 파이용으로 빌드해 실행 파일, `data/robot.toml`, `data/scripts/`를 올리고, 새 판의 자가 점검을 보인다. 되돌리기는 `rollback hori1 --yes`, 상태는 `status hori1`이다.
+5. 판 올리기: `uv run tools/deploy.py deploy hori1 --yes`. 컨트롤러를 파이용으로 빌드해 실행 파일, `data/robot.toml`, `data/scripts/`를 올리고, 새 판의 자가 점검을 보인다. 컨트롤러 서비스가 돌고 있으면 꺼짐일 때만 멈췄다가 새 판으로 다시 띄운다. 되돌리기는 `rollback hori1 --yes`, 상태는 `status hori1`이다.
+6. 컨트롤러 서비스는 켤 때마다 뜬다. 처음에는 `uv run tools/deploy.py start hori1`로 띄운다. 로그는 `ssh hori1 journalctl -u horilab-controller`다.
 
-파이에서 컨트롤러를 돌릴 때는 판 폴더에서, 어댑터는 고정 경로로, 기록은 기록 폴더로 준다. Enter로 멈추는 명령은 `ssh -t`로 사용자가 보는 창에서 띄운다:
+파이에서 서보 포트를 쓰는 명령(`run`, `zero`, `apply`, `check`, `timing`)은 서비스를 멈춘 뒤 돌린다: 팔이 꺼짐(쉬는 자세, 토크 꺼짐)일 때 `uv run tools/deploy.py stop hori1`, 끝나면 `start hori1`이다. 판 폴더에서, 어댑터는 고정 경로로, 기록은 기록 폴더로 준다. Enter로 멈추는 명령은 `ssh -t`로 사용자가 보는 창에서 띄운다:
 
 ```sh
 ssh -t hori1 'cd /opt/horilab/current && ./horibot-controller run --script data/scripts/<순서>.toml --port /dev/serial/by-id/<어댑터> --records /var/lib/horilab/records'
 ```
 
 - 어댑터 경로는 `./horibot-controller ports`나 `selfcheck`가 보인다.
-- 기록은 파이의 타이머가 드라이브로 올린다 (몇 분마다, 2분 넘게 안 바뀐 파일). 바로 올리려면 `ssh hori1 sudo systemctl start horilab-upload.service`, PC에서 받을 때는 `uv run tools/sync.py pull`이다.
+- 기록은 파이의 타이머가 드라이브로 올린다 (몇 분마다, 2분 넘게 안 바뀐 파일). 서비스로 끄면 끄기 전에 남은 기록을 2분까지 올린다. 바로 올리려면 `ssh hori1 sudo systemctl start horilab-upload.service`, PC에서 받을 때는 `uv run tools/sync.py pull`이다.
 - 커널을 올린 뒤에는 `setup hori1`을 다시 돌려 부팅 인자가 남았는지 본다. 실행 명령도 빠진 것을 "알림"으로 보인다.

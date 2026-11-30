@@ -10,21 +10,26 @@
 //!   상태를 실행 루프가 박자마다 읽는다 (0023의 8).
 //! - 기록 스레드 ([`crate::recorder`], 0047의 6): 실행 루프는 박자마다 관절 값(꺼짐이면 1초마다)과 끝난 구간을,
 //!   API 스레드는 오간 메시지를 넣기만 한다. 서비스가 뜰 때마다 기록 폴더 하나다.
-//! - 끝: 끄기를 마치면(쉬러 가서 토크를 껐다) 끝나고, 부르는 쪽이 파이를 끈다. 멈춤 신호(리눅스의 SIGTERM과
-//!   Ctrl+C)나 [`Service::stop`]이면 하던 움직임을 감속해 세우고 토크를 켠 채 끝난다: 다시 뜬 서비스가 이어받는다
-//!   (0047의 2). 기록은 실행 루프와 API 스레드가 끝난 뒤 남은 것을 쓰고 닫는다.
+//! - 끝: 실행 루프가 끝나면 끝내는 스레드가 API 서버, 게임패드, 기록을 차례로 닫는다. 끄기를 마치면(쉬러 가서
+//!   토크를 껐다) 끝나고, 컨트롤러 파이([`PowerOff`])에서는 그 사이에 기록을 먼저 닫아 남은 기록을 올리고 "꺼도
+//!   된다"를 이벤트와 게임패드 떨림으로 알린 뒤 끝난다: 부르는 쪽이 파이를 끈다 (0047의 2). 멈춤 신호(리눅스의
+//!   SIGTERM과 Ctrl+C)나 [`Service::stop`]이면 하던 움직임을 감속해 세우고 토크를 켠 채 끝난다: 다시 뜬 서비스가
+//!   이어받는다.
+//! - systemd (컨트롤러 파이의 유닛, 0047의 8): 떴다, 지금 흐름(상태 글), 끝내는 중을 알리고, 실행 루프의 박자가
+//!   나아갈 때만 살아 있다는 신호를 보낸다. 실행 루프는 박자 수와 흐름을 원자 값에 쓰기만 하고, 알리는 일은 따로
+//!   된 스레드가 한다. 유닛 밖에서는 알리지 않는다.
 
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
-use horibot_api::{Backend, Event, Phase};
+use horibot_api::{Backend, Event, Phase, Safety};
 
 use horibot_servo::feetech::ServoBus;
 
@@ -54,6 +59,11 @@ const PAD_RETRY: Duration = Duration::from_millis(500);
 const PAD_POLL: Duration = Duration::from_millis(20);
 /// 떨림 줄. 차면 버린다
 const BUZZES: usize = 16;
+/// 끄기를 마친 뒤 남은 기록을 올리는 시간의 상한 (0047의 2). 컨트롤러 유닛의 멈추는 시간 상한(TimeoutStopSec)은
+/// 이보다 길다
+pub const UPLOAD_LIMIT: Duration = Duration::from_secs(120);
+/// systemd에 알릴 것이 바뀌었는지 들여다보는 간격
+const NOTIFY_POLL: Duration = Duration::from_millis(200);
 
 /// 서비스를 띄울 때 넘기는 것.
 pub struct Config<B> {
@@ -82,6 +92,16 @@ pub struct Config<B> {
     pub liveness: Duration,
     /// 기록을 남긴다 (0047의 6). 없으면 남기지 않는다 (API 서버만 보는 시험)
     pub records: Option<RecordsSetup>,
+    /// 끄기를 마친 뒤 남은 기록을 올리고 "꺼도 된다"를 알린다 (컨트롤러 파이, `serve --power-off`). 없으면 끄기를
+    /// 마치고 바로 끝난다 (시뮬레이션)
+    pub power_off: Option<PowerOff>,
+}
+
+/// 끄기를 마친 뒤 컨트롤러 파이가 할 일 (0047의 2): 기록을 닫은 뒤 남은 기록을 올린다. 그 뒤 "꺼도 된다"를 알리고
+/// 서비스가 끝나면 부르는 쪽이 컴퓨터를 끈다 ([`Ended::power_off`]).
+pub struct PowerOff {
+    /// 남은 기록을 올린다 (상한을 받는다): 다 올렸으면 Ok
+    pub upload: Box<dyn FnOnce(Duration) -> Result<(), String> + Send>,
 }
 
 /// 서비스의 기록에 넘기는 것.
@@ -111,20 +131,18 @@ pub struct Ended {
     pub torque_on: bool,
     /// 남긴 기록
     pub records: Option<RecordsEnd>,
+    /// "꺼도 된다"를 알렸다 ([`PowerOff`]): 부르는 쪽이 컴퓨터를 끈다
+    pub power_off: bool,
 }
 
 /// 띄운 서비스.
 pub struct Service {
     address: SocketAddr,
     quit: Arc<AtomicBool>,
-    runloop: Option<JoinHandle<Result<Ended, String>>>,
-    api: Option<JoinHandle<Result<(), String>>>,
-    pad: Option<JoinHandle<()>>,
     thread: Option<LoopThread>,
-    recorder: Option<JoinHandle<RecordsEnd>>,
-    /// 기록 스레드를 세운다 (실행 루프와 API 스레드가 끝난 뒤)
-    records_stop: Arc<AtomicBool>,
     records_folder: Option<PathBuf>,
+    /// 끝내는 스레드: 실행 루프가 끝나기를 기다렸다가 서비스를 닫고 끝난 모양을 낸다 ([`Finish`])
+    finish: Option<JoinHandle<Result<Ended, String>>>,
 }
 
 impl Service {
@@ -145,6 +163,7 @@ impl Service {
             period,
             liveness,
             records: records_setup,
+            power_off,
         } = config;
         let address = listener
             .local_addr()
@@ -210,10 +229,17 @@ impl Service {
         let quit = Arc::new(AtomicBool::new(false));
         let pad = gamepad.then(PadLink::new);
         let reader = pad.as_ref().map(PadLink::reader);
+        // 끝내는 스레드가 "꺼도 된다"를 떨림으로 알린다
+        let pad_buzz = pad.as_ref().map(PadLink::reader);
         let (loop_side, api_side) = server::link();
+        // 끝내는 스레드가 실행 루프가 끝난 뒤 "꺼도 된다"를 넣는 보고 줄 (이것까지 버려야 API 서버가 끝난다)
+        let end_reports = loop_side.reports.clone();
+        let shared = Arc::clone(&loop_side.shared);
+        let pulse = Arc::new(Pulse::new());
         let (ready_tx, ready_rx) = mpsc::channel();
         let loop_quit = Arc::clone(&quit);
         let loop_records = records.clone();
+        let loop_pulse = Arc::clone(&pulse);
         let runloop = thread::Builder::new()
             .name("runloop".to_owned())
             .stack_size(rt::PREFAULT_STACK + 1024 * 1024)
@@ -223,6 +249,7 @@ impl Service {
                     side: loop_side,
                     pad: reader,
                     records: loop_records,
+                    pulse: loop_pulse,
                     period,
                     realtime,
                 };
@@ -289,16 +316,50 @@ impl Service {
             },
             None => None,
         };
+        // systemd에 알리는 스레드 (유닛 안에서만). 못 띄우면 알리기만 빠진다: 살아 있다는 신호가 없으면 systemd가
+        // 다시 띄우니 알린다
+        let notifier = if system::notifying() {
+            let pulse = Arc::clone(&pulse);
+            let watchdog = system::watchdog_every();
+            thread::Builder::new()
+                .name("systemd-notify".to_owned())
+                .spawn(move || notify_systemd(&pulse, watchdog))
+                .map_err(|e| server::log(&format!("systemd에 알리는 스레드를 띄우지 못했다: {e}")))
+                .ok()
+        } else {
+            None
+        };
+        let finish = Finish {
+            runloop,
+            api,
+            pad,
+            recorder,
+            records_stop,
+            records_folder: records_folder.clone(),
+            reports: end_reports,
+            shared,
+            pad_buzz,
+            quit: Arc::clone(&quit),
+            pulse,
+            notifier,
+            power_off,
+        };
+        let finish = thread::Builder::new()
+            .name("service-end".to_owned())
+            .spawn(move || finish.run())
+            .map_err(|e| {
+                // 끝내는 스레드 없이는 닫을 길이 없다: 실행 루프와 API 서버를 세운다
+                quit.store(true, Ordering::Relaxed);
+                format!("끝내는 스레드를 띄우지 못했다: {e}")
+            })?;
+        // systemd: 떴다 (Type=notify의 유닛은 이것을 받아야 시작을 마친다)
+        system::notify("READY=1");
         Ok(Self {
             address,
             quit,
-            runloop: Some(runloop),
-            api: Some(api),
-            pad,
             thread: thread_info,
-            recorder,
-            records_stop,
             records_folder,
+            finish: Some(finish),
         })
     }
 
@@ -333,36 +394,11 @@ impl Service {
     }
 
     fn join(&mut self) -> Result<Ended, String> {
-        let ended = match self.runloop.take() {
-            Some(runloop) => runloop
+        match self.finish.take() {
+            Some(finish) => finish
                 .join()
-                .unwrap_or_else(|_| Err("실행 루프 스레드가 죽었다".to_owned())),
+                .unwrap_or_else(|_| Err("끝내는 스레드가 죽었다".to_owned())),
             None => Err("이미 끝났다".to_owned()),
-        };
-        // 실행 루프가 끝나면 API 서버는 남은 것을 보내고 스스로 끝난다. 게임패드 스레드는 여기서 세운다
-        self.quit.store(true, Ordering::Relaxed);
-        let api = self
-            .api
-            .take()
-            .map(|api| api.join().map_err(|_| "API 스레드가 죽었다".to_owned()));
-        if let Some(pad) = self.pad.take() {
-            let _ = pad.join();
-        }
-        // 넣는 쪽이 다 끝났다: 기록은 남은 것을 쓰고 닫는다
-        self.records_stop.store(true, Ordering::Relaxed);
-        let records = self.recorder.take().map(|recorder| {
-            recorder.join().unwrap_or_else(|_| RecordsEnd {
-                folder: self.records_folder.clone().unwrap_or_default(),
-                files: 0,
-                dropped: 0,
-                error: Some("기록 스레드가 죽었다".to_owned()),
-            })
-        });
-        let mut ended = ended?;
-        ended.records = records;
-        match api {
-            Some(Ok(Err(error)) | Err(error)) => Err(error),
-            _ => Ok(ended),
         }
     }
 }
@@ -370,10 +406,240 @@ impl Service {
 impl Drop for Service {
     /// 기다리지 않고 버리면(시험이 실패했을 때 등) 멈추고 스레드가 끝나기를 기다린다.
     fn drop(&mut self) {
-        if self.runloop.is_some() {
+        if self.finish.is_some() {
             self.stop();
             let _ = self.join();
         }
+    }
+}
+
+/// 끝내는 스레드가 쥐는 것: 다른 스레드들과 그 사이의 줄 (0047의 2).
+struct Finish {
+    runloop: JoinHandle<Result<Ended, String>>,
+    api: JoinHandle<Result<(), String>>,
+    pad: Option<JoinHandle<()>>,
+    recorder: Option<JoinHandle<RecordsEnd>>,
+    /// 기록 스레드를 세운다
+    records_stop: Arc<AtomicBool>,
+    records_folder: Option<PathBuf>,
+    /// "꺼도 된다"를 넣을 보고 줄. 이것을 버려야 API 서버가 남은 것을 보내고 연결을 닫는다
+    reports: SyncSender<Report>,
+    shared: Arc<server::Shared>,
+    pad_buzz: Option<PadReader>,
+    quit: Arc<AtomicBool>,
+    pulse: Arc<Pulse>,
+    notifier: Option<JoinHandle<()>>,
+    power_off: Option<PowerOff>,
+}
+
+impl Finish {
+    /// 실행 루프가 끝나기를 기다렸다가 서비스를 닫는다. 끄기를 마쳤고 [`PowerOff`]가 있으면 기록을 먼저 닫아 남은
+    /// 기록을 올리고 "꺼도 된다"를 알린 뒤 닫는다.
+    fn run(self) -> Result<Ended, String> {
+        system::avoid_loop_cpu();
+        let Finish {
+            runloop,
+            api,
+            pad,
+            mut recorder,
+            records_stop,
+            records_folder,
+            reports,
+            shared,
+            pad_buzz,
+            quit,
+            pulse,
+            notifier,
+            power_off,
+        } = self;
+        let ended = runloop
+            .join()
+            .unwrap_or_else(|_| Err("실행 루프 스레드가 죽었다".to_owned()));
+        // 실행 루프가 섰다: systemd에 끝내는 중이라고 알린다. 끝내는 동안(기록 올리기)은 박자 없이 살아 있다는
+        // 신호를 보낸다
+        pulse.ending.store(true, Ordering::Relaxed);
+        system::notify("STOPPING=1");
+        let mut records = None;
+        let mut powering_off = false;
+        if let (Ok(done), Some(plan)) = (&ended, power_off)
+            && done.shutdown
+        {
+            // 끄기 (0047의 2): 기록을 닫아야 올린다. API 서버와 게임패드는 "꺼도 된다"를 알릴 때까지 둔다
+            records = close_records(&records_stop, recorder.take(), records_folder.as_ref());
+            system::notify("STATUS=shutting_down: 끄는 중 (남은 기록을 올린다)");
+            let uploaded = match (plan.upload)(UPLOAD_LIMIT) {
+                Ok(()) => true,
+                Err(why) => {
+                    server::log(&format!(
+                        "남은 기록을 다 올리지 못했다 (다음에 켤 때 올린다): {why}"
+                    ));
+                    false
+                }
+            };
+            let detail = power_off_detail(uploaded);
+            server::log(&detail);
+            let report = Report {
+                t_ms: shared.clock_ms.load(Ordering::Relaxed),
+                replies: Vec::new(),
+                events: vec![Event::PowerOff { uploaded, detail }],
+                notes: Vec::new(),
+            };
+            if reports.try_send(report).is_err() {
+                server::log("\"꺼도 된다\"를 API 서버에 넘기지 못했다");
+            }
+            if let Some(pad) = &pad_buzz {
+                pad.buzz(Buzz::PowerOff);
+            }
+            powering_off = true;
+        }
+        // 넣을 것을 다 넣었다: API 서버는 남은 것을 보내고 연결을 닫은 뒤 끝난다. 게임패드 스레드는 남은 떨림을
+        // 다 튼 뒤 끝난다
+        drop(reports);
+        quit.store(true, Ordering::Relaxed);
+        let api = api.join().map_err(|_| "API 스레드가 죽었다".to_owned());
+        if let Some(pad) = pad {
+            let _ = pad.join();
+        }
+        // 넣는 쪽이 다 끝났다: 기록은 남은 것을 쓰고 닫는다
+        if records.is_none() {
+            records = close_records(&records_stop, recorder.take(), records_folder.as_ref());
+        }
+        pulse.done.store(true, Ordering::Relaxed);
+        if let Some(notifier) = notifier {
+            let _ = notifier.join();
+        }
+        let mut ended = ended?;
+        ended.records = records;
+        ended.power_off = powering_off;
+        match api {
+            Ok(Err(error)) | Err(error) => Err(error),
+            Ok(Ok(())) => Ok(ended),
+        }
+    }
+}
+
+/// 기록 스레드를 세우고 남은 것을 쓰고 닫기를 기다린다.
+fn close_records(
+    stop: &AtomicBool,
+    recorder: Option<JoinHandle<RecordsEnd>>,
+    folder: Option<&PathBuf>,
+) -> Option<RecordsEnd> {
+    stop.store(true, Ordering::Relaxed);
+    recorder.map(|recorder| {
+        recorder.join().unwrap_or_else(|_| RecordsEnd {
+            folder: folder.cloned().unwrap_or_default(),
+            files: 0,
+            dropped: 0,
+            error: Some("기록 스레드가 죽었다".to_owned()),
+        })
+    })
+}
+
+/// "꺼도 된다"의 글 (이벤트, 서비스의 로그).
+fn power_off_detail(uploaded: bool) -> String {
+    let records = if uploaded {
+        ""
+    } else {
+        " (남은 기록은 다음에 켤 때 올린다)"
+    };
+    format!("꺼도 된다: 파이를 끈다{records}. 서보 전원의 + 플러그를 빼고 멀티탭을 끈다")
+}
+
+/// 실행 루프가 박자마다 쓰고 systemd에 알리는 스레드가 읽는 것 (0047의 8). 실행 루프는 원자 값에 쓰기만 한다.
+struct Pulse {
+    /// 실행 루프가 돈 박자 수
+    beats: AtomicU64,
+    /// 켜고 끄는 흐름과 안전 상태 ([`status_code`], 아직 박자가 없으면 [`UNKNOWN`])
+    status: AtomicU8,
+    /// 실행 루프가 끝나 서비스를 닫는 중이다
+    ending: AtomicBool,
+    /// 알리는 스레드를 세운다
+    done: AtomicBool,
+}
+
+/// 아직 박자가 돌지 않았다
+const UNKNOWN: u8 = u8::MAX;
+
+impl Pulse {
+    fn new() -> Self {
+        Self {
+            beats: AtomicU64::new(0),
+            status: AtomicU8::new(UNKNOWN),
+            ending: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+        }
+    }
+
+    /// 실행 루프가 박자마다 부른다.
+    fn beat(&self, ticks: u64, phase: Phase, safety: Safety) {
+        self.beats.store(ticks, Ordering::Relaxed);
+        self.status
+            .store(status_code(phase, safety), Ordering::Relaxed);
+    }
+}
+
+/// systemd 상태 글의 흐름: API의 이름(배포 명령이 읽는다)과 사람이 읽는 이름
+const PHASES: [(Phase, &str, &str); 5] = [
+    (Phase::Off, "off", "꺼짐"),
+    (Phase::Waking, "waking", "일어나는 중"),
+    (Phase::Ready, "ready", "준비"),
+    (Phase::Resting, "resting", "쉬러 가는 중"),
+    (Phase::ShuttingDown, "shutting_down", "끄는 중"),
+];
+/// systemd 상태 글의 안전 상태
+const SAFETIES: [(Safety, &str); 3] = [
+    (Safety::Normal, "정상"),
+    (Safety::Stopped, "보호 정지"),
+    (Safety::Fault, "고장"),
+];
+
+fn status_code(phase: Phase, safety: Safety) -> u8 {
+    let p = PHASES
+        .iter()
+        .position(|(known, ..)| *known == phase)
+        .unwrap_or(0);
+    let s = SAFETIES
+        .iter()
+        .position(|(known, _)| *known == safety)
+        .unwrap_or(0);
+    u8::try_from(p * SAFETIES.len() + s).unwrap_or(UNKNOWN)
+}
+
+/// systemd의 상태 글 (`systemctl status`의 Status, 0047의 8): `<흐름의 API 이름>: <흐름>, <안전 상태>`. 배포 명령은
+/// 앞의 이름이 `off`일 때만 판을 바꾸고 서비스를 멈춘다 (`tools/deploy.py`).
+fn status_text(code: u8) -> String {
+    let code = usize::from(code);
+    let (_, key, phase) = PHASES[(code / SAFETIES.len()).min(PHASES.len() - 1)];
+    let (_, safety) = SAFETIES[code % SAFETIES.len()];
+    format!("{key}: {phase}, {safety}")
+}
+
+/// systemd에 알리는 스레드 (0047의 8): 흐름이나 안전 상태가 바뀌면 상태 글을 보내고, 살아 있다는 신호는 실행
+/// 루프의 박자가 지난번 뒤로 나아갔을 때만 보낸다 (끝내는 중이면 박자 없이). 실행 루프가 먹통이면 신호가 끊겨
+/// systemd가 서비스를 다시 띄운다.
+fn notify_systemd(pulse: &Pulse, watchdog: Option<Duration>) {
+    system::avoid_loop_cpu();
+    let mut told: Option<u8> = None;
+    let mut last_beats = pulse.beats.load(Ordering::Relaxed);
+    let mut next_ping = Instant::now();
+    while !pulse.done.load(Ordering::Relaxed) {
+        let ending = pulse.ending.load(Ordering::Relaxed);
+        let status = pulse.status.load(Ordering::Relaxed);
+        if !ending && status != UNKNOWN && told != Some(status) {
+            told = Some(status);
+            system::notify(&format!("STATUS={}", status_text(status)));
+        }
+        if let Some(every) = watchdog
+            && Instant::now() >= next_ping
+        {
+            next_ping = Instant::now() + every;
+            let beats = pulse.beats.load(Ordering::Relaxed);
+            if beats != last_beats || ending {
+                last_beats = beats;
+                system::notify("WATCHDOG=1");
+            }
+        }
+        thread::sleep(NOTIFY_POLL);
     }
 }
 
@@ -482,6 +748,8 @@ struct LoopJob {
     side: LoopSide,
     pad: Option<PadReader>,
     records: Option<Records>,
+    /// 박자 수와 흐름 (systemd에 알리는 스레드가 읽는다)
+    pulse: Arc<Pulse>,
     period: Duration,
     /// 실행 루프를 실시간 스레드로 돌린다
     realtime: bool,
@@ -503,6 +771,7 @@ fn run_loop<B: ServoBus>(
         side,
         pad,
         records,
+        pulse,
         period,
         realtime,
     } = job;
@@ -524,6 +793,7 @@ fn run_loop<B: ServoBus>(
         &side,
         pad.as_ref(),
         records.as_ref(),
+        &pulse,
         quit,
         period,
     ))
@@ -654,6 +924,7 @@ fn drive<B: ServoBus>(
     side: &LoopSide,
     pad: Option<&PadReader>,
     records: Option<&Records>,
+    pulse: &Pulse,
     quit: &AtomicBool,
     period: Duration,
 ) -> Ended {
@@ -727,6 +998,7 @@ fn drive<B: ServoBus>(
             });
         }
         ticks += 1;
+        pulse.beat(ticks, arm.phase(), arm.safety());
         let mut finished = shutdown;
         if !finished && (quit.load(Ordering::Relaxed) || rt::stop_requested()) {
             let since = *stopping_since.get_or_insert_with(|| {
@@ -746,6 +1018,7 @@ fn drive<B: ServoBus>(
                 lost_reports: side.shared.lost_reports.load(Ordering::Relaxed),
                 torque_on: arm.torque_on(),
                 records: None,
+                power_off: false,
             };
         }
     }
@@ -869,5 +1142,42 @@ fn watch_pad(link: PadLink, quit: &AtomicBool) {
         }
         thread::sleep(PAD_POLL);
     }
+    // 끝내기 바로 전에 넣은 떨림("꺼도 된다")도 튼다. 게임패드를 놓을 때 떨림이 끝나기를 기다린다
+    while let Ok(buzz) = buzz_rx.try_recv() {
+        if let Some(pad) = pad.as_mut() {
+            pad.buzz(buzz);
+        }
+    }
     connected.store(false, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_systemd_status_starts_with_the_api_name_of_the_phase() {
+        for (phase, key, _) in PHASES {
+            // 배포 명령은 이 이름으로 꺼짐인지 본다: API의 흐름 이름과 같아야 한다
+            assert_eq!(
+                serde_json::to_value(phase).unwrap(),
+                serde_json::Value::from(key)
+            );
+            for (safety, name) in SAFETIES {
+                let text = status_text(status_code(phase, safety));
+                assert!(text.starts_with(&format!("{key}: ")), "{text}");
+                assert!(text.ends_with(name), "{text}");
+            }
+        }
+        assert_eq!(
+            status_text(status_code(Phase::Off, Safety::Normal)),
+            "off: 꺼짐, 정상"
+        );
+    }
+
+    #[test]
+    fn the_power_off_notice_says_whether_the_records_went_up() {
+        assert!(power_off_detail(true).starts_with("꺼도 된다: 파이를 끈다."));
+        assert!(power_off_detail(false).contains("다음에 켤 때 올린다"));
+    }
 }

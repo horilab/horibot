@@ -209,6 +209,13 @@ def pi_upload_args(remote_root: str = REMOTE_ROOT) -> list[str]:
     return [*args, "--min-age", PI_UPLOAD_MIN_AGE, "--bwlimit", PI_UPLOAD_BWLIMIT]
 
 
+def pi_upload_now_args(remote_root: str = REMOTE_ROOT) -> list[str]:
+    """끄기 때 남은 기록을 올리는 rclone 인자 (0047의 2): 타이머와 같되, 컨트롤러가 기록을 닫은 뒤라 막 닫은 파일도
+    올린다 (2분 넘게 안 바뀐 파일만 고르지 않는다)."""
+    args = copy_args(PI_RECORDS, f"{remote_root}/records", ())
+    return [*args, "--bwlimit", PI_UPLOAD_BWLIMIT]
+
+
 def exists(rclone: Rclone, path: str) -> bool:
     result = rclone.output("lsjson", "--stat", path)
     if result.returncode == 0:

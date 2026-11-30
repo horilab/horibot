@@ -1950,6 +1950,32 @@
           ],
           "title": "WarningEvent",
           "description": "알림: 서보 온도나 전압이 알림 기준을 넘었다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "power_off",
+              "default": "power_off"
+            },
+            "uploaded": {
+              "type": "boolean",
+              "description": "남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다"
+            },
+            "detail": {
+              "type": "string",
+              "description": "사람이 읽는 글"
+            }
+          },
+          "required": [
+            "kind",
+            "uploaded",
+            "detail"
+          ],
+          "title": "PowerOffEvent",
+          "description": "꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을\n닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는\n시뮬레이션에서는 오지 않는다"
         }
       ],
       "description": "이벤트 (`kind`로 가른다, 0023의 2).",
@@ -2039,5 +2065,5 @@
       "description": "알림의 까닭."
     }
   },
-  "x-api-version": "0.2"
+  "x-api-version": "0.3"
 }

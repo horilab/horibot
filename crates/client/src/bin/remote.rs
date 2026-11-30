@@ -30,7 +30,8 @@ const USAGE: &str = "\
 
   wake                          일어나기: 점검하고 토크를 켜서 홈 자세로 간다. 준비가 될 때까지 기다린다
   rest                          쉬러 가기: 쉬는 자세에 앉아 토크를 끈다
-  shutdown                      끄기: 쉬러 간 뒤 컨트롤러를 끈다 (시뮬레이션은 서비스만 끝난다)
+  shutdown                      끄기: 쉬러 가서 토크를 끈다. 컨트롤러 파이는 남은 기록을 올리고(2분까지)
+                                \"꺼도 된다\"를 보인 뒤 파이를 끈다 (시뮬레이션은 서비스만 끝난다)
   recover                       확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다
   mode <manual|auto>            모드를 바꾼다 (응용은 자동 모드에서만 움직인다)
   move-joint <자세 | J1 … J6>    관절 이동: 이름 붙은 자세(home 등)나 관절 각 여섯 [°]
@@ -51,8 +52,9 @@ const USAGE: &str = "\
 const DEFAULT_JOINT_SPEED: f64 = 50.0;
 /// 한 번 보는 상태를 기다리는 시간
 const STATE_WAIT: Duration = Duration::from_secs(3);
-/// 끄기 뒤 컨트롤러가 연결을 닫기를 기다리는 시간
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+/// 끄기 뒤 컨트롤러가 "꺼도 된다"를 보내거나 연결을 닫기를 기다리는 시간: 컨트롤러 파이는 그 사이 남은 기록을
+/// 2분까지 올린다 (0047의 2)
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(150);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
@@ -457,16 +459,28 @@ async fn shutdown(robot: &mut Robot) -> Result<(), Failure> {
         other => tripped(other),
     })
     .await?;
-    // 서비스가 끝나며 연결을 닫는다
-    let _ = tokio::time::timeout(SHUTDOWN_WAIT, async {
-        while robot.next_event().await.is_ok() {}
+    // 컨트롤러 파이는 기록을 닫고 남은 기록을 올린 뒤 "꺼도 된다"를 보내고 연결을 닫는다. 시뮬레이션은 바로 닫는다
+    println!("기록을 닫는 중 (컨트롤러 파이는 남은 기록을 올린다, 2분까지)");
+    let notice = tokio::time::timeout(SHUTDOWN_WAIT, async {
+        loop {
+            match robot.next_event().await {
+                Ok(Event::PowerOff { detail, .. }) => return Some(detail),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
     })
     .await;
-    match robot.welcome().backend {
-        Backend::Sim => println!("서비스가 끝났다 (시뮬레이션은 컨트롤러만 끝난다)"),
-        Backend::Real => {
-            println!("컨트롤러가 끝났다. 파이가 꺼지면 서보 전원의 + 플러그를 빼고 멀티탭을 끈다")
-        }
+    match (notice, robot.welcome().backend) {
+        (Ok(Some(detail)), _) => println!("{detail}"),
+        (Err(_), _) => println!(
+            "{} 초 안에 \"꺼도 된다\"가 오지 않았다: 컨트롤러 파이의 로그를 본다",
+            SHUTDOWN_WAIT.as_secs()
+        ),
+        (Ok(None), Backend::Sim) => println!("서비스가 끝났다 (시뮬레이션은 컨트롤러만 끝난다)"),
+        (Ok(None), Backend::Real) => println!(
+            "컨트롤러가 끝났다 (컴퓨터는 켜 둔다). 서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
+        ),
     }
     Ok(())
 }
@@ -628,6 +642,7 @@ fn describe(event: &Event) -> String {
             None => format!("흐름: {}", phase_name(*phase)),
         },
         Event::Warning { detail, .. } => format!("알림: {detail}"),
+        Event::PowerOff { detail, .. } => detail.clone(),
     }
 }
 

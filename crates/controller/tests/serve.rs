@@ -1,7 +1,8 @@
-//! 컨트롤러 서비스(docs/decisions/0047-controller-service.md의 만드는 순서 3, 4)를 시뮬레이션 서버에 붙여, 로봇
+//! 컨트롤러 서비스(docs/decisions/0047-controller-service.md의 만드는 순서 3, 4, 5)를 시뮬레이션 서버에 붙여, 로봇
 //! 모듈과 같은 클라이언트(`horibot-client`)로 하루를 돌린다: 인사 → 응용은 수동 모드에서 움직이지 못함 → 일어나기 →
-//! 직선 이동 → 관절 이동 → 움직이는 중에 연결이 끊기면 보호 정지 → 사람 쪽의 확인 → 쉬러 가기 → 끄기(서비스가
-//! 끝난다). 끝나면 그 하루의 기록(MCAP)을 읽고, `tools/run_metrics.py`가 같은 기록을 읽는지 본다.
+//! 직선 이동 → 관절 이동 → 움직이는 중에 연결이 끊기면 보호 정지 → 사람 쪽의 확인 → 쉬러 가기 → 끄기. 끄기는
+//! 컨트롤러 파이처럼 기록을 닫은 뒤 남은 기록을 올리고(가짜) "꺼도 된다"를 알린 뒤 서비스가 끝난다. 끝나면 그
+//! 하루의 기록(MCAP)을 읽고, `tools/run_metrics.py`가 같은 기록을 읽는지 본다.
 
 mod common;
 
@@ -10,6 +11,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::start_server;
@@ -21,7 +23,7 @@ use horibot_client::{Error, Finished, Robot};
 use horibot_controller::collision::{self, Fingers, Model};
 use horibot_controller::installation::Installation;
 use horibot_controller::recorder;
-use horibot_controller::service::{Config, RecordsSetup, Service};
+use horibot_controller::service::{Config, PowerOff, RecordsSetup, Service, UPLOAD_LIMIT};
 use horibot_controller::settings::{JOINT_NAMES, Settings};
 use horibot_servo::sim::{SimBus, SimServo};
 use serde_json::Value;
@@ -92,6 +94,23 @@ fn the_service_runs_a_day_on_the_simulation() {
     let model = Model::load(&dir, &settings, Fingers::Swept).unwrap();
     let records_root = std::env::temp_dir().join(format!("horibot-serve-{}", std::process::id()));
     let _ = fs::remove_dir_all(&records_root);
+    // 끄기 뒤의 기록 올리기 (가짜): 받은 상한과, 그때 기록 파일이 닫혀 있었는지(끝의 요약이 있다)를 남긴다
+    let upload: Arc<Mutex<Option<(Duration, bool)>>> = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&upload);
+    let root = records_root.clone();
+    let power_off = PowerOff {
+        upload: Box::new(move |limit| {
+            let folder = fs::read_dir(root.join(recorder::KIND))
+                .unwrap()
+                .next()
+                .expect("기록 폴더가 있어야 한다")
+                .unwrap()
+                .path();
+            let closed = read_metadata(&folder.join("001.mcap")).contains_key("summary");
+            *seen.lock().unwrap() = Some((limit, closed));
+            Ok(())
+        }),
+    };
     let service = Service::start(Config {
         bus,
         settings,
@@ -112,6 +131,7 @@ fn the_service_runs_a_day_on_the_simulation() {
             link: format!("시뮬레이션 {address}"),
             environment: None,
         }),
+        power_off: Some(power_off),
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let url = service.url();
@@ -296,7 +316,8 @@ fn the_service_runs_a_day_on_the_simulation() {
         })
         .await;
 
-        // 끄기: 꺼짐에서는 바로 끄는 중이 되고, 서비스가 끝나며 연결을 닫는다
+        // 끄기: 꺼짐에서는 바로 끄는 중이 되고, 기록을 닫아 남은 기록을 올린 뒤 "꺼도 된다"를 알리고, 서비스가
+        // 끝나며 연결을 닫는다
         pendant.command(ToController::Shutdown).await.unwrap();
         wait_for(&mut pendant, "끄기", |event| match event {
             Event::PhaseChanged {
@@ -306,6 +327,13 @@ fn the_service_runs_a_day_on_the_simulation() {
             _ => None,
         })
         .await;
+        let (uploaded, detail) = wait_for(&mut pendant, "꺼도 된다", |event| match event {
+            Event::PowerOff { uploaded, detail } => Some((*uploaded, detail.clone())),
+            _ => None,
+        })
+        .await;
+        assert!(uploaded, "{detail}");
+        assert!(detail.starts_with("꺼도 된다"), "{detail}");
         let closed = tokio::time::timeout(FLOW, async {
             loop {
                 if let Err(error) = pendant.next_event().await {
@@ -322,8 +350,17 @@ fn the_service_runs_a_day_on_the_simulation() {
     });
     let ended = service.wait().unwrap();
     assert!(ended.shutdown, "끄기를 마쳐야 한다");
+    assert!(
+        ended.power_off,
+        "꺼도 된다를 알렸으니 부르는 쪽이 컴퓨터를 끈다"
+    );
     assert!(!ended.torque_on, "토크를 끄고 끝나야 한다");
     assert_eq!(ended.lost_reports, 0);
+    assert_eq!(
+        *upload.lock().unwrap(),
+        Some((UPLOAD_LIMIT, true)),
+        "기록을 닫은 뒤에 한 번 올려야 한다"
+    );
     let records = ended.records.expect("기록을 남겨야 한다");
     assert_eq!((records.files, records.dropped), (1, 0));
     assert_eq!(records.error, None);

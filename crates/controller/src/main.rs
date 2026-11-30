@@ -46,7 +46,7 @@ use horibot_controller::rt;
 use horibot_controller::runloop::{Mode, RunLoop};
 use horibot_controller::runner::{Runner, Script, Status, Step};
 use horibot_controller::server;
-use horibot_controller::service::{Config, RecordsSetup, Service};
+use horibot_controller::service::{Config, PowerOff, RecordsSetup, Service};
 use horibot_controller::settings::{Direction, GRIPPER_NAME, JOINT_NAMES, Joint, Settings};
 use horibot_controller::system::{self, Environment, LoopStats, LoopThread};
 use horibot_controller::trial::{self, Trials};
@@ -91,8 +91,13 @@ const USAGE: &str = "\
                       게임패드도 읽는다 (0047). 꺼짐(토크 꺼짐)에서 시작해 서보를 읽기만 하고, 일어나기·쉬러
                       가기·끄기와 이동은 손님(명령 줄 도구 horibot-remote, 게임패드)이 시킨다. 토크가 켜진 팔을
                       만나면 이어받아 버틴다. --port(서보)나 --sim(시뮬레이션, 쉬는 자세에서 시작한다)에 붙는다.
-                      끄기를 마치면 끝난다. 리눅스에서 Ctrl+C나 SIGTERM을 받으면 움직임을 감속해 세우고 토크를
-                      켠 채 끝낸다 (다시 띄우면 이어받는다)
+                      둘 다 없으면 /dev/serial/by-id/의 서보 어댑터 하나에 붙는다. 끄기를 마치면 끝난다
+                      (--power-off면 남은 기록을 올리고 \"꺼도 된다\"를 알린 뒤 컴퓨터를 끈다). 리눅스에서 Ctrl+C나
+                      SIGTERM을 받으면 움직임을 감속해 세우고 토크를 켠 채 끝낸다 (다시 띄우면 이어받는다).
+                      컨트롤러 파이에서는 systemd 유닛 horilab-controller로 늘 돈다
+
+  컨트롤러 파이에서 서비스가 돌고 있으면 서보 포트를 쓰는 명령(apply, check, check-state, zero, run, timing,
+  손으로 띄운 serve)은 돌지 않는다: 팔이 꺼짐일 때 PC에서 uv run tools/deploy.py stop <파이>로 멈춘 뒤 한다
 
 옵션:
   --settings <파일>   로봇 설정 파일. 기본 data/robot.toml (레포 루트에서 돌릴 때)
@@ -113,6 +118,8 @@ const USAGE: &str = "\
                       때만)
   --listen <주소>     API 서버의 주소 (serve, 기본 127.0.0.1:5700. 집 랜의 다른 컴퓨터가 붙으려면 0.0.0.0:5700)
   --auto              자동 모드로 시작한다 (serve --sim에서만: 사람이 없는 판)
+  --power-off         끄기를 마치면 남은 기록을 올리고(2분까지) \"꺼도 된다\"를 이벤트와 게임패드 떨림으로 알린 뒤
+                      이 컴퓨터를 끈다 (serve, 실물에서만. 컨트롤러 파이의 유닛이 준다. sudo 규칙은 처음 설정)
   --no-collision      부딪힘 검사를 끈다 (run. 팔을 다 조립하지 않은 시험대처럼 형상이 실물과 다를 때만.
                       기록에 남는다)
   --hold-max <초>     순서의 버티기를 이 시간까지로 줄인다 (run --sim에서만. 시뮬레이션은 온도를 흉내 내지
@@ -173,6 +180,8 @@ struct Options {
     listen: Option<SocketAddr>,
     /// 자동 모드로 시작한다 (serve --sim)
     auto: bool,
+    /// 끄기를 마치면 남은 기록을 올리고 컴퓨터를 끈다 (serve, 컨트롤러 파이)
+    power_off: bool,
 }
 
 impl Options {
@@ -215,6 +224,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         trials: Vec::new(),
         listen: None,
         auto: false,
+        power_off: false,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -310,6 +320,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                     })?);
             }
             "--auto" => options.auto = true,
+            "--power-off" => options.power_off = true,
             "-h" | "--help" => return Err(String::new()),
             name if command.is_none() && !name.starts_with('-') => {
                 command = Some(match name {
@@ -354,8 +365,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             return Err("run은 --port(서보)나 --sim(시뮬레이션) 가운데 하나에 붙는다".to_owned());
         }
     }
-    if options.command == Command::Serve && options.port.is_some() == options.sim.is_some() {
-        return Err("serve는 --port(서보)나 --sim(시뮬레이션) 가운데 하나에 붙는다".to_owned());
+    if options.command == Command::Serve && options.port.is_some() && options.sim.is_some() {
+        return Err(
+            "serve는 --port(서보)나 --sim(시뮬레이션) 가운데 하나에 붙는다 (둘 다 없으면 서보 어댑터를 찾는다)"
+                .to_owned(),
+        );
+    }
+    if options.power_off && (options.command != Command::Serve || options.sim.is_some()) {
+        return Err(
+            "--power-off는 실물의 serve에서만 쓴다 (시뮬레이션은 서비스만 끝난다)".to_owned(),
+        );
     }
     if options.listen.is_some() && options.command != Command::Serve {
         return Err("--listen은 serve에서만 쓴다".to_owned());
@@ -472,12 +491,19 @@ fn self_check(options: &Options) -> Result<(), String> {
     if !cfg!(target_os = "linux") {
         return Ok(());
     }
-    match realtime_trial() {
-        Ok(thread) => println!(
-            "통과 실시간 설정: 메모리 잠금, {} {}, 코어 {:?}",
-            thread.policy, thread.priority, thread.affinity
-        ),
-        Err(error) => println!("확인 실시간 설정: {error}"),
+    if system::service_running() {
+        // 시험 스레드를 서비스의 실행 루프와 같은 코어, 같은 우선순위에 걸면 그 박자를 늦춘다
+        println!(
+            "건너뜀 실시간 설정: 컨트롤러 서비스가 돌고 있다 (걸린 설정은 서비스 기록의 메타데이터 loop에 있다)"
+        );
+    } else {
+        match realtime_trial() {
+            Ok(thread) => println!(
+                "통과 실시간 설정: 메모리 잠금, {} {}, 코어 {:?}",
+                thread.policy, thread.priority, thread.affinity
+            ),
+            Err(error) => println!("확인 실시간 설정: {error}"),
+        }
     }
     let by_id = system::serial_by_id();
     if by_id.is_empty() {
@@ -492,6 +518,7 @@ fn self_check(options: &Options) -> Result<(), String> {
 /// 서보 통신 시간 재기 ([`bus_timing`], 0024의 만드는 순서 6). --yes가 없으면 서보의 토크와 응답 지연만 읽어
 /// 보인다. 리눅스에서는 실행 루프처럼 실시간 스레드(코어 3, SCHED_FIFO 80, 메모리 잠금)에서 잰다.
 fn measure_bus_timing(options: &Options) -> Result<(), String> {
+    system::refuse_if_service_runs()?;
     let settings = Settings::load(&options.settings)?;
     let servos: Vec<&Joint> = if options.joints.is_empty() {
         let gripper = settings.gripper.as_ref().map(|g| &g.joint);
@@ -669,6 +696,7 @@ fn changes_json(changes: &[Change]) -> Value {
 /// 값 적용 (0024): 서보마다 다른 칸을 보여 주고, --yes면 쓴 뒤 다시 읽어 확인한다.
 /// 쓰기 전 덤프를 먼저 기록에 남기고 쓴다. 중간에 실패해도 되돌릴 자리가 남는다.
 fn apply(options: &Options) -> Result<(), String> {
+    system::refuse_if_service_runs()?;
     let settings = Settings::load(&options.settings)?;
     let joints = selected(&settings, &options.joints)?;
     let port = options.port.as_deref().unwrap_or_default();
@@ -789,6 +817,7 @@ fn servo_json(id: u8, model: u16) -> Value {
 
 /// 맨 서보 확인 ([`check`]). --yes가 없으면 할 일을 보여 주고 서보 상태를 한 번 읽는다 (움직이지 않는다).
 fn run_check(options: &Options) -> Result<(), String> {
+    system::refuse_if_service_runs()?;
     let id = options.id.ok_or("--id가 없다")?;
     if !SPARE_IDS.contains(&id) {
         return Err(format!(
@@ -863,6 +892,7 @@ fn run_check(options: &Options) -> Result<(), String> {
 
 /// 맨 서보의 상태만 읽는다 (끊김 확인). 상황은 --situation으로 받거나 묻고, 앞선 맨 서보 확인과 견준다.
 fn check_state(options: &Options) -> Result<(), String> {
+    system::refuse_if_service_runs()?;
     let id = options.id.ok_or("--id가 없다")?;
     let mut console = Terminal::default();
     let situation = match options.situation {
@@ -922,6 +952,7 @@ fn last_check_results(records: &Path, id: u8) -> Option<Value> {
 
 /// 영점 재기 ([`zero`], 0024의 영점, 0034). --yes가 없으면 지금 상태와 할 일만 보여 준다.
 fn measure_zero(options: &Options) -> Result<(), String> {
+    system::refuse_if_service_runs()?;
     let settings = Settings::load(&options.settings)?;
     let joint = selected(&settings, &options.joints)?[0];
     let port = options.port.as_deref().unwrap_or_default();
@@ -1066,6 +1097,9 @@ fn measure_zero(options: &Options) -> Result<(), String> {
 
 /// 시험 순서를 실행 루프로 돌린다 ([`horibot_controller::runner`], 0034).
 fn run_script(options: &Options) -> Result<(), String> {
+    if options.sim.is_none() {
+        system::refuse_if_service_runs()?;
+    }
     let (settings, installation, installation_path) = options.installed_settings()?;
     println!(
         "설치 설정: {} (지문 {}, 도구 {})",
@@ -1315,11 +1349,19 @@ fn serve(options: &Options) -> Result<(), String> {
                 period: LOOP_PERIOD,
                 liveness: server::LIVENESS,
                 records: Some(records(format!("시뮬레이션 {address}"))),
+                power_off: None,
             })
         }
         None => {
-            let port = options.port.as_deref().unwrap_or_default();
-            let bus = Bus::open(port, BAUD_RATES[0].1, LOOP_LATENCY).map_err(|e| e.to_string())?;
+            // 유닛이 띄운 서비스가 아니면, 서비스가 포트를 쥐고 있을 때 돌지 않는다 (0047의 8)
+            system::refuse_if_service_runs()?;
+            // 어댑터는 기록 폴더를 열기 전에 찾고 연다: 못 찾으면 빈 기록을 남기지 않고 끝난다
+            let port = match &options.port {
+                Some(port) => port.clone(),
+                None => system::pick_adapter(&system::serial_by_id())?,
+            };
+            let bus = Bus::open(&port, BAUD_RATES[0].1, LOOP_LATENCY).map_err(|e| e.to_string())?;
+            println!("서보 어댑터: {port}");
             run_service(Config {
                 bus,
                 settings,
@@ -1334,6 +1376,9 @@ fn serve(options: &Options) -> Result<(), String> {
                 period: LOOP_PERIOD,
                 liveness: server::LIVENESS,
                 records: Some(records(format!("{port} ({} bps)", BAUD_RATES[0].1))),
+                power_off: options.power_off.then(|| PowerOff {
+                    upload: Box::new(system::upload_records),
+                }),
             })
         }
     }
@@ -1383,11 +1428,18 @@ fn run_service<B: ServoBus + Send + 'static>(config: Config<B>) -> Result<(), St
             println!("알림: 기록을 끝까지 쓰지 못했다: {error}");
         }
     }
+    if ended.power_off {
+        // "꺼도 된다"를 알렸다: 컴퓨터를 끈다 (systemd가 서비스들을 멈추고 끈다)
+        println!("끄기를 마쳤다: 파이를 끈다. 서보 전원의 + 플러그를 빼고 멀티탭을 끈다");
+        return system::power_off().map_err(|e| format!("파이를 끄지 못했다: {e}"));
+    }
     if ended.shutdown {
         if sim {
             println!("끄기를 마쳤다 (시뮬레이션은 서비스만 끝난다)");
         } else {
-            println!("끄기를 마쳤다: 파이를 끈 뒤 서보 전원의 + 플러그를 빼고 멀티탭을 끈다");
+            println!(
+                "끄기를 마쳤다 (--power-off가 없어 컴퓨터는 켜 둔다): 서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
+            );
         }
     } else if ended.torque_on {
         println!(
@@ -2615,6 +2667,22 @@ mod tests {
                 .no_gamepad
         );
         assert!(parse_args(args("timing --port COM5 --no-gamepad")).is_err());
+    }
+
+    #[test]
+    fn the_pi_unit_serves_without_a_port_and_powers_off() {
+        // 컨트롤러 파이의 유닛이 주는 인자 (pi/controller/horilab-controller.service)
+        let options = parse_args(args(
+            "serve --listen 0.0.0.0:5700 --records /var/lib/horilab/records --power-off",
+        ))
+        .unwrap();
+        assert_eq!(options.command, Command::Serve);
+        assert!(options.port.is_none() && options.sim.is_none() && options.power_off);
+        assert!(!parse_args(args("serve --sim x:1")).unwrap().power_off);
+        assert!(parse_args(args("serve --port COM5 --sim x:1")).is_err());
+        // 컴퓨터를 끄는 것은 실물의 서비스만이다
+        assert!(parse_args(args("serve --sim x:1 --power-off")).is_err());
+        assert!(parse_args(args("run --script a.toml --port COM5 --power-off")).is_err());
     }
 
     /// 실행 루프 쪽 콘솔과 누름 표시들.

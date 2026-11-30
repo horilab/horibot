@@ -1,21 +1,27 @@
-"""컨트롤러 파이의 처음 설정과 배포 (docs/decisions/0026-pi-runtime-deploy-records.md의 4, 5).
+"""컨트롤러 파이의 처음 설정과 배포 (docs/decisions/0026-pi-runtime-deploy-records.md의 4, 5, 0047의 8).
 
     uv run tools/deploy.py setup <파이> [--yes]     처음 설정: 지금 상태를 보고, --yes면 빠진 것을 넣는다
     uv run tools/deploy.py login <파이>             업로드 사용자의 드라이브 로그인 (브라우저로, 파이마다 한 번)
     uv run tools/deploy.py deploy <파이> [--yes]    컨트롤러를 빌드해 새 판으로 올린다
     uv run tools/deploy.py rollback <파이> [--yes]  바로 앞 판으로 되돌린다
-    uv run tools/deploy.py status <파이>            지금 판, 남은 판, 자가 점검, 기록 올리기
+    uv run tools/deploy.py status <파이>            지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기
+    uv run tools/deploy.py stop <파이>              컨트롤러 서비스를 멈춘다 (팔이 꺼짐일 때만)
+    uv run tools/deploy.py start <파이>             컨트롤러 서비스를 띄운다
 
 - <파이>는 ssh에 주는 이름이다 (예: hori1, 사용자@192.168.0.101). SSH 키로 들어가고 sudo는 비밀번호 없이 된다.
-- 처음 설정은 pi/controller/setup.sh를 파이에서 root로 돌린다. 업로드 유닛의 rclone 인자는 tools/sync.py에서
-  가져온다. 파이용 rclone은 PC가 공식 배포를 받아 해시를 맞춰 올린다.
+- 처음 설정은 pi/controller/setup.sh를 파이에서 root로 돌린다. 업로드 유닛 둘(타이머, 끄기 때)의 rclone 인자는
+  tools/sync.py에서 가져온다. 파이용 rclone은 PC가 공식 배포를 받아 해시를 맞춰 올린다. 설치 설정의 처음 값도
+  올려, 파이에 없을 때 한 번만 깐다 (0047의 7).
 - 판마다 /opt/horilab/releases/<날짜시각>-<커밋>/에 실행 파일과 로봇 설정(data/robot.toml), 설치 설정의 처음
   값(data/installation.toml, 0047의 7), 부딪힘 검사의 형상(data/collision/, 0041), 시험 순서(data/scripts/)를 둔다.
   컨트롤러는 파이에 깔린 설치 설정(/var/lib/horilab/settings/)이 있으면 그것을 읽고, 배포는 그것을 덮지 않는다.
   임시 폴더에 올려 SHA-256을 맞춘 뒤 판 폴더로 옮기고, current 링크는 한 번에 바꾼다.
-  새 판이 자가 점검(selfcheck)을 답하지 않으면 앞 판으로 되돌린다. 최근 KEEP개 판만 남긴다.
-- 컨트롤러가 돌고 있으면 바꾸지 않는다. --yes가 없으면 할 일만 보여 준다.
-- 파이에서 돌릴 때: cd /opt/horilab/current && ./horibot-controller <명령> --records /var/lib/horilab/records ...
+  새 판이 자가 점검(selfcheck)을 답하지 않거나 서비스로 뜨지 않으면 앞 판으로 되돌린다. 최근 KEEP개 판만 남긴다.
+- 컨트롤러 서비스(horilab-controller, 0047의 8)에 물어 꺼짐일 때만 판을 바꾸고 서비스를 멈춘다. 서비스가
+  알린 상태 글(systemctl의 StatusText) 앞의 흐름 이름이 off여야 한다. 명령으로 돌리는 컨트롤러(run 등)가 있으면
+  바꾸지 않는다. 판을 바꿀 때 돌던 서비스는 멈췄다가 새 판으로 다시 띄운다. --yes가 없으면 할 일만 보여 준다.
+- 파이에서 명령을 돌릴 때는 서비스를 먼저 멈춘다 (stop): cd /opt/horilab/current && ./horibot-controller <명령>
+  --records /var/lib/horilab/records ... 끝나면 start로 다시 띄운다.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +57,10 @@ CURRENT = f"{OPT}/current"
 RECORDS = sync.PI_RECORDS
 UPLOAD_HOME = "/var/lib/horilab-upload"
 UPLOAD_CONFIG = f"{UPLOAD_HOME}/rclone.conf"
+# 컨트롤러 서비스의 유닛 (0047의 8, crates/controller/src/system.rs의 SERVICE_UNIT)
+SERVICE = "horilab-controller.service"
+# 서비스의 상태 글에서 꺼짐을 뜻하는 흐름 이름 (API의 phase, crates/controller/src/service.rs의 status_text)
+OFF = "off"
 KEEP = 5  # 남길 판 수
 RELEASE_NAME = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{7,}(-dirty)?$")
 # rclone authorize가 토큰을 감싸는 줄
@@ -170,15 +181,26 @@ def pi_config(client_id: str, client_secret: str, token: str) -> str:
 
 def setup(remote: Remote, yes: bool) -> int:
     rclone = sync.ensure_rclone(sync.PI_PLATFORM)
-    template = (PI_SETUP / "horilab-upload.service.in").read_text(encoding="utf-8")
     stage = STAGE / "setup"
     if stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
-    for name in ("setup.sh", "horilab-cpu.service", "horilab-upload.timer"):
+    for name in (
+        "setup.sh",
+        "horilab-cpu.service",
+        "horilab-upload.timer",
+        "horilab-controller.service",
+    ):
         shutil.copy2(PI_SETUP / name, stage / name)
-    unit = upload_unit(template, sync.pi_upload_args())
-    (stage / "horilab-upload.service").write_text(unit, encoding="utf-8", newline="\n")
+    # 업로드 유닛 둘: 타이머(2분 넘게 안 바뀐 파일만)와 끄기 때(막 닫은 파일도, 0047의 2)
+    for name, args in (
+        ("horilab-upload.service", sync.pi_upload_args()),
+        ("horilab-upload-now.service", sync.pi_upload_now_args()),
+    ):
+        template = (PI_SETUP / f"{name}.in").read_text(encoding="utf-8")
+        (stage / name).write_text(upload_unit(template, args), encoding="utf-8", newline="\n")
+    # 설치 설정의 처음 값: 파이에 없을 때 한 번만 깐다 (0047의 7)
+    shutil.copy2(ROOT / "data" / "installation.toml", stage / "installation.toml")
     shutil.copy2(rclone, stage / "rclone")
     user = remote.run("id -un").stdout.strip()
     folder = remote.run("mktemp -d /tmp/horilab-setup.XXXXXX").stdout.strip()
@@ -300,10 +322,101 @@ def remote_state(remote: Remote) -> tuple[str | None, list[str]]:
     return current, [n for n in tail.split() if n]
 
 
-def ensure_idle(remote: Remote) -> None:
-    running = remote.run(f"pgrep -x {PROCESS} || true").stdout.strip()
-    if running:
-        raise SystemExit(f"컨트롤러가 돌고 있다 (프로세스 {running.split()}). 쉬는 상태에서 바꾼다")
+@dataclass(frozen=True)
+class ServiceState:
+    """컨트롤러 서비스의 지금 (systemctl show)."""
+
+    loaded: bool  # 유닛이 깔려 있다 (처음 설정을 했다)
+    active: str  # ActiveState: active, activating, deactivating, inactive, failed
+    pid: int  # MainPID (돌지 않으면 0)
+    status: str  # StatusText: 서비스가 알린 상태 글 (예: "off: 꺼짐, 정상")
+
+    @property
+    def up(self) -> bool:
+        """돌고 있거나 뜨는 중이다 (다시 띄우는 사이를 기다리는 것도 뜨는 중이다)."""
+        return self.active in ("active", "activating", "reloading")
+
+    @property
+    def phase(self) -> str | None:
+        """상태 글 앞의 흐름 이름 (API의 phase). 아직 알리지 않았으면 없다."""
+        head, sep, _ = self.status.partition(":")
+        return head.strip() if sep else None
+
+    def describe(self) -> str:
+        if not self.loaded:
+            return "유닛이 없다 (처음 설정 전)"
+        if self.active != "active":
+            return f"돌지 않는다 ({self.active})"
+        return f"{self.status or '상태를 아직 알리지 않았다'} (프로세스 {self.pid})"
+
+
+def parse_service(text: str) -> ServiceState:
+    """`systemctl show -p LoadState -p ActiveState -p MainPID -p StatusText`의 출력 (이름=값 줄)."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key.strip()] = value.strip()
+    pid = values.get("MainPID", "0")
+    return ServiceState(
+        loaded=values.get("LoadState") == "loaded",
+        active=values.get("ActiveState", "unknown"),
+        pid=int(pid) if pid.isdigit() else 0,
+        status=values.get("StatusText", ""),
+    )
+
+
+def service_state(remote: Remote) -> ServiceState:
+    out = remote.run(
+        f"systemctl show {SERVICE} -p LoadState -p ActiveState -p MainPID -p StatusText",
+        check=False,
+    )
+    return parse_service(out.stdout)
+
+
+def other_controllers(pgrep: str, service_pid: int) -> list[str]:
+    """서비스가 아닌 컨트롤러 프로세스 (pgrep의 출력에서 서비스의 프로세스를 뺀다)."""
+    return [pid for pid in pgrep.split() if pid != str(service_pid)]
+
+
+def blocker(state: ServiceState, others: Sequence[str]) -> str | None:
+    """판을 바꾸거나 서비스를 멈추면 안 되는 까닭 (0047의 8): 명령으로 돌리는 컨트롤러가 있거나, 떠 있는 서비스가
+    꺼짐이 아니다. 뜨는 중이거나 멈춰 있는 서비스는 서보를 쥐고 움직이지 않아 막지 않는다."""
+    if others:
+        return f"컨트롤러 명령이 돌고 있다 (프로세스 {', '.join(others)}). 끝난 뒤에 한다"
+    if state.active == "active" and state.phase != OFF:
+        return (
+            f"컨트롤러 서비스가 꺼짐이 아니다: {state.describe()}. 쉬러 가서(쉬는 자세, 토크 꺼짐) "
+            "한다 (게임패드 +나 horibot-remote rest)"
+        )
+    return None
+
+
+def ensure_off(remote: Remote) -> ServiceState:
+    """서비스에 물어 꺼짐일 때만 지나간다 (0047의 8)."""
+    state = service_state(remote)
+    others = other_controllers(remote.run(f"pgrep -x {PROCESS} || true").stdout, state.pid)
+    why = blocker(state, others)
+    if why:
+        raise SystemExit(why)
+    return state
+
+
+def stop_service(remote: Remote) -> None:
+    remote.run(f"sudo -n systemctl stop {SERVICE}")
+
+
+def start_service(remote: Remote) -> ServiceState:
+    """서비스를 띄운다. systemd는 서비스가 떴다고 알릴 때까지 기다린다. 상태 글을 알릴 틈을 두고 지금을 읽는다."""
+    remote.run(f"sudo -n systemctl start {SERVICE}", check=False)
+    time.sleep(1.0)
+    state = service_state(remote)
+    if state.active != "active":
+        log = remote.run(
+            f"sudo -n journalctl -u {SERVICE} -n 20 --no-pager -o cat || true", check=False
+        )
+        print(f"컨트롤러 서비스가 뜨지 않았다 ({state.active}). 마지막 로그:\n{log.stdout}", end="")
+    return state
 
 
 def switch(remote: Remote, name: str) -> None:
@@ -326,17 +439,54 @@ def self_check(remote: Remote, commit: str | None) -> bool:
     return commit is None or commit[:7] in first
 
 
+def change_release(remote: Remote, target: str, current: str | None, commit: str | None) -> bool:
+    """current를 target으로 바꾼다 (0047의 8): 꺼짐을 확인하고, 돌던 서비스는 멈췄다가 새 판으로 다시 띄운다. 새
+    판이 자가 점검을 통과하지 못하거나 서비스로 뜨지 않으면 앞 판으로 되돌리고 False다."""
+    state = ensure_off(remote)
+    was_up = state.loaded and state.up
+    if was_up:
+        stop_service(remote)
+        print("컨트롤러 서비스를 멈췄다 (꺼짐)")
+    switch(remote, target)
+    why = None
+    if not self_check(remote, commit):
+        why = "새 판이 자가 점검을 통과하지 못했다"
+    elif was_up:
+        started = start_service(remote)
+        if started.active == "active":
+            print(f"컨트롤러 서비스를 새 판으로 띄웠다: {started.describe()}")
+        else:
+            why = "새 판의 컨트롤러 서비스가 뜨지 않았다"
+    elif state.loaded:
+        print(
+            f"컨트롤러 서비스는 멈춰 둔 채다 (띄우기: uv run tools/deploy.py start {remote.host})"
+        )
+    if why is None:
+        return True
+    if current:
+        switch(remote, current)
+        print(f"{why}: {current}로 되돌렸다")
+        if was_up:
+            print(f"컨트롤러 서비스: {start_service(remote).describe()}")
+    else:
+        print(f"{why} (되돌릴 판이 없다)")
+    return False
+
+
 def deploy(remote: Remote, yes: bool) -> int:
     commit = git("rev-parse", "HEAD")
     dirty = bool(git("--no-optional-locks", "status", "--porcelain"))
     name = release_name(dt.datetime.now(), commit, dirty)
     current, names = remote_state(remote)
     print(f"{remote.host}: 지금 판 {current or '없음'}, 남은 판 {len(names)}개")
+    print(f"컨트롤러 서비스: {service_state(remote).describe()}")
     print(f"새 판 {name}" + (" (커밋하지 않은 변경이 들어간다)" if dirty else ""))
     if not yes:
-        print("--yes를 붙이면 빌드해 올리고 current를 바꾼다")
+        print(
+            "--yes를 붙이면 빌드해 올리고 current를 바꾼다 (서비스는 꺼짐일 때만 멈췄다가 다시 띄운다)"
+        )
         return 0
-    ensure_idle(remote)
+    ensure_off(remote)
     stage = build_release(name, commit, dirty)
     incoming = f"{RELEASES}/.incoming-{name}"
     remote.run(f"rm -rf {incoming}")
@@ -345,14 +495,7 @@ def deploy(remote: Remote, yes: bool) -> int:
         f"cd {incoming} && chmod 755 {BINARY} && sha256sum -c --quiet SHA256SUMS && "
         f"mv {incoming} {RELEASES}/{name}"
     )
-    ensure_idle(remote)
-    switch(remote, name)
-    if not self_check(remote, commit):
-        if current:
-            switch(remote, current)
-            print(f"새 판이 자가 점검을 통과하지 못해 {current}로 되돌렸다")
-        else:
-            print("새 판이 자가 점검을 통과하지 못했다 (되돌릴 판이 없다)")
+    if not change_release(remote, name, current, commit):
         return 1
     for old in releases_to_prune([*names, name], name):
         remote.run(f"rm -rf {RELEASES}/{shlex.quote(old)}")
@@ -368,11 +511,38 @@ def rollback(remote: Remote, yes: bool) -> int:
     if target is None:
         return 1
     if not yes:
-        print("--yes를 붙이면 되돌린다")
+        print("--yes를 붙이면 되돌린다 (서비스는 꺼짐일 때만 멈췄다가 다시 띄운다)")
         return 0
-    ensure_idle(remote)
-    switch(remote, target)
-    return 0 if self_check(remote, None) else 1
+    return 0 if change_release(remote, target, current, None) else 1
+
+
+def stop(remote: Remote) -> int:
+    """컨트롤러 서비스를 멈춘다: 꺼짐일 때만 (0047의 8). 파이에서 명령(run, zero 등)을 돌리기 전에 한다."""
+    state = service_state(remote)
+    print(f"{remote.host}: 컨트롤러 서비스 {state.describe()}")
+    if not state.loaded or not state.up:
+        return 0
+    ensure_off(remote)
+    stop_service(remote)
+    print(f"멈췄다. 다시 띄우기: uv run tools/deploy.py start {remote.host}")
+    return 0
+
+
+def start(remote: Remote) -> int:
+    """컨트롤러 서비스를 띄운다 (꺼짐에서 시작해 서보를 읽기만 한다, 0047의 2)."""
+    state = service_state(remote)
+    if not state.loaded:
+        print(f"{remote.host}: 컨트롤러 서비스의 유닛이 없다. 먼저 처음 설정을 한다 (setup --yes)")
+        return 1
+    others = other_controllers(remote.run(f"pgrep -x {PROCESS} || true").stdout, state.pid)
+    if others:
+        print(
+            f"{remote.host}: 컨트롤러 명령이 돌고 있다 (프로세스 {', '.join(others)}). 끝난 뒤에 띄운다"
+        )
+        return 1
+    started = start_service(remote)
+    print(f"{remote.host}: 컨트롤러 서비스 {started.describe()}")
+    return 0 if started.active == "active" else 1
 
 
 def status(remote: Remote) -> int:
@@ -380,6 +550,7 @@ def status(remote: Remote) -> int:
     print(f"{remote.host}: 지금 판 {current or '없음'}")
     for n in sorted(names):
         print(f"  {'*' if n == current else ' '} {n}")
+    print(f"컨트롤러 서비스: {service_state(remote).describe()}")
     if current:
         self_check(remote, None)
     out = remote.run(
@@ -405,7 +576,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("login", "업로드 사용자의 드라이브 로그인 (브라우저, 파이마다 한 번)", False),
         ("deploy", "컨트롤러를 빌드해 새 판으로 올린다", True),
         ("rollback", "바로 앞 판으로 되돌린다", True),
-        ("status", "지금 판, 남은 판, 자가 점검, 기록 올리기", False),
+        ("status", "지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기", False),
+        ("stop", "컨트롤러 서비스를 멈춘다 (팔이 꺼짐일 때만)", False),
+        ("start", "컨트롤러 서비스를 띄운다", False),
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("host", metavar="파이", help="ssh에 주는 이름 (예: hori1)")
@@ -421,6 +594,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return deploy(remote, args.yes)
     if args.command == "rollback":
         return rollback(remote, args.yes)
+    if args.command == "stop":
+        return stop(remote)
+    if args.command == "start":
+        return start(remote)
     return status(remote)
 
 

@@ -800,6 +800,27 @@ class PhaseChangedEvent(BaseModel):
     """
 
 
+class PowerOffEvent(BaseModel):
+    """
+    꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을
+    닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는
+    시뮬레이션에서는 오지 않는다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["power_off"] = "power_off"
+    uploaded: bool
+    """
+    남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다
+    """
+    detail: str
+    """
+    사람이 읽는 글
+    """
+
+
 class StopCause(StrEnum):
     """
     보호 정지의 까닭.
@@ -1431,7 +1452,8 @@ class EventMsg(BaseModel):
         | ControlChangedEvent
         | ModeChangedEvent
         | PhaseChangedEvent
-        | WarningEvent,
+        | WarningEvent
+        | PowerOffEvent,
         Field(discriminator="kind"),
     ]
     """
@@ -1656,5 +1678,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.2"
+API_VERSION = "0.3"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

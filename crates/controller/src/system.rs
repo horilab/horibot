@@ -5,13 +5,31 @@
 //! - 다른 스레드(기록 쓰기, 터미널)는 코어 3을 피하고 가장 낮은 우선순위로 돈다.
 //! - 부팅 인자 `isolcpus=3 irqaffinity=0-2`로 코어 3을 떼어 두고, 클럭 정책은 performance다. 둘 다 파이 처음
 //!   설정(`pi/controller/setup.sh`)이 넣는다.
+//! - 컨트롤러 파이에서는 서비스가 systemd 유닛([`SERVICE_UNIT`])으로 늘 돈다 (0047의 8). 서비스는 systemd에 떴다,
+//!   살아 있다, 지금 흐름을 알리고([`notify`]), 끄기를 마치면 남은 기록을 올리고 파이를 끈다([`upload_records`],
+//!   [`power_off`], sudo 규칙은 처음 설정이 넣는다). 서보 포트를 쓰는 명령은 서비스가 돌고 있으면 돌지 않는다.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::rt;
+
+/// 컨트롤러 서비스의 systemd 유닛 (`pi/controller/horilab-controller.service`, 0047의 8)
+pub const SERVICE_UNIT: &str = "horilab-controller.service";
+/// 끄기 때 남은 기록을 올리는 유닛 (`pi/controller/horilab-upload-now.service.in`, 0047의 2)
+pub const UPLOAD_NOW_UNIT: &str = "horilab-upload-now.service";
+/// systemctl의 자리. sudo 규칙(`pi/controller/setup.sh`)이 이 자리와 인자로 적혀 있어 그대로 부른다
+pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
+/// 서비스가 돌고 있어 서보 포트를 쓰는 명령이 돌지 않을 때 할 일
+pub const SERVICE_RUNS: &str = "컨트롤러 서비스(horilab-controller)가 서보 포트와 실행 루프 코어를 쓰고 있다. \
+     팔이 꺼짐(쉬는 자세, 토크 꺼짐)일 때 PC에서 `uv run tools/deploy.py stop <파이>`로 멈춘 뒤 다시 하고, 끝나면 \
+     `uv run tools/deploy.py start <파이>`로 띄운다";
 
 /// 실행 루프 스레드의 SCHED_FIFO 우선순위 (0026의 2. 99는 커널 감시 스레드 몫이다)
 pub const LOOP_PRIORITY: i32 = 80;
@@ -291,6 +309,159 @@ pub fn serial_by_id() -> Vec<String> {
     paths
 }
 
+/// `--port` 없이 띄운 서비스가 붙을 서보 어댑터: 고정 경로([`serial_by_id`])가 하나면 그것이다 (0047의 8). 없거나
+/// 둘 이상이면 까닭을 낸다 (둘 이상이면 `--port`로 고른다).
+pub fn pick_adapter(paths: &[String]) -> Result<String, String> {
+    match paths {
+        [one] => Ok(one.clone()),
+        [] => Err(
+            "서보 어댑터가 /dev/serial/by-id/에 없다: USB를 꽂았는지 본다 (다른 포트는 --port로 준다)"
+                .to_owned(),
+        ),
+        many => Err(format!(
+            "서보 어댑터가 둘 이상이다 ({}): --port로 고른다",
+            many.join(", ")
+        )),
+    }
+}
+
+/// systemd가 띄운 프로세스인가 (유닛 안에서 돈다).
+pub fn under_systemd() -> bool {
+    std::env::var_os("INVOCATION_ID").is_some()
+}
+
+/// systemd가 알림을 받는가 (`Type=notify`의 유닛 안: `NOTIFY_SOCKET`이 있다).
+pub fn notifying() -> bool {
+    std::env::var_os("NOTIFY_SOCKET").is_some()
+}
+
+/// systemd에 알린다 (sd_notify의 `READY=1`, `WATCHDOG=1`, `STATUS=…`, `STOPPING=1`. 여럿은 줄바꿈으로 잇는다).
+/// 라이브러리 없이 알림 소켓에 글 하나를 보낸다 (0047의 10). 유닛 밖이거나 보내지 못하면 아무것도 하지 않고
+/// false다.
+pub fn notify(state: &str) -> bool {
+    match std::env::var_os("NOTIFY_SOCKET") {
+        Some(socket) => notify_to(&socket, state).is_ok(),
+        None => false,
+    }
+}
+
+/// 알림 소켓(`NOTIFY_SOCKET`의 값: 파일 경로나 `@`로 시작하는 추상 이름)에 보낸다.
+#[cfg(unix)]
+fn notify_to(socket: &OsStr, state: &str) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+    let address = match socket.as_bytes().strip_prefix(b"@") {
+        #[cfg(target_os = "linux")]
+        Some(name) => {
+            use std::os::linux::net::SocketAddrExt;
+            SocketAddr::from_abstract_name(name)?
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(_) => return Err(std::io::ErrorKind::Unsupported.into()),
+        None => SocketAddr::from_pathname(socket)?,
+    };
+    UnixDatagram::unbound()?.send_to_addr(state.as_bytes(), &address)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn notify_to(_socket: &OsStr, _state: &str) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// 살아 있다는 신호를 보낼 간격: systemd가 기다리는 시간(`WATCHDOG_USEC`, 유닛의 `WatchdogSec`)의 절반이다. 그
+/// 기다림이 이 프로세스 몫일 때만 있다 (`WATCHDOG_PID`가 있으면 이 프로세스여야 한다, sd_watchdog_enabled와 같다).
+pub fn watchdog_every() -> Option<Duration> {
+    watchdog_every_of(
+        std::env::var("WATCHDOG_USEC").ok().as_deref(),
+        std::env::var("WATCHDOG_PID").ok().as_deref(),
+        std::process::id(),
+    )
+}
+
+fn watchdog_every_of(usec: Option<&str>, pid: Option<&str>, me: u32) -> Option<Duration> {
+    let usec: u64 = usec?.trim().parse().ok()?;
+    if let Some(pid) = pid
+        && pid.trim().parse::<u32>().ok() != Some(me)
+    {
+        return None;
+    }
+    (usec > 0).then(|| Duration::from_micros(usec / 2))
+}
+
+/// 컨트롤러 서비스(유닛)가 돌고 있나. systemctl이 없으면(리눅스가 아니다) 돌지 않는 것으로 본다.
+pub fn service_running() -> bool {
+    cfg!(target_os = "linux")
+        && Command::new(SYSTEMCTL)
+            .args(["is-active", "--quiet", SERVICE_UNIT])
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
+/// 서보 포트를 쓰는 명령(`run`, `zero`, `apply`, `check`, `check-state`, `timing`, 손으로 띄운 `serve`)은 서비스가
+/// 돌고 있으면 돌지 않는다 (0047의 8): 서비스가 포트와 실행 루프의 코어를 쥐고 있다.
+pub fn refuse_if_service_runs() -> Result<(), String> {
+    if !under_systemd() && service_running() {
+        return Err(SERVICE_RUNS.to_owned());
+    }
+    Ok(())
+}
+
+/// 명령을 돌려 `limit` 안에 끝나기를 기다린다. 넘으면 그 프로세스를 끝내고 까닭을 낸다. 표준 입력은 닫는다.
+pub fn run_with_limit(command: &mut Command, limit: Duration) -> Result<(), String> {
+    let name = format!("{command:?}");
+    let mut child = command
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{name}을 돌리지 못했다: {e}"))?;
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{name}이 실패했다 ({status})")),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{name}이 {:.0}초 안에 끝나지 않아 멈췄다",
+                    limit.as_secs_f64()
+                ));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("{name}을 기다리지 못했다: {e}")),
+        }
+    }
+}
+
+/// 끄기 때 남은 기록을 올린다 (0047의 2): 업로드 유닛을 띄워 끝나기를 `limit`까지 기다린다 (sudo 규칙). 드라이브
+/// 로그인 전이라 유닛이 돌지 않았으면(조건) 올리지 못한 것이다.
+pub fn upload_records(limit: Duration) -> Result<(), String> {
+    run_with_limit(
+        Command::new("sudo").args(["-n", SYSTEMCTL, "start", UPLOAD_NOW_UNIT]),
+        limit,
+    )?;
+    let condition = Command::new(SYSTEMCTL)
+        .args(["show", "-p", "ConditionResult", "--value", UPLOAD_NOW_UNIT])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{UPLOAD_NOW_UNIT}의 결과를 읽지 못했다: {e}"))?;
+    if String::from_utf8_lossy(&condition.stdout).trim() == "no" {
+        return Err(
+            "드라이브 로그인 전이라 올리지 않았다 (uv run tools/deploy.py login)".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// 이 컴퓨터를 끈다 (0047의 2): systemd가 서비스들을 멈추고 끈다 (sudo 규칙). 끄기를 받으면 바로 돌아온다.
+pub fn power_off() -> Result<(), String> {
+    run_with_limit(
+        Command::new("sudo").args(["-n", SYSTEMCTL, "poweroff"]),
+        Duration::from_secs(30),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +539,78 @@ mod tests {
     fn version_names_the_commit() {
         assert!(version().starts_with("horibot-controller "));
         assert!(version().contains("커밋"));
+    }
+
+    #[test]
+    fn the_service_takes_the_only_adapter() {
+        let one = vec!["/dev/serial/by-id/usb-1a86_USB_Single_Serial-if00".to_owned()];
+        assert_eq!(pick_adapter(&one).unwrap(), one[0]);
+        assert!(pick_adapter(&[]).unwrap_err().contains("없다"));
+        let two = vec![
+            "/dev/serial/by-id/a".to_owned(),
+            "/dev/serial/by-id/b".to_owned(),
+        ];
+        let error = pick_adapter(&two).unwrap_err();
+        assert!(
+            error.contains("--port") && error.contains("/dev/serial/by-id/b"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_watchdog_is_fed_at_half_its_time_and_only_for_this_process() {
+        let half = Some(Duration::from_millis(1500));
+        assert_eq!(watchdog_every_of(Some("3000000"), None, 42), half);
+        assert_eq!(watchdog_every_of(Some("3000000"), Some("42"), 42), half);
+        assert_eq!(watchdog_every_of(Some("3000000"), Some("41"), 42), None);
+        assert_eq!(watchdog_every_of(Some("0"), None, 42), None);
+        assert_eq!(watchdog_every_of(Some("3 s"), None, 42), None);
+        assert_eq!(watchdog_every_of(None, None, 42), None);
+    }
+
+    #[test]
+    fn commands_run_within_a_limit() {
+        #[cfg(windows)]
+        let (ok, fail, slow) = (
+            ["cmd", "/C", "exit 0"],
+            ["cmd", "/C", "exit 3"],
+            ["cmd", "/C", "ping -n 6 127.0.0.1"],
+        );
+        #[cfg(unix)]
+        let (ok, fail, slow) = (
+            ["sh", "-c", "exit 0"],
+            ["sh", "-c", "exit 3"],
+            ["sh", "-c", "sleep 5"],
+        );
+        let run = |words: [&str; 3], limit| {
+            run_with_limit(
+                Command::new(words[0])
+                    .args(&words[1..])
+                    .stdout(Stdio::null()),
+                limit,
+            )
+        };
+        assert_eq!(run(ok, Duration::from_secs(10)), Ok(()));
+        let failed = run(fail, Duration::from_secs(10)).unwrap_err();
+        assert!(failed.contains("실패"), "{failed}");
+        let started = Instant::now();
+        let slow = run(slow, Duration::from_millis(300)).unwrap_err();
+        assert!(slow.contains("끝나지 않아"), "{slow}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notifications_reach_the_socket() {
+        use std::os::unix::net::UnixDatagram;
+        let path = std::env::temp_dir().join(format!("horibot-notify-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let socket = UnixDatagram::bind(&path).unwrap();
+        let state = "READY=1\nSTATUS=off: 꺼짐, 정상";
+        notify_to(path.as_os_str(), state).unwrap();
+        let mut buffer = [0u8; 256];
+        let n = socket.recv(&mut buffer).unwrap();
+        assert_eq!(&buffer[..n], state.as_bytes());
+        let _ = fs::remove_file(&path);
     }
 }
