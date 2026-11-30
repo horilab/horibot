@@ -22,8 +22,9 @@ use crate::kinematics::Kinematics;
 /// 관절 이름. MJCF, URDF, 메시지와 같은 이름이고(docs/conventions.md), 서보 ID는 관절 번호다 (0024).
 pub const JOINT_NAMES: [&str; 6] = ["j1", "j2", "j3", "j4", "j5", "j6"];
 
-/// 그리퍼 서보의 ID: 11부터 그리퍼마다 하나씩 다르다 (0024)
-const GRIPPER_IDS: RangeInclusive<u8> = 11..=19;
+/// 그리퍼 서보의 ID: 11부터 그리퍼마다 하나씩 다르다 (0024). 컨트롤러 서비스는 이 ID를 읽어 달린 도구를
+/// 알아본다 (0047의 7)
+pub const GRIPPER_IDS: RangeInclusive<u8> = 11..=19;
 /// 그리퍼 서보의 이름 (영점, 값 적용에서 관절 이름 자리에 쓴다)
 pub const GRIPPER_NAME: &str = "gripper";
 

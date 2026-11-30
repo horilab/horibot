@@ -4,9 +4,12 @@
 //!
 //! - 궤적은 점마다 시각 [s]과 관절 각 [rad]이다. 지금 붙잡고 있는 목표에서 시작하고 소프트 한계와 속도
 //!   한계 안이어야 받고, 아니면 실행 전에 통째로 거부한다 (0009). 점 사이는 곧게 잇는다.
-//! - 정지는 같은 길을 따라가며 재생 빠르기를 가속·저크 한계 안으로 0까지 줄인 뒤 그 자리에서 버틴다. 조그는
-//!   감속해 서고, 조그 명령을 한 번 뗄 때까지 다시 받지 않는다 (정지 버튼을 누른 채 조그 버튼이 눌려 있어도
-//!   다시 움직이지 않는다). 움직이던 그리퍼도 그 자리에 선다.
+//! - 정지는 같은 길을 따라가며 재생 빠르기(궤적 시각의 빠르기)를 가속·저크 한계 안으로 0까지 줄인 뒤 궤적을
+//!   버리고 그 자리에서 버틴다. 조그는 감속해 서고, 조그 명령을 한 번 뗄 때까지 다시 받지 않는다 (정지 버튼을 누른
+//!   채 조그 버튼이 눌려 있어도 다시 움직이지 않는다). 움직이던 그리퍼도 그 자리에 선다.
+//! - 멈춤은 정지처럼 재생 빠르기를 0까지 줄이되 궤적을 두고 버틴다. 이어서 하면 같은 길을 다시 간다. 속도 비율은
+//!   재생 빠르기의 위 끝이다: 새 궤적은 그 빠르기로 재생하고, 재생 중에 바꾸면 같은 한계 안으로 옮겨 간다
+//!   (docs/decisions/0047-controller-service.md의 4).
 //! - 박자 길이가 수가 아니거나 0 이하면 고장이고, 늦은 박자는 [`MAX_TICK`]까지만 진행한다. 한 박자에 목표가
 //!   속도 한계보다 크게 바뀌거나 목표가 소프트 한계 밖이면 위층의 잘못으로 보고 쓰지 않는다 (고장).
 //! - 서보 보호 비트, 꺼진 토크(서보 전원이 꺼졌다 켜짐), 잇단 통신 실패는 고장이다: 새 목표를 쓰지 않고
@@ -108,10 +111,28 @@ pub enum Mode {
     Moving,
     /// 정지 명령으로 같은 길에서 감속하는 중
     Stopping,
+    /// 멈춤: 같은 길에서 감속해 서는 중이거나 선 채 궤적을 두고 버틴다 ([`RunLoop::pause`])
+    Paused,
     /// 관절 조그 중
     Jogging,
     /// 고장: 새 목표를 쓰지 않는다. 사람이 풀기 전에는 궤적을 받지 않는다
     Fault(String),
+}
+
+/// 고장의 갈래 ([`RunLoop::fault_kind`]): 컨트롤러 서비스가 보호 정지와 고장을 가르고 이벤트의 까닭으로 낸다
+/// (docs/decisions/0047-controller-service.md의 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultKind {
+    /// 서보 보호 비트
+    Protection,
+    /// 토크가 꺼졌다 (서보 전원이 꺼졌다 켜졌다)
+    TorqueLost,
+    /// 잇단 통신 실패, 목표를 쓰지 못함
+    Comms,
+    /// 막혔거나 부딪혔다: 따라가기 오차나 부하가 기준을 넘은 채 시간이 지났다
+    Effort,
+    /// 실행 루프의 검사 (박자 길이, 목표가 한 박자에 너무 크게 바뀜, 궤적 계산)
+    Loop,
 }
 
 /// 그리퍼의 상태.
@@ -210,23 +231,29 @@ struct Playing {
     trajectory: Trajectory,
     /// 궤적 안의 시각 [s]
     time: f64,
-    /// 궤적에서 가장 빠른 관절 속도 [rad/s] (정지할 때 재생 빠르기를 얼마나 빨리 줄일지 정한다)
+    /// 궤적에서 가장 빠른 관절 속도 [rad/s] (재생 빠르기를 얼마나 빨리 바꿀지 정한다)
     peak_speed: f64,
     /// 지난 박자에 쓴 구간의 끝 점 (시각은 늘기만 하므로 거기서부터 찾는다)
     cursor: usize,
-    /// 정지 중이면 재생 빠르기를 줄이는 생성기
-    stop: Option<Stop>,
+    /// 재생 빠르기: 궤적 시각이 흐르는 빠르기 (1이면 궤적 그대로, 0이면 선다)
+    rate: f64,
+    /// 재생 빠르기를 바꾸는 중이면 그 생성기
+    ramp: Option<Ramp>,
+    /// 재생 빠르기가 0에 닿으면 궤적을 버리고 붙잡는다 (정지). 아니면 궤적을 두고 버틴다 (멈춤)
+    ending: bool,
 }
 
-/// 정지: 재생 빠르기(궤적 시각의 빠르기, 1에서 0으로)를 rsruckig로 줄인다. 관절 속도는 궤적의 관절 속도 ×
-/// 재생 빠르기라서, 재생 빠르기의 가속·저크 한계를 관절 한계 / 궤적의 가장 빠른 관절 속도로 두면 관절의 가속과
-/// 저크가 한계를 크게 넘지 않는다.
-struct Stop {
+/// 재생 빠르기를 바꾸는 생성기 (정지, 멈춤, 이어서, 속도 비율): rsruckig로 지금 빠르기에서 가는 빠르기까지 옮긴다.
+/// 관절 속도는 궤적의 관절 속도 × 재생 빠르기라서, 재생 빠르기의 가속·저크 한계를 관절 한계 / 궤적의 가장 빠른 관절
+/// 속도로 두면 관절의 가속과 저크가 한계를 크게 넘지 않는다.
+struct Ramp {
     otg: Ruckig<0, ThrowErrorHandler>,
     input: InputParameter<0>,
     output: OutputParameter<0>,
     /// 생성기를 만든 박자 길이 [s]
     dt: f64,
+    /// 가는 빠르기
+    target: f64,
 }
 
 /// 서보 하나의 최근에 읽은 온도 [°C]와 전압 [0.1 V] (오래된 것부터 [`READING_TICKS`]개까지).
@@ -293,7 +320,11 @@ pub struct RunLoop<B: ServoBus> {
     /// 모든 서보의 판단 창이 찼다 (온도와 전압을 판단한다)
     settled: bool,
     playing: Option<Playing>,
+    /// 속도 비율 (0보다 크고 1 이하): 재생 빠르기의 위 끝 ([`RunLoop::set_speed`])
+    speed: f64,
     mode: Mode,
+    /// 고장이면 그 갈래와 서보 ID
+    fault_kind: Option<(FaultKind, Option<u8>)>,
     /// 서보가 뜨거워 쉬는 까닭. 있으면 새 궤적을 받지 않는다
     hot: Option<String>,
     jog: Option<Jog>,
@@ -316,32 +347,48 @@ impl<B: ServoBus> RunLoop<B> {
     /// 관절 층의 서보를 모두 켜거나 이어받고(0009의 시작 절차), 지금 목표를 붙잡는다. 영점을 잰 로봇 관절만
     /// 받는다. 그리퍼가 있으면 그 서보도 관절 층에 있어야 한다.
     pub fn start(
-        mut joints: Joints<B>,
+        joints: Joints<B>,
         settings: LoopSettings,
         gripper: Option<&GripperSettings>,
     ) -> Result<Self, String> {
+        Self::try_start(joints, settings, gripper).map_err(|(_, error)| error)
+    }
+
+    /// [`RunLoop::start`]처럼 세우되, 세우지 못하면 관절 층을 돌려준다: 컨트롤러 서비스는 같은 버스로 꺼짐에 돌아가
+    /// 서보를 계속 읽는다 (0047의 2). 몇 서보만 켠 뒤 실패했으면 그 서보는 켜진 채다 (부르는 쪽이 끈다).
+    pub fn try_start(
+        mut joints: Joints<B>,
+        settings: LoopSettings,
+        gripper: Option<&GripperSettings>,
+    ) -> Result<Self, (Joints<B>, String)> {
         let caps = joints.caps();
         if !caps.keeps_up_with(&settings) {
-            return Err(format!(
+            let error = format!(
                 "관절 층의 서보 상한(속도 {} step/s, 가속 {} × 100 step/s²)이 실행 루프의 한계보다 낮다: \
                  Caps::for_loop로 연다",
                 caps.speed, caps.acceleration
-            ));
+            );
+            return Err((joints, error));
         }
         let all = joints.ids();
-        for &id in &all {
-            if joints.servo(id)?.is_bench() {
-                return Err(format!(
-                    "서보 {id}: 실행 루프는 영점을 잰 로봇 관절만 다룬다"
-                ));
-            }
-            joints.enable(id)?;
-        }
         let gripper_id = gripper.map(|g| g.joint.id);
         if let Some(id) = gripper_id
             && !all.contains(&id)
         {
-            return Err(format!("그리퍼 서보 {id}가 관절 층에 없다"));
+            return Err((joints, format!("그리퍼 서보 {id}가 관절 층에 없다")));
+        }
+        for &id in &all {
+            match joints.servo(id) {
+                Ok(servo) if servo.is_bench() => {
+                    let error = format!("서보 {id}: 실행 루프는 영점을 잰 로봇 관절만 다룬다");
+                    return Err((joints, error));
+                }
+                Ok(_) => {}
+                Err(error) => return Err((joints, error)),
+            }
+            if let Err(error) = joints.enable(id) {
+                return Err((joints, error));
+            }
         }
         let ids = all
             .into_iter()
@@ -380,7 +427,9 @@ impl<B: ServoBus> RunLoop<B> {
             voltages: Vec::new(),
             settled: false,
             playing: None,
+            speed: 1.0,
             mode: Mode::Holding,
+            fault_kind: None,
             hot: None,
             jog: None,
             kinematics: None,
@@ -390,8 +439,15 @@ impl<B: ServoBus> RunLoop<B> {
             lagging: Vec::new(),
             straining: Vec::new(),
         };
-        run.hold_present_goals()?;
-        Ok(run)
+        match run.hold_present_goals() {
+            Ok(()) => Ok(run),
+            Err(error) => Err((run.joints, error)),
+        }
+    }
+
+    /// 팔 관절마다 서보가 읽은 각 [rad] (관절 순서). 영점이 없거나 아직 읽지 못한 관절은 없다.
+    pub fn measured(&self) -> Vec<Option<f64>> {
+        self.ids.iter().map(|&id| self.angle_now(id)).collect()
     }
 
     /// 직교 조그에 쓸 기구학을 준다. 팔 관절이 j1~j6 여섯이고 그 순서여야 한다 (기구학의 관절 순서).
@@ -575,7 +631,11 @@ impl<B: ServoBus> RunLoop<B> {
     /// 아니거나 0 이하면 고장이고, [`MAX_TICK`]보다 길면 그만큼만 진행한다.
     pub fn tick(&mut self, dt: f64) -> &Mode {
         if !(dt.is_finite() && dt > 0.0) {
-            self.fault(format!("박자 길이가 수가 아니거나 0 이하다: {dt} s"));
+            self.fault(
+                FaultKind::Loop,
+                None,
+                format!("박자 길이가 수가 아니거나 0 이하다: {dt} s"),
+            );
             return &self.mode;
         }
         let dt = dt.min(MAX_TICK);
@@ -590,7 +650,11 @@ impl<B: ServoBus> RunLoop<B> {
                 // 이번 박자는 쓰지 않는다: 서보는 마지막 목표를 잡고 있다
                 self.missed += 1;
                 if self.missed >= MAX_FAILURES {
-                    self.fault(format!("{e} (박자 {}번 잇달아)", self.missed));
+                    self.fault(
+                        FaultKind::Comms,
+                        None,
+                        format!("{e} (박자 {}번 잇달아)", self.missed),
+                    );
                 }
                 return &self.mode;
             }
@@ -598,14 +662,14 @@ impl<B: ServoBus> RunLoop<B> {
         if matches!(self.mode, Mode::Fault(_)) {
             return &self.mode;
         }
-        if let Some(reason) = self.check() {
-            self.fault(reason);
+        if let Some((kind, id, reason)) = self.check() {
+            self.fault(kind, Some(id), reason);
             return &self.mode;
         }
         self.watch_heat();
         if let Some((index, reason)) = self.watch_effort(dt) {
             self.relax(index);
-            self.fault(reason);
+            self.fault(FaultKind::Effort, Some(self.ids[index]), reason);
             return &self.mode;
         }
         let before = self.targets.clone();
@@ -615,7 +679,7 @@ impl<B: ServoBus> RunLoop<B> {
             self.advance(dt)
         };
         if let Err(e) = advanced.and_then(|()| self.check_step(&before, dt)) {
-            self.fault(e);
+            self.fault(FaultKind::Loop, None, e);
             return &self.mode;
         }
         self.correct_sag(&before, dt);
@@ -624,19 +688,39 @@ impl<B: ServoBus> RunLoop<B> {
             .goals()
             .and_then(|goals| self.joints.write_goals(&goals))
         {
-            self.fault(e);
+            self.fault(FaultKind::Comms, None, e);
         }
         &self.mode
     }
 
+    /// 고장의 갈래와 그 서보 ID (팔 전체의 일이면 없다). 고장이 아니면 없다.
+    pub fn fault_kind(&self) -> Option<(FaultKind, Option<u8>)> {
+        match self.mode {
+            Mode::Fault(_) => self.fault_kind,
+            _ => None,
+        }
+    }
+
+    /// 실행 루프를 거두고 관절 층을 돌려준다: 토크를 끈 뒤([`RunLoop::release_all`]) 꺼진 서보를 다시 읽거나, 버스를
+    /// 다른 일에 넘길 때 쓴다.
+    pub fn into_joints(self) -> Joints<B> {
+        self.joints
+    }
+
     /// 궤적을 받는다. 붙잡고 있을 때만 받고, 첫 점이 지금 목표이고 모든 점이 한계 안이어야 한다. 아니면
-    /// 실행 전에 통째로 거부한다 (0009). 서보가 뜨거워 쉬는 동안에는 받지 않는다.
+    /// 실행 전에 통째로 거부한다 (0009). 서보가 뜨거워 쉬는 동안에는 받지 않는다. 궤적은 지금 속도 비율로 재생한다
+    /// (궤적은 선 채로 시작하므로 처음부터 그 빠르기여도 튀지 않는다).
     pub fn submit(&mut self, trajectory: Trajectory) -> Result<(), String> {
         match &self.mode {
             Mode::Holding => {}
             Mode::Fault(reason) => return Err(format!("고장이라 궤적을 받지 않는다: {reason}")),
             Mode::Moving | Mode::Stopping | Mode::Jogging => {
                 return Err("움직이는 중에는 새 궤적을 받지 않는다 (정지한 뒤 보낸다)".to_owned());
+            }
+            Mode::Paused => {
+                return Err(
+                    "멈춤 중에는 새 궤적을 받지 않는다 (이어서 하거나 정지한 뒤 보낸다)".to_owned(),
+                );
             }
         }
         if let Some(reason) = &self.hot {
@@ -650,18 +734,67 @@ impl<B: ServoBus> RunLoop<B> {
             time: 0.0,
             peak_speed,
             cursor: 1,
-            stop: None,
+            rate: self.speed,
+            ramp: None,
+            ending: false,
         });
         self.mode = Mode::Moving;
         Ok(())
     }
 
-    /// 정지: 움직이는 중이면 같은 길에서 가속·저크 한계 안으로 감속해 그 자리에서 버틴다. 조그 중이면 감속해 서고,
-    /// 조그 명령을 한 번 뗄 때까지 다시 받지 않는다. 움직이던 그리퍼는 그 자리에 세운다 (쥔 것은 쥔 채 둔다).
-    /// 붙잡고 있거나 고장이면 팔은 그대로다.
+    /// 속도 비율 (0보다 크고 1 이하).
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// 속도 비율을 바꾼다: 재생 빠르기의 위 끝이다. 궤적을 재생하는 중이면 같은 길에서 가속·저크 한계 안으로 그
+    /// 빠르기로 옮겨 가고, 멈춤 중이면 이어서 할 때 쓴다.
+    pub fn set_speed(&mut self, speed: f64) -> Result<(), String> {
+        if !(speed.is_finite() && speed > 0.0 && speed <= 1.0) {
+            return Err(format!("속도 비율은 0보다 크고 1 이하다: {speed}"));
+        }
+        self.speed = speed;
+        if self.mode == Mode::Moving {
+            self.begin_ramp(speed, false);
+        }
+        Ok(())
+    }
+
+    /// 멈춤: 궤적을 재생하는 중이면 같은 길에서 가속·저크 한계 안으로 감속해 서고, 궤적을 둔 채 버틴다
+    /// ([`RunLoop::continue_motion`]으로 이어 간다). 재생 중이 아니면 아무 일 없이 거절한다.
+    pub fn pause(&mut self) -> Result<(), String> {
+        match self.mode {
+            Mode::Moving => {
+                self.begin_ramp(0.0, false);
+                self.mode = Mode::Paused;
+                Ok(())
+            }
+            Mode::Paused => Ok(()),
+            _ => Err("궤적을 재생하는 중이 아니라 멈출 것이 없다".to_owned()),
+        }
+    }
+
+    /// 멈춤에서 이어 간다: 같은 길을 속도 비율까지 가속해 다시 재생한다.
+    pub fn continue_motion(&mut self) -> Result<(), String> {
+        if self.mode != Mode::Paused {
+            return Err("멈춤 중이 아니라 이어 갈 것이 없다".to_owned());
+        }
+        if let Some(reason) = &self.hot {
+            return Err(format!(
+                "서보가 뜨거워 쉬는 중이라 이어 가지 않는다: {reason}"
+            ));
+        }
+        self.begin_ramp(self.speed, false);
+        self.mode = Mode::Moving;
+        Ok(())
+    }
+
+    /// 정지: 움직이는 중이면 같은 길에서 가속·저크 한계 안으로 감속해 궤적을 버리고 그 자리에서 버틴다 (멈춤 중이면
+    /// 서는 대로, 이미 섰으면 바로). 조그 중이면 감속해 서고, 조그 명령을 한 번 뗄 때까지 다시 받지 않는다. 움직이던
+    /// 그리퍼는 그 자리에 세운다 (쥔 것은 쥔 채 둔다). 붙잡고 있거나 고장이면 팔은 그대로다.
     pub fn stop(&mut self) {
         match self.mode {
-            Mode::Moving => self.begin_stopping(),
+            Mode::Moving | Mode::Paused => self.begin_stopping(),
             Mode::Jogging => {
                 if let Some(jog) = &mut self.jog {
                     jog.requested.fill(0.0);
@@ -679,27 +812,51 @@ impl<B: ServoBus> RunLoop<B> {
         }
     }
 
-    /// 재생 빠르기를 1에서 0으로 줄이는 생성기를 단다 (가속·저크 한계 / 궤적의 가장 빠른 관절 속도).
+    /// 정지를 건다: 재생 빠르기를 0으로 줄이고, 닿으면 궤적을 버린다. 이미 서 있으면(멈춤으로 섰다) 바로 버린다.
     fn begin_stopping(&mut self) {
         let Some(playing) = &mut self.playing else {
             return;
         };
+        if playing.rate == 0.0 && playing.ramp.is_none() {
+            self.playing = None;
+            self.leads.iter_mut().for_each(|lead| *lead = 0.0);
+            self.mode = Mode::Holding;
+            return;
+        }
+        self.begin_ramp(0.0, true);
+        self.mode = Mode::Stopping;
+    }
+
+    /// 재생 빠르기를 `target`으로 옮기는 생성기를 단다 (가속·저크 한계 / 궤적의 가장 빠른 관절 속도). 옮기는 중이면
+    /// 그 생성기의 지금 빠르기와 가속에서 이어 간다. `ending`이면 0에 닿을 때 궤적을 버린다.
+    fn begin_ramp(&mut self, target: f64, ending: bool) {
+        let Some(playing) = &mut self.playing else {
+            return;
+        };
         let scale = playing.peak_speed.max(1e-6);
+        let (velocity, acceleration) = playing.ramp.as_ref().map_or((playing.rate, 0.0), |ramp| {
+            (
+                ramp.input.current_velocity[0],
+                ramp.input.current_acceleration[0],
+            )
+        });
         let mut input = InputParameter::<0>::new(Some(1));
         input.control_interface = ControlInterface::Velocity;
         input.current_position[0] = playing.time;
-        input.current_velocity[0] = 1.0;
-        input.target_velocity[0] = 0.0;
+        input.current_velocity[0] = velocity;
+        input.current_acceleration[0] = acceleration;
+        input.target_velocity[0] = target;
         input.max_velocity[0] = 1.0;
         input.max_acceleration[0] = self.settings.max_acceleration / scale;
         input.max_jerk[0] = self.settings.max_jerk / scale;
-        playing.stop = Some(Stop {
+        playing.ramp = Some(Ramp {
             otg: Ruckig::new(Some(1), 0.01),
             input,
             output: OutputParameter::new(Some(1)),
             dt: 0.0, // 첫 박자에 박자 길이로 다시 만든다
+            target,
         });
-        self.mode = Mode::Stopping;
+        playing.ending = ending;
     }
 
     /// 관절 조그: 관절마다 속도 [rad/s]로 움직인다 (속도 한계로 자른다). 명령이 [`JOG_TIMEOUT`] 안에 다시 오지
@@ -745,7 +902,7 @@ impl<B: ServoBus> RunLoop<B> {
         match &self.mode {
             Mode::Holding | Mode::Jogging => {}
             Mode::Fault(reason) => return Err(format!("고장이라 조그하지 않는다: {reason}")),
-            Mode::Moving | Mode::Stopping => {
+            Mode::Moving | Mode::Stopping | Mode::Paused => {
                 return Err("궤적을 따라가는 중에는 조그하지 않는다 (정지한 뒤 한다)".to_owned());
             }
         }
@@ -989,19 +1146,23 @@ impl<B: ServoBus> RunLoop<B> {
             .map_or_else(|_| format!("서보 {id}"), |servo| servo.name.clone())
     }
 
-    /// 읽은 상태에서 고장을 찾는다: 서보 보호 비트, 꺼진 토크.
-    fn check(&self) -> Option<String> {
+    /// 읽은 상태에서 고장을 찾는다: 서보 보호 비트, 꺼진 토크. 갈래와 서보 ID와 까닭을 낸다.
+    fn check(&self) -> Option<(FaultKind, u8, String)> {
         self.states.iter().find_map(|(id, state)| {
             if !state.status.is_none() {
-                Some(format!(
-                    "{}: 서보 보호가 걸렸다 ({})",
-                    self.name(*id),
-                    state.status
+                Some((
+                    FaultKind::Protection,
+                    *id,
+                    format!("{}: 서보 보호가 걸렸다 ({})", self.name(*id), state.status),
                 ))
             } else if !state.torque_on() {
-                Some(format!(
-                    "{}: 토크가 꺼졌다 (서보 전원이 꺼졌다 켜졌을 수 있다)",
-                    self.name(*id)
+                Some((
+                    FaultKind::TorqueLost,
+                    *id,
+                    format!(
+                        "{}: 토크가 꺼졌다 (서보 전원이 꺼졌다 켜졌을 수 있다)",
+                        self.name(*id)
+                    ),
                 ))
             } else {
                 None
@@ -1143,26 +1304,32 @@ impl<B: ServoBus> RunLoop<B> {
         }
     }
 
-    /// 궤적을 `dt`만큼 재생한다. 정지 중이면 재생 빠르기를 줄이고, 끝나거나 다 서면 붙잡는다.
+    /// 궤적을 `dt`만큼 재생한다. 재생 빠르기를 옮기는 중이면 그 생성기를 따른다. 궤적이 끝나거나 정지로 다 서면
+    /// 붙잡는다. 멈춤으로 서면 궤적을 둔 채 그 자리에 있다.
     fn advance(&mut self, dt: f64) -> Result<(), String> {
         let Some(playing) = &mut self.playing else {
             return Ok(());
         };
         let mut stopped = false;
-        if let Some(stop) = &mut playing.stop {
-            if stop.dt != dt {
-                stop.otg = Ruckig::new(Some(1), dt);
-                stop.dt = dt;
+        if let Some(ramp) = &mut playing.ramp {
+            if ramp.dt != dt {
+                ramp.otg = Ruckig::new(Some(1), dt);
+                ramp.dt = dt;
             }
-            let result = stop
+            let result = ramp
                 .otg
-                .update(&stop.input, &mut stop.output)
-                .map_err(|e| format!("정지 궤적을 만들지 못했다: {e:?}"))?;
-            playing.time = stop.output.new_position[0];
-            stop.output.pass_to_input(&mut stop.input);
-            stopped = matches!(result, RuckigResult::Finished);
+                .update(&ramp.input, &mut ramp.output)
+                .map_err(|e| format!("재생 빠르기를 바꾸는 궤적을 만들지 못했다: {e:?}"))?;
+            playing.time = ramp.output.new_position[0];
+            playing.rate = ramp.output.new_velocity[0].clamp(0.0, 1.0);
+            ramp.output.pass_to_input(&mut ramp.input);
+            if matches!(result, RuckigResult::Finished) {
+                playing.rate = ramp.target;
+                playing.ramp = None;
+                stopped = playing.ending && playing.rate == 0.0;
+            }
         } else {
-            playing.time += dt;
+            playing.time += dt * playing.rate;
         }
         let (targets, end) = sample(&playing.trajectory, playing.time, &mut playing.cursor);
         if end || stopped {
@@ -1172,11 +1339,9 @@ impl<B: ServoBus> RunLoop<B> {
             self.mode = Mode::Holding;
             return Ok(());
         }
-        // 앞당김: 궤적에서 앞당김 시간 뒤의 자리 (정지 중이면 재생 빠르기만큼 줄인다). 궤적 위라 끝점을 지나지 않는다
-        let rate = playing
-            .stop
-            .as_ref()
-            .map_or(1.0, |stop| stop.input.current_velocity[0].clamp(0.0, 1.0));
+        // 앞당김: 궤적에서 앞당김 시간 뒤의 자리 (재생 빠르기만큼 줄인다: 멈춤으로 서면 0이다). 궤적 위라 끝점을
+        // 지나지 않는다
+        let rate = playing.rate;
         if self.lead > 0.0 {
             let mut cursor = playing.cursor;
             let (ahead, _) = sample(
@@ -1646,11 +1811,12 @@ impl<B: ServoBus> RunLoop<B> {
             .collect()
     }
 
-    fn fault(&mut self, reason: String) {
+    fn fault(&mut self, kind: FaultKind, servo: Option<u8>, reason: String) {
         self.playing = None;
         self.jog = None;
         if !matches!(self.mode, Mode::Fault(_)) {
             self.mode = Mode::Fault(reason);
+            self.fault_kind = Some((kind, servo));
         }
     }
 
@@ -2026,6 +2192,139 @@ mod tests {
         let peak = |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         assert!(peak(&acceleration) <= 1.0 * 1.02, "{}", peak(&acceleration));
         assert!(peak(&jerk) <= 5.0 * 1.1, "{}", peak(&jerk));
+    }
+
+    #[test]
+    fn pause_keeps_the_path_and_continue_finishes_it() {
+        let mut run = two_joints();
+        run.submit(line([1.0, 0.5], 1.0)).unwrap();
+        for _ in 0..30 {
+            run.tick(DT);
+        }
+        run.pause().unwrap();
+        assert_eq!(run.mode(), &Mode::Paused);
+        // 정지처럼 0.7초에 걸쳐 서고, 선 뒤에도 궤적을 둔 채 멈춤이다
+        for _ in 0..100 {
+            run.tick(DT);
+        }
+        assert_eq!(run.mode(), &Mode::Paused);
+        let [a, b] = [run.targets()[0], run.targets()[1]];
+        assert!((0.62..0.68).contains(&a), "{a}");
+        assert!((b - a / 2.0).abs() < 1e-9, "같은 길이 아니다: {a} {b}");
+        let held = position(&mut run, 0);
+        for _ in 0..20 {
+            run.tick(DT);
+        }
+        assert_eq!(position(&mut run, 0), held);
+        assert_eq!(run.targets()[0], a);
+        // 멈춘 동안에는 새 궤적과 조그를 받지 않는다
+        let message = run.submit(line([0.1, 0.0], 1.0)).unwrap_err();
+        assert!(message.contains("멈춤 중"), "{message}");
+        assert!(run.jog(&[0.1, 0.0]).is_err());
+        // 이어 가면 같은 길로 끝까지 간다
+        run.continue_motion().unwrap();
+        assert_eq!(run.mode(), &Mode::Moving);
+        until_holding(&mut run);
+        assert_eq!(run.targets(), &[1.0, 0.5]);
+        assert!(
+            run.continue_motion().is_err(),
+            "멈춤이 아니면 이어 갈 것이 없다"
+        );
+        assert!(run.pause().is_err(), "재생 중이 아니면 멈출 것이 없다");
+    }
+
+    #[test]
+    fn stopping_a_paused_path_drops_it_where_it_stands() {
+        let mut run = two_joints();
+        run.submit(line([1.0, 0.5], 1.0)).unwrap();
+        for _ in 0..30 {
+            run.tick(DT);
+        }
+        run.pause().unwrap();
+        for _ in 0..100 {
+            run.tick(DT);
+        }
+        let stood = run.targets().to_vec();
+        run.stop();
+        assert_eq!(run.mode(), &Mode::Holding, "선 채 멈춘 길은 바로 버린다");
+        run.tick(DT);
+        assert_eq!(run.targets(), stood.as_slice());
+        // 감속하는 중의 멈춤에 정지를 걸면 정지가 이어받아 선 뒤 궤적을 버린다
+        run.submit(Trajectory {
+            points: vec![(0.0, stood.clone()), (1.0, vec![1.5, 0.5])],
+        })
+        .unwrap();
+        for _ in 0..30 {
+            run.tick(DT);
+        }
+        run.pause().unwrap();
+        run.tick(DT);
+        run.stop();
+        assert_eq!(run.mode(), &Mode::Stopping);
+        until_holding(&mut run);
+    }
+
+    #[test]
+    fn the_speed_ratio_slows_playback_within_the_limits() {
+        use crate::plan::{MotionLimits, move_joints};
+        let settings = LoopSettings {
+            max_speed: 0.5,
+            max_acceleration: 1.0,
+            max_jerk: 5.0,
+            ..SETTINGS
+        };
+        let mut run = two_joints_with(settings);
+        for bad in [0.0, -0.5, 1.5, f64::NAN] {
+            assert!(run.set_speed(bad).is_err(), "{bad}");
+        }
+        // 절반 빠르기로 시작하면 1초짜리 직선이 2초 걸린다
+        run.set_speed(0.5).unwrap();
+        run.submit(line([0.4, 0.2], 1.0)).unwrap();
+        let mut ticks = 0;
+        while run.tick(DT) != &Mode::Holding {
+            ticks += 1;
+            assert!(ticks < 400, "끝나지 않았다");
+        }
+        assert!((198..=202).contains(&ticks), "{ticks}");
+        assert_eq!(run.targets(), &[0.4, 0.2]);
+        // 재생 중에 바꾸면 가속·저크 한계 안으로 옮겨 가고 같은 끝에 닿는다
+        run.set_speed(1.0).unwrap();
+        let limits = MotionLimits::from_settings(&settings, 2);
+        run.submit(move_joints(run.targets(), &[1.9, 0.2], &limits, DT).unwrap())
+            .unwrap();
+        let mut path = Vec::new();
+        for _ in 0..150 {
+            run.tick(DT);
+            path.push(run.targets()[0]);
+        }
+        run.set_speed(0.3).unwrap();
+        assert_eq!(run.speed(), 0.3);
+        let mut ticks = 0;
+        while run.tick(DT) != &Mode::Holding {
+            path.push(run.targets()[0]);
+            ticks += 1;
+            assert!(ticks < 2000, "끝나지 않았다");
+        }
+        path.push(run.targets()[0]);
+        assert_eq!(run.targets(), &[1.9, 0.2]);
+        let differences = |values: &[f64]| -> Vec<f64> {
+            values.windows(2).map(|p| (p[1] - p[0]) / DT).collect()
+        };
+        let speed = differences(&path[100..]);
+        let acceleration = differences(&speed);
+        let jerk = differences(&acceleration);
+        let peak = |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(peak(&acceleration) <= 1.0 * 1.02, "{}", peak(&acceleration));
+        // 저크는 빠르기를 옮기는 동안(바꾼 뒤 0.6초 안, 궤적은 일정한 속도)만 본다: 그 뒤 궤적이 감속하는 동안에는 박자
+        // 사이를 곧게 이은 점들을 박자와 어긋난 시각에 읽어, 박자 차분에 속도 계단(0.003 rad/s)이 저크처럼 보인다
+        assert!(
+            peak(&jerk[40..110]) <= 5.0 * 1.1,
+            "{}",
+            peak(&jerk[40..110])
+        );
+        // 바꾼 뒤의 빠르기는 궤적 속도(0.5 rad/s)의 0.3배를 넘지 않는다
+        let settled = &speed[speed.len() / 2..];
+        assert!(peak(settled) <= 0.5 * 0.3 + 1e-6, "{}", peak(settled));
     }
 
     #[test]

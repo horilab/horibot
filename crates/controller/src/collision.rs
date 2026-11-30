@@ -47,7 +47,8 @@ pub const MIN_STEP_MM: f32 = 0.5;
 /// 이동 하나에서 검사할 자세 수의 상한 (막히지 않았는데 넘으면 알린다)
 const MAX_SAMPLES: usize = 20_000;
 
-/// 부딪힘 검사의 형상과 기준.
+/// 부딪힘 검사의 형상과 기준. 복제는 싸다 (조각은 나눠 쓴다): 조그 지킴이와 이동 계획이 하나씩 쥔다.
+#[derive(Clone)]
 pub struct Model {
     parts: Vec<Part>,
     /// 링크마다 부품 번호
@@ -63,6 +64,7 @@ pub struct Model {
     margin: f32,
 }
 
+#[derive(Clone)]
 struct Part {
     name: String,
     group: String,
@@ -95,6 +97,7 @@ struct Built {
     points: Arc<Vec<Vector>>,
 }
 
+#[derive(Clone)]
 struct Plane {
     name: String,
     normal: Vector,
@@ -102,6 +105,7 @@ struct Plane {
 }
 
 /// 앉고 떠나는 길: 쉬는 자세(`from`)와 쉬는 자세 위(`to`)를 잇는 관절 공간의 곧은 길.
+#[derive(Clone)]
 struct Rest {
     from: [f64; 6],
     to: [f64; 6],

@@ -30,6 +30,73 @@ pub struct Pose {
     pub position: Vec3,
 }
 
+/// 회전 행렬 → 단위 사원수 [x, y, z, w] (w ≥ 0으로 맞춘다). API의 자세(`quat_xyzw`)에 쓴다.
+pub fn quaternion(m: &Mat3) -> [f64; 4] {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+            0.25 * s,
+        ]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[2][1] - m[1][2]) / s,
+        ]
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+        [
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+            (m[0][2] - m[2][0]) / s,
+        ]
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+        [
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+            (m[1][0] - m[0][1]) / s,
+        ]
+    };
+    let size = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let sign = if q[3] < 0.0 { -1.0 } else { 1.0 };
+    q.map(|v| sign * v / size)
+}
+
+/// 단위 사원수 [x, y, z, w] → 회전 행렬. 크기가 1이 아니면 맞춘다. 크기가 0이거나 수가 아니면 없다.
+pub fn rotation(q: [f64; 4]) -> Option<Mat3> {
+    let size = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if !(size.is_finite() && size > 1e-9) {
+        return None;
+    }
+    let [x, y, z, w] = q.map(|v| v / size);
+    Some([
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ])
+}
+
 /// 팔의 기구학 값.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kinematics {
@@ -518,6 +585,52 @@ mod tests {
             .zip(&b.position)
             .all(|(x, y)| (x - y).abs() < 1e-9);
         rotation && position
+    }
+
+    /// 사원수와 회전 행렬은 서로 바꿔도 같고(API의 자세), 알려진 값이 맞다.
+    #[test]
+    fn quaternions_and_rotations_convert_both_ways() {
+        assert_eq!(quaternion(&IDENTITY), [0.0, 0.0, 0.0, 1.0]);
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let about_z = quaternion(&rot(Z, PI / 2.0));
+        for (got, expected) in about_z.iter().zip([0.0, 0.0, half, half]) {
+            assert!((got - expected).abs() < 1e-12, "{about_z:?}");
+        }
+        assert!(rotation([0.0; 4]).is_none() && rotation([f64::NAN, 0.0, 0.0, 1.0]).is_none());
+        // 크기가 1이 아니어도 맞춰 읽는다
+        let scaled = rotation([0.0, 0.0, 2.0, 2.0]).unwrap();
+        assert!(same_pose(
+            &Pose {
+                rotation: scaled,
+                position: [0.0; 3]
+            },
+            &Pose {
+                rotation: rot(Z, PI / 2.0),
+                position: [0.0; 3]
+            }
+        ));
+        // 여러 자세(대각합이 음수인 갈래들 포함)에서 돌아온다
+        let kinematics = arm();
+        for q in [
+            [0.3, 0.4, 1.2, 0.5, 1.1, 0.2],
+            [-2.9, 1.0, -0.4, 3.0, -1.5, 2.8],
+            [PI, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, PI / 2.0, 0.0, 0.0, PI, 0.0],
+        ] {
+            let pose = kinematics.forward(&q);
+            let back = rotation(quaternion(&pose.rotation)).unwrap();
+            assert!(
+                same_pose(
+                    &Pose {
+                        rotation: back,
+                        position: pose.position
+                    },
+                    &pose
+                ),
+                "{q:?}"
+            );
+            assert!(quaternion(&pose.rotation)[3] >= 0.0);
+        }
     }
 
     /// 도구 끝점은 플랜지에서 도구 축을 따라 있고, 끝점을 둔 채 돌리는 속도를 플랜지 속도로 바꿔 관절을 움직이면

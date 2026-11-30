@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# 메시지 타입의 원본 (docs/decisions/0044-controller-structure.md의 2): 동작 층이 명령, 답, 이벤트를 그대로 쓴다
+horibot-api = { version = "0.1.0", path = "../api" }
 horibot-servo = { version = "0.1.0", path = "../servo" }
 parry3d = "0.28.0"
 rsruckig = "3.0.1"

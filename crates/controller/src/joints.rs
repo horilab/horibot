@@ -291,18 +291,26 @@ pub struct Joints<B: ServoBus> {
 
 impl<B: ServoBus> Joints<B> {
     /// 서보마다 응답과 모델을 확인하고 연다.
-    pub fn open(mut bus: B, servos: Vec<Servo>, caps: Caps) -> Result<Self, String> {
+    pub fn open(bus: B, servos: Vec<Servo>, caps: Caps) -> Result<Self, String> {
+        Self::try_open(bus, servos, caps).map_err(|(_, error)| error)
+    }
+
+    /// [`Joints::open`]처럼 열되, 열지 못하면 버스를 돌려준다: 컨트롤러 서비스는 서보 전원이 들어올 때까지 같은
+    /// 버스로 다시 열어 본다 (0047의 2).
+    pub fn try_open(mut bus: B, servos: Vec<Servo>, caps: Caps) -> Result<Self, (B, String)> {
         for servo in &servos {
-            let model = bus
-                .ping(servo.id)
-                .map_err(|e| format!("{}가 응답하지 않는다: {e}", servo.name))?;
+            let model = match bus.ping(servo.id) {
+                Ok(model) => model,
+                Err(e) => return Err((bus, format!("{}가 응답하지 않는다: {e}", servo.name))),
+            };
             if model != servo.model_number {
-                return Err(format!(
+                let error = format!(
                     "{}는 {}가 아니라 {}다",
                     servo.name,
                     model_name(servo.model_number),
                     model_name(model)
-                ));
+                );
+                return Err((bus, error));
             }
         }
         Ok(Self {
@@ -438,6 +446,33 @@ impl<B: ServoBus> Joints<B> {
     /// 서보를 갈아 끼우고 값 적용을 빠뜨리면 각도 한계와 보호 설정이 다르다).
     pub fn enable(&mut self, id: u8) -> Result<Enabled, String> {
         self.require_running()?;
+        let (state, servo) = self.check_ready(id)?;
+        if state.torque_on() {
+            return Ok(Enabled::AlreadyOn);
+        }
+        let caps = self.caps;
+        // 지금 위치가 한계 밖이면(토크가 꺼진 동안 관절이 소프트 한계 밖의 기계 멈춤까지 내려갔다) 서보는 토크를 켜면
+        // 스스로 각도 한계까지 가지만 목표는 쓴 값 그대로 남는다 (0024의 맨 서보 확인). 그 목표를 이어받은 실행
+        // 루프가 한계 밖 목표로 고장 나지 않게, 목표를 가까운 한계로 쓴다
+        let goal = state.position.clamp(servo.min_raw, servo.max_raw);
+        self.write(id, reg::GOAL_POSITION, goal)?;
+        let torque_limit = servo
+            .torque_limit
+            .map_or(caps.torque_limit, |limit| limit.min(caps.torque_limit));
+        self.write(id, reg::TORQUE_LIMIT, torque_limit)?;
+        self.write(id, reg::ACCELERATION, caps.acceleration)?;
+        self.write(id, reg::GOAL_SPEED, caps.speed)?;
+        // 서보는 쓴 값을 몇 ms 뒤에 반영한다. 전원을 넣고 처음 켤 때 속도와 가속을 쓰고 바로 토크를 켜자,
+        // 다음에 토크를 껐다 켤 때까지 속도 상한 없이 토크 한도껏 돌았다 (2026-11-13 맨 서보 확인)
+        self.bus.pause(CAPS_SETTLE);
+        self.write(id, reg::TORQUE_ENABLE, reg::TORQUE_ON)?;
+        Ok(Enabled::TurnedOn)
+    }
+
+    /// 토크를 켜거나 이어받기 전의 점검 ([`Joints::enable`]이 보는 것과 같다, 아무것도 쓰지 않는다): 서보 보호 비트가
+    /// 꺼져 있고, 로봇 관절의 위치 오프셋과 EEPROM 값이 로봇 설정과 같다. 지금 상태와 서보를 돌려준다. 컨트롤러
+    /// 서비스가 일어나기 전에 모든 서보를 먼저 본다: 몇 개만 켠 채 멈추지 않게 (0047의 2).
+    pub fn check_ready(&mut self, id: u8) -> Result<(Snapshot, Servo), String> {
         let state = self.snapshot(id)?;
         let servo = self.servo(id)?.clone();
         if !state.status.is_none() {
@@ -469,26 +504,12 @@ impl<B: ServoBus> Joints<B> {
                 }
             }
         }
-        if state.torque_on() {
-            return Ok(Enabled::AlreadyOn);
-        }
-        let caps = self.caps;
-        // 지금 위치가 한계 밖이면(토크가 꺼진 동안 관절이 소프트 한계 밖의 기계 멈춤까지 내려갔다) 서보는 토크를 켜면
-        // 스스로 각도 한계까지 가지만 목표는 쓴 값 그대로 남는다 (0024의 맨 서보 확인). 그 목표를 이어받은 실행
-        // 루프가 한계 밖 목표로 고장 나지 않게, 목표를 가까운 한계로 쓴다
-        let goal = state.position.clamp(servo.min_raw, servo.max_raw);
-        self.write(id, reg::GOAL_POSITION, goal)?;
-        let torque_limit = servo
-            .torque_limit
-            .map_or(caps.torque_limit, |limit| limit.min(caps.torque_limit));
-        self.write(id, reg::TORQUE_LIMIT, torque_limit)?;
-        self.write(id, reg::ACCELERATION, caps.acceleration)?;
-        self.write(id, reg::GOAL_SPEED, caps.speed)?;
-        // 서보는 쓴 값을 몇 ms 뒤에 반영한다. 전원을 넣고 처음 켤 때 속도와 가속을 쓰고 바로 토크를 켜자,
-        // 다음에 토크를 껐다 켤 때까지 속도 상한 없이 토크 한도껏 돌았다 (2026-11-13 맨 서보 확인)
-        self.bus.pause(CAPS_SETTLE);
-        self.write(id, reg::TORQUE_ENABLE, reg::TORQUE_ON)?;
-        Ok(Enabled::TurnedOn)
+        Ok((state, servo))
+    }
+
+    /// 관절 층을 거두고 버스를 돌려준다 (서보 묶음을 바꿔 다시 열 때: 갈아 끼운 도구, 0047의 7).
+    pub fn into_bus(self) -> B {
+        self.bus
     }
 
     /// 토크를 끈다. 로봇 관절은 끄면 떨어지므로 부르는 쪽이 받쳐 둔 뒤에 끈다.

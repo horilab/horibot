@@ -1492,12 +1492,14 @@ const RUN_FIELDS: [&str; 10] = [
     "target",
 ];
 
+/// 기록(samples.csv)의 실행 루프 상태: 0 붙잡기, 1 궤적, 2 정지, 3 조그, 4 멈춤, 9 고장.
 fn mode_code(mode: &Mode) -> i32 {
     match mode {
         Mode::Holding => 0,
         Mode::Moving => 1,
         Mode::Stopping => 2,
         Mode::Jogging => 3,
+        Mode::Paused => 4,
         Mode::Fault(_) => 9,
     }
 }

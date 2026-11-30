@@ -143,6 +143,8 @@ pub struct Planner {
     work: Work,
     /// 맡긴 계산의 결과를 아직 받지 않았다
     pending: bool,
+    /// 버린 계산 가운데 결과가 아직 오지 않은 수 (스레드): 오면 받아서 버린다
+    stale: usize,
 }
 
 /// 계산 스레드에 맡기는 일: 시작, 목표, 한계에 곱할 빠르기
@@ -170,6 +172,7 @@ impl Planner {
                 done: None,
             },
             pending: false,
+            stale: 0,
         }
     }
 
@@ -193,6 +196,7 @@ impl Planner {
         Ok(Self {
             work: Work::Thread { requests, results },
             pending: false,
+            stale: 0,
         })
     }
 
@@ -219,9 +223,30 @@ impl Planner {
         Ok(())
     }
 
+    /// 맡긴 계산을 버린다: 결과가 오면 받지 않고 버리며, 바로 다음 계산을 맡을 수 있다 (컨트롤러 서비스에서 조그를
+    /// 끊고 다시 시작할 때).
+    pub fn cancel(&mut self) {
+        if self.pending {
+            match &mut self.work {
+                Work::Inline { done, .. } => *done = None,
+                Work::Thread { .. } => self.stale += 1,
+            }
+            self.pending = false;
+        }
+    }
+
     /// 맡긴 계산이 끝났으면 그 결과. 기다리지 않는다.
     pub fn poll(&mut self) -> Option<Result<Trajectory, String>> {
-        if !self.pending {
+        // 버린 계산의 결과는 맡긴 차례대로 먼저 오므로 받아서 버린다
+        if let Work::Thread { results, .. } = &mut self.work {
+            while self.stale > 0 {
+                match results.try_recv() {
+                    Ok(_) => self.stale -= 1,
+                    Err(_) => break,
+                }
+            }
+        }
+        if !self.pending || self.stale > 0 {
             return None;
         }
         let result = match &mut self.work {
