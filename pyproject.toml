@@ -79,10 +79,13 @@ executionEnvironments = [
 [tool.pytest.ini_options]
 testpaths = ["tests", "packages"]
 python_files = ["test_*.py"]  # 소스의 joint_test.py 같은 이름을 테스트로 읽지 않는다
-# 테스트를 CPU 수만큼의 프로세스로 나눠 돌린다 (2026-11-13: 9분 16초 → 1분 37초). 파일 하나만 볼 때는 -n 0
-addopts = ["--import-mode=importlib", "-n", "auto", "--dist", "worksteal"]
+# 테스트를 프로세스 여럿으로 나눠 돌린다. 프로세스 수는 -n을 주지 않으면 루트 conftest.py가 고른다 (평소 넷, 무거운
+# 판은 CPU 수만큼). 파일 하나만 볼 때는 -n 0
+addopts = ["--import-mode=importlib", "--dist", "worksteal"]
 pythonpath = ["."]  # 테스트가 tools/의 스크립트를 불러온다
 markers = [
     "slow: CAD 생성처럼 느린 테스트",
     "hardware: 실물 서보·카메라를 쓰는 테스트. --hardware를 줘야 돈다",
+    "shapes: 부품 형상 시험. --shapes를 줘야 돈다 (부품 형상을 고쳤거나 뽑기 전에)",
+    "pages: 작업 안내 사이트와 3D 페이지를 만드는 시험. --pages를 줘야 돈다 (다시 올리기 전에)",
 ]

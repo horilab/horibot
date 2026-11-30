@@ -21,6 +21,9 @@ from horibot_design.studies import clamp_plate, ur_arm
 from horibot_design.studies.packaging import MM
 from horibot_design.values import load_measured
 
+# 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
+pytestmark = pytest.mark.shapes
+
 BED = 256.0  # 출력 범위 [mm]
 # 혼 FT110M과 가운데 나사 (부피로 어림한 값. 출력 혼은 떼어 재지 않았다, data/measured.toml)
 HORN_MASS_G = load_measured().servo_horn_mass_g["ST-3120"]

@@ -447,6 +447,7 @@ def _site_in(dest: Path) -> int:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
     files = _site_in(tmp_path)
     page = (tmp_path / "index.html").read_text(encoding="utf-8")
@@ -488,6 +489,7 @@ def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_site_passes_its_selftest_in_a_headless_browser(tmp_path: Path) -> None:
     if selftest.find_browser() is None:
         pytest.skip("크롬이나 엣지가 없다")

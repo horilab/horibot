@@ -12,6 +12,9 @@ from horibot_design.parts import wrist
 from horibot_design.parts.shapes import far_apart
 from horibot_design.printcheck import overhangs
 
+# 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
+pytestmark = pytest.mark.shapes
+
 
 @pytest.fixture(scope="module")
 def parts() -> list[j.Part]:

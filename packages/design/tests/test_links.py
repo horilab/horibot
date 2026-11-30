@@ -25,6 +25,9 @@ from horibot_design.printcheck import (
 from horibot_design.studies import home_view as hv
 from horibot_design.studies import wiring as wr
 
+# 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
+pytestmark = pytest.mark.shapes
+
 
 def _on_layer(height: float) -> bool:
     return abs(height / LAYER - round(height / LAYER)) < 1e-6

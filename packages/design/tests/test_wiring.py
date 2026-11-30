@@ -161,6 +161,7 @@ def test_wrist2_wire_leaves_the_cover_above_the_pin_ear() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.shapes
 def test_wrist2_wire_has_a_clear_route_at_every_angle() -> None:
     c = wr.over_wrist2()
     strand = wr.wrist1_strand(True)
@@ -193,6 +194,7 @@ def test_wrist2_wire_has_a_clear_route_at_every_angle() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.shapes
 def test_wrist1_wire_leaves_at_ear_height_but_away_from_the_ears() -> None:
     # J4: 손목 1의 옆 홈(-z)은 귀와 같은 높이다 (앞벽의 그 위는 J5의 멈춤 홈이라 올릴 자리가 없다). 대신 축에서
     # 멀어지는 쪽으로 나오고, 축에서 본 영점 핀 귀까지 25 mm 넘게 떨어져 있다
@@ -279,6 +281,7 @@ def test_base_clamps_line_up_in_the_middle_of_the_range() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.shapes
 def test_wire_openings_are_open_in_the_printed_bodies() -> None:
     # 링크 발: 끝벽 밑의 구멍과 발 바닥의 긴 틈이 발 속까지 뚫려 있다
     for name, (length, _tube_r, foot) in links.LINKS.items():
@@ -319,6 +322,7 @@ def test_wire_openings_are_open_in_the_printed_bodies() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.shapes
 def test_base_band_and_clamp_holes() -> None:
     core = bp.core()
     assert core.is_valid and len(core.solids()) == 1
@@ -373,6 +377,7 @@ def test_gripper_wire_leaves_the_frame_above_the_flange_ears() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.shapes
 def test_gripper_wire_has_a_clear_route_at_every_angle() -> None:
     routes = wr.gripper_routes()
     assert [r.q for r in routes] == [float(q) for q in range(-163, 164)]

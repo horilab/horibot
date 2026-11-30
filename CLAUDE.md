@@ -63,7 +63,7 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
   - `uv run ruff format --check .`
   - `uv run ruff check .`
   - `uv run pyright`
-  - `uv run pytest` (CPU 수만큼의 프로세스로 나눠 돌린다. 설계 시험은 그 시험이 쓰는 설계 코드(import를 따라간 모듈)와 값 파일(`params/`, `data/`, `uv.lock`)이 지난 통과 때와 같으면 건너뛰어(`packages/design/tests/conftest.py`, `build/test-cache/`), 설계를 고치지 않았으면 1분 안쪽, 안내·계산 코드를 고치면 그 시험만, 부품을 고치면 4분 반쯤이다(2026-11-28). 뽑기 전이나 결과가 의심되면 `--rerun-design`으로 다 돌린다. 파일 하나만 볼 때는 `-n 0`을 붙인다)
+  - `uv run pytest` (평소 17초쯤, 2026-11-30). 부품 형상 시험(뽑을 수 있는지, 겹침, 끼움, 나사, 멈춤, 쉬는 자세 둘레 틈)과 작업 안내 사이트·3D 페이지를 만드는 시험은 평소 돌리지 않는다: 부품 형상 코드를 고쳤거나 뽑기 전에는 `--shapes`, 사이트나 3D 페이지를 다시 올리기 전에는 `--pages`를 붙인다 (둘 다 붙여 처음부터 돌리면 5분쯤). 입력이 바뀌었는데 돌리지 않은 시험이 있으면 끝에 한 줄로 알린다. 설계 시험은 그 시험이 쓰는 입력(import를 따라간 모듈, 그 코드에 적힌 `params/`·`data/`·`docs/`의 파일, 모듈 옆의 페이지·사이트 틀, 설계 패키지가 쓰는 라이브러리의 판)이 지난 통과 때와 같으면 건너뛴다(`packages/design/tests/conftest.py`, `build/test-cache/`). 결과가 의심되면 `--rerun-design`으로 다 다시 돌린다. 프로세스 수는 루트 `conftest.py`가 고르고(평소 넷, 무거운 판은 CPU 수만큼), 파일 하나만 볼 때는 `-n 0`을 붙인다
   - `cargo fmt --all --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo test --workspace`

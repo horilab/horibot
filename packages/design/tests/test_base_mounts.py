@@ -20,6 +20,9 @@ from horibot_design.printcheck import air_walls, mid_layer_levels, overhangs, wa
 from horibot_design.studies import rest_pose as rp
 from horibot_design.studies import wiring as wr
 
+# 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
+pytestmark = pytest.mark.shapes
+
 
 @pytest.mark.slow
 def test_new_printed_parts_are_single_solids_that_print_without_support() -> None:

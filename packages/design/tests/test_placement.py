@@ -119,6 +119,7 @@ def test_frames_follow_the_links() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.shapes
 def test_placed_base_and_shoulder_do_not_collide_while_the_joints_turn() -> None:
     # 부호가 틀리면 위팔이나 J1 몸통이 엉뚱한 쪽으로 돌아 서 있는 부품에 박힌다
     parts = [p for p in pl.arm_parts("base", "shoulder", "upper_arm") if not p.hardware]

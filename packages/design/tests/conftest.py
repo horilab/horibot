@@ -5,11 +5,14 @@ from __future__ import annotations
 import ast
 import functools
 import hashlib
-from collections.abc import Callable
+import platform
+import re
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
 import pytest
+from packaging.requirements import Requirement
 
 from horibot_design.robot import Joint, Mat, Robot, Vec3, rotation
 from horibot_design.urdf import matrix_from_rpy
@@ -85,40 +88,88 @@ def configs(robot: Robot) -> list[Mat]:
 
 
 # 설계 시험은 그 시험이 쓰는 입력과 시험 이름이 지난번 통과 때와 같으면 건너뛴다. --rerun-design으로 다 돌린다.
-# 입력은 시험 파일이 import로 닿는 horibot_design 모듈 파일(따라가서 모은다)과, 모든 시험이 같이 쓰는 값 파일이다.
+# 입력은 시험 파일이 import로 닿는 horibot_design 모듈 파일(따라가서 모은다), 그 모듈과 시험 파일이 코드에 적은 레포
+# 값 파일(`"data" / "robot.toml"` 같은 경로), 모듈 옆의 코드 아닌 파일(페이지 틀, 사이트 틀), 설계 패키지가 쓰는
+# 라이브러리의 판, 이 파일이다.
 # 2026-11-28: 전체 pytest의 대부분이 설계를 고치지 않은 커밋에도 같은 형상을 다시 계산했고, 다음으로 설계 파일
-# 하나만 고쳐도 설계 시험을 다 다시 돌렸다.
+# 하나만 고쳐도 설계 시험을 다 다시 돌렸다. 2026-11-30: 입력을 params/, data/, 부품표, uv.lock, 패키지의 코드 아닌
+# 파일 전체로 두어, 컨트롤러 설정이나 다른 패키지의 라이브러리, 페이지 틀 하나만 바꿔도 설계 시험이 다 다시 돌았다.
 REPO = Path(__file__).resolve().parents[3]
 SOURCE = REPO / "packages" / "design" / "src"
-# 코드 말고 설계가 읽는 것: 값(params), 데이터(data, 컨트롤러가 돌리는 순서 파일은 빼고), 부품표(bom.py가 읽는다),
-# 라이브러리 판, 이 파일
-SHARED_INPUTS = ("params", "data", "docs/bom.md", "uv.lock", "packages/design/tests/conftest.py")
-NOT_INPUTS = ("data/scripts/",)
+PACKAGE = SOURCE / "horibot_design"
 PASSED = REPO / "build" / "test-cache" / "passed"
+# 코드에 적힌 레포 값 파일의 경로 (`REPO_ROOT / "params" / "arm.toml"`). 첫 마디까지 본다: 폴더면 그 안 전부다
+DATA_PATH = re.compile(r'"(data|params|docs)"\s*/\s*"([^"]+)"')
+# 평소에는 돌리지 않는 시험 묶음: 표시 → 옵션 (루트 conftest.py)
+GROUPS = {"shapes": "부품 형상 시험", "pages": "페이지를 만드는 시험"}
+# 입력이 지난 통과 뒤에 바뀌었는데 묶음이라 돌리지 않은 시험의 건너뛴 까닭에 붙는 말. 루트 conftest.py가 세어 알린다
+STALE = "입력이 바뀌었다"
 
 
 def _files(base: Path) -> list[Path]:
     if base.is_file():
         return [base]
+    if not base.is_dir():
+        return []
     return sorted(p for p in base.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
 
 
-def _update(update: Callable[[bytes], None], files: list[Path]) -> None:
-    for p in files:
-        rel = p.relative_to(REPO).as_posix()
-        if not rel.startswith(NOT_INPUTS):
-            update(rel.encode())
-            update(p.read_bytes())
+@functools.cache
+def _digest(path: Path) -> bytes:
+    return hashlib.sha256(path.relative_to(REPO).as_posix().encode() + path.read_bytes()).digest()
 
 
 @functools.cache
-def _shared_hash() -> str:
-    h = hashlib.sha256()
-    for name in SHARED_INPUTS:
-        _update(h.update, _files(REPO / name))
-    # 패키지 안의 코드 아닌 파일 (사이트 틀, 그림 같은 것)
-    _update(h.update, [p for p in _files(SOURCE) if p.suffix != ".py"])
-    return h.hexdigest()
+def _data_inputs(path: Path) -> frozenset[Path]:
+    """파일(모듈이나 시험)이 코드에 적은 레포 값 파일과 폴더."""
+    return frozenset(
+        REPO / d / name for d, name in DATA_PATH.findall(path.read_text(encoding="utf-8"))
+    )
+
+
+@functools.cache
+def _side_files() -> dict[Path, tuple[Path, ...]]:
+    """패키지 안의 코드 아닌 파일(페이지 틀, 사이트 틀, 참고 형상)을 읽는 모듈의 폴더별로 묶는다.
+
+    파일에서 위로 올라가 .py가 있는 첫 폴더의 모듈이 읽는 것으로 본다 (guide/web/ → guide/).
+    """
+    out: dict[Path, list[Path]] = {}
+    for p in _files(PACKAGE):
+        if p.suffix == ".py" or p.name == "py.typed":
+            continue
+        d = p.parent
+        while d != PACKAGE and not any(d.glob("*.py")):
+            d = d.parent
+        out.setdefault(d, []).append(p)
+    return {d: tuple(v) for d, v in out.items()}
+
+
+def _name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+@functools.cache
+def _library_versions() -> str:
+    """Python과 설계 패키지가 쓰는 라이브러리(의존성을 따라간 것)의 판.
+
+    uv.lock 전체를 보지 않는다: 다른 패키지에 라이브러리를 더해도 설계 시험이 다시 돌지 않게 한다.
+    """
+    seen: dict[str, str] = {}
+    todo = ["horibot-design"]
+    while todo:
+        name = _name(todo.pop())
+        if name in seen:
+            continue
+        try:
+            dist = metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            continue
+        seen[name] = dist.version
+        for line in dist.requires or []:
+            req = Requirement(line)
+            if req.marker is None or req.marker.evaluate({"extra": ""}):
+                todo.append(req.name)
+    return platform.python_version() + "".join(f" {k}=={v}" for k, v in sorted(seen.items()))
 
 
 @functools.cache
@@ -178,14 +229,22 @@ def _test_file_hash(test_file: Path) -> str:
     modules = _modules()
     seen: set[str] = set()
     # 이 파일의 고정물(robot 같은 것)이 부르는 모듈도 시험이 쓴다
-    todo = list(_imports(test_file) | _imports(Path(__file__).resolve()))
+    here = Path(__file__).resolve()
+    todo = list(_imports(test_file) | _imports(here))
     while todo:
         name = todo.pop()
         if name not in seen:
             seen.add(name)
             todo.extend(_imports(modules[name]))
-    h = hashlib.sha256(_shared_hash().encode())
-    _update(h.update, sorted({test_file, *(modules[n] for n in seen)}))
+    sources = {test_file, here, *(modules[n] for n in seen)}
+    inputs = set(sources)
+    for src in sources:
+        for base in _data_inputs(src):
+            inputs.update(_files(base))
+        inputs.update(_side_files().get(src.parent, ()))
+    h = hashlib.sha256(_library_versions().encode())
+    for p in sorted(inputs):
+        h.update(_digest(p))
     return h.hexdigest()
 
 
@@ -195,6 +254,10 @@ def _passed_mark(item: pytest.Item) -> Path:
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
+    for mark, what in GROUPS.items():
+        if item.get_closest_marker(mark) and not item.config.getoption(f"--{mark}"):
+            stale = "" if _passed_mark(item).exists() else f", {STALE}"
+            pytest.skip(f"{what}이라 --{mark}를 줘야 돈다{stale}")
     if not item.config.getoption("--rerun-design") and _passed_mark(item).exists():
         pytest.skip("설계 입력과 시험이 지난 통과 때와 같다 (--rerun-design으로 다시 돌린다)")
 

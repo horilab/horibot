@@ -41,6 +41,7 @@ def _check_joint_page(data: dict, names: tuple[str, ...]) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_joint_page_has_every_part_of_the_first_joint() -> None:
     names = (
         "손목 몸통 (부모)",
@@ -55,12 +56,14 @@ def test_joint_page_has_every_part_of_the_first_joint() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_shoulder_page_has_every_part_of_the_shoulder() -> None:
     names = ("어깨 집", "위팔", "출력 원판", "허브 판", "누름 틀", "서보 받침", "뒷덮개")
     _check_joint_page(joint_page.shoulder_data(), names)
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_base_page_has_every_part_of_j1() -> None:
     names = (
         "베이스 몸통",
@@ -77,6 +80,7 @@ def test_base_page_has_every_part_of_j1() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_wrist_end_page_has_every_part_of_the_flange_and_camera_mount() -> None:
     names = tuple(p.name for p in camera_mount.assembly())
     assert "D405 받침" in names and "플랜지 원판" in names and "도구 어댑터 판" in names
@@ -84,6 +88,7 @@ def test_wrist_end_page_has_every_part_of_the_flange_and_camera_mount() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_gripper_page_has_every_part_and_moves_the_fingers() -> None:
     names = tuple(p.name for p in gripper.gripper_parts())
     assert "그리퍼 몸통" in names and "피니언" in names and "손가락 받침 2" in names
@@ -102,6 +107,7 @@ def test_gripper_page_has_every_part_and_moves_the_fingers() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_arm_page_solves_every_box_stacking_pose() -> None:
     data = arm_page.page_data()
     variant = data["variants"][0]
@@ -126,6 +132,7 @@ def test_arm_page_solves_every_box_stacking_pose() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.pages
 def test_jenga_page_solves_every_scene_and_keeps_carried_blocks_in_place() -> None:
     """젠가 페이지: 장면마다 자세가 풀리고, 무는 단계와 놓는 단계에서 블록이 튀지 않는다 (문 블록이 플랜지를 따라
     간 자리가 그 단계의 베이스 좌표 자리와 같다). 팔은 젠가 검토와 같은 기구학이다."""

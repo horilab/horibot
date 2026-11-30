@@ -18,6 +18,9 @@ from horibot_design.studies import ur_arm
 from horibot_design.studies.packaging import MM
 from horibot_design.values import ServoModel, load_measured
 
+# 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
+pytestmark = pytest.mark.shapes
+
 BED = 256.0  # 출력 범위 [mm]
 HORN_MASS_G = 2.0  # STS 서보의 출력 혼과 가운데 나사 (실측)
 

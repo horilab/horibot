@@ -8,37 +8,6 @@ from __future__ import annotations
 
 from horibot_design.guide.model import PrintGuide
 
-FIRST_JOINT = PrintGuide(
-    id="first-joint-print",
-    title="첫 관절 출력",
-    sub="손목 몸통 둘과 속 부품, 공차 시험편",
-    bundles=("first-joint",),
-)
-
-CABLE_MOTION = PrintGuide(
-    id="cable-motion-print",
-    title="선 돌려 보기 출력",
-    sub=(
-        "J6 서보 받침과 뒷덮개 둘 (J5, J6). 300 mm 선 시험의 가짜 아래팔 끝과, 부러진 받침을 바꿀 새 서보 받침 둘. "
-        "선이 영점 핀 귀를 피하는 손목 2의 새 뒷덮개"
-    ),
-    bundles=("cable-motion", "cable-motion-300", "wrist2-cover"),
-)
-
-ST3120_COUPON = PrintGuide(
-    id="st3120-coupon-print",
-    title="ST-3120 혼 자리 시험편 출력",
-    sub="어깨 서보(ID 2)의 혼에 덮어 보는 혼 자리 시험편 (검정). 어깨의 허브 판을 뽑기 전에 맞춤을 본다",
-    bundles=("st3120-coupon",),
-)
-
-WRIST_END = PrintGuide(
-    id="wrist-end-print",
-    title="손목 끝 출력",
-    sub="J6 플랜지와 도구 어댑터 판, 평행 그리퍼, D405 받침 (클립 없이, D405 선을 볼 시험용)",
-    bundles=("wrist-end",),
-)
-
 ARM = PrintGuide(
     id="arm-print",
     title="팔 출력",

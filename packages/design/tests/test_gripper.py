@@ -13,6 +13,9 @@ from horibot_design.parts import joint as j
 from horibot_design.parts.shapes import COMB_PITCH, box, solid
 from horibot_design.printcheck import LAYER, air_walls, mid_layer_levels, overhangs, wall_settings
 
+# 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
+pytestmark = pytest.mark.shapes
+
 
 @pytest.mark.slow
 def test_printed_parts_are_single_valid_solids_without_steep_overhang() -> None:
