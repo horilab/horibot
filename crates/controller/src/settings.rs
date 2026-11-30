@@ -1,10 +1,11 @@
 //! 로봇 설정 (`data/robot.toml`): 관절마다 서보 ID와 모델, 소프트 한계, 영점과 방향, 서보에 구울 EEPROM 값
 //! (docs/decisions/0024-servo-bus.md).
 //!
-//! 컨트롤러가 읽는 설정은 이 파일뿐이다 (docs/decisions/0009-control-architecture.md). 파일의 각도는 도이고
-//! 읽으면서 rad로 바꾼다. 모르는 키가 있으면(단위를 빠뜨린 키 이름 등) 읽을 때 실패하고, 문제가 여럿이면
-//! 한 번에 모두 알린다. 컨트롤러는 설계 파일을 읽지 않으므로, 설계(`params/arm.toml`)와 맞는지는 PC의
-//! 테스트(`tests/test_robot_settings.py`)가 본다.
+//! 로봇을 고쳐 만들 때 바뀌는 값은 이 파일이다 (docs/decisions/0009-control-architecture.md, 0044의 3). 놓는 자리와
+//! 도구가 바뀔 때 바뀌는 값(도구 끝점, 사람이 서는 쪽, 안전 평면)은 설치 설정([`crate::installation`])에 있고
+//! [`Settings::install`]로 단다. 파일의 각도는 도이고 읽으면서 rad로 바꾼다. 모르는 키가 있으면(단위를 빠뜨린 키
+//! 이름 등) 읽을 때 실패하고, 문제가 여럿이면 한 번에 모두 알린다. 컨트롤러는 설계 파일을 읽지 않으므로,
+//! 설계(`params/arm.toml`)와 맞는지는 PC의 테스트(`tests/test_robot_settings.py`)가 본다.
 
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -15,6 +16,7 @@ use std::path::Path;
 use horibot_servo::feetech::registers::{self as reg, Area, MODELS, Register, STEPS_PER_TURN};
 use serde::Deserialize;
 
+use crate::installation::Installation;
 use crate::kinematics::Kinematics;
 
 /// 관절 이름. MJCF, URDF, 메시지와 같은 이름이고(docs/conventions.md), 서보 ID는 관절 번호다 (0024).
@@ -55,7 +57,7 @@ pub struct Settings {
     pub boundary_clearance: f64,
     /// 실행 루프의 기준값 (0032)
     pub run_loop: LoopSettings,
-    /// 팔의 기구학 (0009, 0033). 지금 단 도구의 끝점(`[tool]`)도 여기에 있다 (0044의 4)
+    /// 팔의 기구학 (0009, 0033). 설치 설정의 도구 끝점을 여기에 단다 ([`Settings::install`], 0044의 4)
     pub kinematics: Kinematics,
     /// 관절 번호 순
     pub joints: Vec<Joint>,
@@ -71,11 +73,11 @@ pub struct Settings {
 }
 
 /// 게임패드 조그 (docs/decisions/0043-gamepad-jog.md): 사람이 팔을 보는 방향, 이동(연속 조그)의 단마다 빠르기, 정밀
-/// (걸음 조그)의 단마다 걸음. 펜던트의 설치 설정을 만들면 사람이 서는 쪽은 그리로 옮긴다 (0044의 3).
+/// (걸음 조그)의 단마다 걸음. 사람이 서는 쪽은 설치 설정에 있다 ([`Settings::install`], 0044의 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JogSettings {
     /// 사람이 팔을 보는 방향 [rad]: 베이스 x에서 z 둘레로 잰 각. 직교 조그(베이스 기준)의 왼쪽·오른쪽·멀리·가까이가 이
-    /// 방향 기준이다
+    /// 방향 기준이다. 설치 설정을 달기 전에는 책상 앞에 선다 (π)
     pub facing: f64,
     /// 이동의 단(느림, 보통, 빠름)마다 [직선 m/s, 돌림 rad/s, 관절 rad/s]
     pub speeds: [[f64; 3]; 3],
@@ -108,7 +110,7 @@ const JOG_STEP_CAPS: [f64; 3] = [20.0, 10.0, 5.0];
 pub struct CollisionSettings {
     /// 여유 [mm]: 검사하는 짝이나 안전 평면이 이보다 가까운 자세는 막는다
     pub margin_mm: f64,
-    /// 안전 평면 (베이스 좌표계)
+    /// 안전 평면 (베이스 좌표계). 설치 설정에 있다 ([`Settings::install`]). 달기 전에는 없다
     pub planes: Vec<SafetyPlane>,
     /// 쉬는 자세에서 받침에 앉는 닿음 (0037)
     pub rest_contact: Option<RestContact>,
@@ -416,21 +418,8 @@ impl Settings {
                 None
             }
         };
-        let tool = match &file.tool {
-            None => [0.0; 3],
-            Some(tool) if tool.tcp_mm.iter().all(|v| v.is_finite()) => {
-                tool.tcp_mm.map(|v| v * 1e-3)
-            }
-            Some(tool) => {
-                problems.push(format!(
-                    "tool.tcp_mm에 수가 아닌 값이 있다: {:?}",
-                    tool.tcp_mm
-                ));
-                [0.0; 3]
-            }
-        };
         let kinematics = match file.kinematics.check() {
-            Ok(kinematics) => Some(kinematics.with_tool(tool)),
+            Ok(kinematics) => Some(kinematics),
             Err(problem) => {
                 problems.push(problem);
                 None
@@ -513,6 +502,28 @@ impl Settings {
             collision,
             jog,
         })
+    }
+
+    /// 설치 설정의 도구 끝점(기구학), 사람이 서는 쪽(조그), 안전 평면(부딪힘 검사)을 단다 (0044의 3). 로봇 설정만으로는
+    /// 끝점이 플랜지이고, 사람은 책상 앞에 서고, 안전 평면이 없다. 부딪힘 검사(`[collision]`)가 없는 로봇 설정에는
+    /// 평면을 달 곳이 없다.
+    pub fn install(mut self, installation: &Installation) -> Self {
+        self.kinematics = self.kinematics.with_tool(installation.tcp);
+        self.jog.facing = installation.facing;
+        if let Some(collision) = &mut self.collision {
+            collision.planes = installation.planes.clone();
+        }
+        self
+    }
+
+    /// 로봇 설정과 설치 설정을 읽어 단다.
+    pub fn load_installed(
+        robot: &Path,
+        installation: &Path,
+    ) -> Result<(Self, Installation), String> {
+        let installation = Installation::load(installation)?;
+        let settings = Self::load(robot)?.install(&installation);
+        Ok((settings, installation))
     }
 
     /// 이름 붙은 자세 [rad] (J1 ~ J6).
@@ -615,10 +626,6 @@ impl Settings {
                 f64::from(gripper.joint.torque_limit.unwrap_or_default()) / 10.0
             ));
         }
-        let tcp = self
-            .kinematics
-            .tool()
-            .map(|v| (v * 1e4).round() / 10.0 + 0.0);
         let speeds: Vec<String> = self
             .jog
             .speeds
@@ -646,11 +653,7 @@ impl Settings {
             })
             .collect();
         lines.push(format!(
-            "도구 끝점: 플랜지에서 ({}, {}, {}) mm | 조그: 사람이 보는 방향 {}, 이동 빠르기 {}, 정밀 걸음 {}",
-            tcp[0],
-            tcp[1],
-            tcp[2],
-            deg(self.jog.facing),
+            "조그: 이동 빠르기 {}, 정밀 걸음 {}",
             speeds.join(" / "),
             steps.join(" / ")
         ));
@@ -679,23 +682,13 @@ struct SettingsFile {
     #[serde(default)]
     poses: BTreeMap<String, [f64; 6]>,
     collision: Option<CollisionFile>,
-    tool: Option<ToolFile>,
     jog: Option<JogFile>,
 }
 
-/// 지금 단 도구 (0043의 4, 0044의 4).
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ToolFile {
-    /// 끝점(TCP): 플랜지 좌표계에서 본 위치 [mm]
-    tcp_mm: [f64; 3],
-}
-
-/// 게임패드 조그 (0043).
+/// 게임패드 조그 (0043). 사람이 서는 쪽은 설치 설정에 있다.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JogFile {
-    facing_deg: f64,
     /// 이동의 단마다 [직선 mm/s, 돌림 °/s, 관절 °/s]
     speeds: [[f64; 3]; 3],
     /// 정밀의 단마다 한 걸음 [직선 mm, 돌림 °, 관절 °]
@@ -707,9 +700,6 @@ impl JogFile {
     /// [`JOG_STEP_CAPS`] 안인지 본다.
     fn check(&self, limits: Option<&LoopSettings>) -> Result<JogSettings, Vec<String>> {
         let mut problems = Vec::new();
-        if !self.facing_deg.is_finite() {
-            problems.push(format!("jog.facing_deg가 수가 아니다: {}", self.facing_deg));
-        }
         let names = ["직선", "돌림", "관절"];
         for (level, row) in self.steps.iter().enumerate() {
             for (k, (value, cap)) in row.iter().zip(JOG_STEP_CAPS).enumerate() {
@@ -754,7 +744,7 @@ impl JogFile {
         }
         if problems.is_empty() {
             Ok(JogSettings {
-                facing: self.facing_deg.to_radians(),
+                facing: JogSettings::default().facing,
                 speeds,
                 steps: self.steps.map(jog_row),
             })
@@ -768,17 +758,7 @@ impl JogFile {
 #[serde(deny_unknown_fields)]
 struct CollisionFile {
     margin_mm: f64,
-    #[serde(default)]
-    planes: Vec<PlaneFile>,
     rest_contact: Option<RestContactFile>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlaneFile {
-    name: String,
-    normal: [f64; 3],
-    offset_mm: f64,
 }
 
 #[derive(Deserialize)]
@@ -798,27 +778,6 @@ impl CollisionFile {
                 "collision.margin_mm는 0보다 크고 20보다 작다: {}",
                 self.margin_mm
             ));
-        }
-        let mut planes = Vec::new();
-        for plane in &self.planes {
-            let size = plane.normal.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if !(size.is_finite() && (size - 1.0).abs() < 1e-6) {
-                problems.push(format!(
-                    "collision.planes {}: normal은 단위 벡터다: {:?}",
-                    plane.name, plane.normal
-                ));
-            }
-            if !plane.offset_mm.is_finite() {
-                problems.push(format!(
-                    "collision.planes {}: offset_mm가 수가 아니다",
-                    plane.name
-                ));
-            }
-            planes.push(SafetyPlane {
-                name: plane.name.clone(),
-                normal: plane.normal,
-                offset_mm: plane.offset_mm,
-            });
         }
         let rest_contact = self.rest_contact.as_ref().map(|rest| {
             // 읽은 각의 어긋남(영점, 백래시)만 받는 폭이다. 넓으면 앉고 떠나는 길 밖의 닿음까지 봐준다
@@ -844,7 +803,7 @@ impl CollisionFile {
         if problems.is_empty() {
             Ok(CollisionSettings {
                 margin_mm: self.margin_mm,
-                planes,
+                planes: Vec::new(),
                 rest_contact,
             })
         } else {
@@ -1783,5 +1742,32 @@ mod tests {
         assert!(settings.summary().contains(
             "핀 자리의 서보 값 1547 (위치 오프셋 0), 방향 +1, 소프트 한계의 서보 값 1206~2890"
         ));
+    }
+
+    #[test]
+    fn the_installation_adds_the_tool_the_operator_side_and_the_planes() {
+        let plain = Settings::parse(&format!("{J3}\n[collision]\nmargin_mm = 3\n")).unwrap();
+        assert_eq!(plain.kinematics.tool(), [0.0; 3]);
+        assert!(close(plain.jog.facing, std::f64::consts::PI));
+        assert!(plain.collision.as_ref().unwrap().planes.is_empty());
+        let installation = Installation::parse(
+            &crate::installation::TEST_INSTALLATION.replace("facing_deg = 180", "facing_deg = 90"),
+        )
+        .unwrap();
+        let installed = plain.install(&installation);
+        assert!(close(installed.kinematics.tool()[2], 0.0904));
+        assert!(close(installed.jog.facing, 90f64.to_radians()));
+        let collision = installed.collision.unwrap();
+        let names: Vec<&str> = collision.planes.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["책상", "벽"]);
+        assert_eq!(collision.margin_mm, 3.0);
+        // 설치 설정으로 옮긴 키는 로봇 설정에서 받지 않는다
+        for moved in [
+            "[tool]\ntcp_mm = [0, 0, 90.4]",
+            "[collision]\nmargin_mm = 3\nplanes = []",
+        ] {
+            let message = error(&format!("{J3}\n{moved}\n"));
+            assert!(message.contains("unknown field"), "{moved}: {message}");
+        }
     }
 }

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use common::start_server;
 use horibot_controller::check::Console;
 use horibot_controller::collision::{Fingers, Model};
+use horibot_controller::installation::Installation;
 use horibot_controller::joints::{Caps, Joints, Servo};
 use horibot_controller::runloop::RunLoop;
 use horibot_controller::runner::{Runner, Script, Status, Step};
@@ -26,8 +27,11 @@ fn data() -> PathBuf {
 /// 영점을 재기 전인 관절의 설계로 본 방향 (data/robot.toml의 관절마다 주석)
 const DESIGN_DIRECTION: [(&str, i32); 2] = [("j3", 1), ("j4", -1)];
 
-/// 레포의 로봇 설정. 영점이 없는 관절에는 범위 가운데가 2048로 읽히는 영점을 준다 (시뮬레이션 서보가 그렇게 달려 있다).
+/// 레포의 로봇 설정에 설치 설정(안전 평면, 도구 끝점)을 단 것. 영점이 없는 관절에는 범위 가운데가 2048로 읽히는
+/// 영점을 준다 (시뮬레이션 서보가 그렇게 달려 있다).
 fn settings() -> Settings {
+    let installation =
+        Installation::load(&data().join("installation.toml")).unwrap_or_else(|e| panic!("{e}"));
     let mut text = std::fs::read_to_string(data().join("robot.toml")).unwrap();
     let plain = Settings::parse(&text).unwrap_or_else(|e| panic!("{e}"));
     for joint in &plain.joints {
@@ -51,7 +55,9 @@ fn settings() -> Settings {
             1,
         );
     }
-    Settings::parse(&text).unwrap_or_else(|e| panic!("{e}"))
+    Settings::parse(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .install(&installation)
 }
 
 /// 폴더의 순서: (파일 이름, 내용), 이름 순

@@ -6,6 +6,7 @@
 
 - poses: 견줄 자세 2,783개를 build/collision/poses.json에 쓴다. 쉬는 자세, 홈, 곧게 선 자세, 홈과 곧게 선 자세에서
   관절마다 소프트 한계 안을 5°씩 훑은 자세, 무작위 2,000개 (씨앗 20261127)다. 로봇 설정(data/robot.toml)의 값을 쓴다.
+  안전 평면은 설치 설정의 처음 값(data/installation.toml)이다.
 - 컨트롤러 예제(collision_check)가 자세마다 두 질문의 시간을 재고, 창(20 mm) 안의 짝과 조각 거리를 CSV로 쓴다.
   파이에서 잰 시간이 0041의 표다.
 - compare: 같은 짝을 설계 형상의 메시(0.2 mm 현 오차)로 다시 잰다 (python-fcl의 BVH 거리, 개발용 의존성). 메시
@@ -33,6 +34,7 @@ from horibot_design.values import load_robot
 
 OUT = col.ROOT / "build" / "collision"
 ROBOT_TOML = col.ROOT / "data" / "robot.toml"
+INSTALLATION_TOML = col.ROOT / "data" / "installation.toml"
 SEED = 20261127
 RANDOM = 2000
 SWEEP_DEG = 5.0
@@ -85,10 +87,8 @@ def _init() -> None:
         meshes.append(fcl.CollisionObject(m, fcl.Transform()))
         links.append(frames[it.frame]["link"])
         points.append(Vl)
-    robot = tomllib.loads(ROBOT_TOML.read_text(encoding="utf-8"))
-    planes = [
-        (np.array(p["normal"], float), float(p["offset_mm"])) for p in robot["collision"]["planes"]
-    ]
+    placed = tomllib.loads(INSTALLATION_TOML.read_text(encoding="utf-8"))
+    planes = [(np.array(p["normal"], float), float(p["offset_mm"])) for p in placed["planes"]]
     _G.update(fcl=fcl, meshes=meshes, links=links, points=points, planes=planes, robot=load_robot())
 
 

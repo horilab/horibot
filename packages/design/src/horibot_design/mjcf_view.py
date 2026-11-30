@@ -8,7 +8,8 @@
   같고(collision.items), 색은 3D 페이지와 같은 구실별 색이다 (선만 실물처럼 어둡게).
 - 무리 3 (창에서 숫자 3으로 켜고 끈다): 부딪힘 검사의 볼록 조각 (data/collision/). 컨트롤러의 검사가 보는 모양이다.
 - 무리 4: 시뮬레이션 모델의 막대.
-- 책상 판은 설계 형상으로, 책상 면이 아닌 안전 평면(벽)은 반투명 판으로 그린다 (data/robot.toml의 [collision]).
+- 책상 판은 설계 형상으로, 책상 면이 아닌 안전 평면(벽)은 반투명 판으로 그린다 (설치 설정의 처음 값
+  data/installation.toml의 planes).
 - 그리퍼에서 열림 폭을 따라 곧게 움직이는 부품(손가락과 그 받침)은 손가락 바디에 붙인다. 손가락 바디의 미닫이 관절
   (이름 finger…)은 시뮬레이션 서버가 그리퍼 관절에 비례해 움직인다 (범위의 끝끼리 맞는다).
 - 키프레임 rest: 로봇 설정의 쉬는 자세. 컨트롤러가 붙기 전에 이 자세로 보인다.
@@ -42,6 +43,7 @@ VIEW_MODEL = (
     REPO_ROOT / "build" / "sim" / "horibot_view.xml"
 )  # 시뮬레이션 서버가 --viewer로 읽는 모델
 ROBOT_SETTINGS = REPO_ROOT / "data" / "robot.toml"
+INSTALLATION = REPO_ROOT / "data" / "installation.toml"  # 설치 설정의 처음 값 (안전 평면)
 MESH_DIR = "meshes"  # 보기 모델 파일 옆의 메시 폴더
 
 PART_GROUP = 0
@@ -134,12 +136,15 @@ def collision_pieces() -> list[PieceSet]:
     return out
 
 
-def settings_planes_and_rest(path: Path = ROBOT_SETTINGS) -> tuple[list[Plane], list[float]]:
-    """로봇 설정의 안전 평면과 쉬는 자세 [°]."""
+def settings_planes_and_rest(
+    path: Path = ROBOT_SETTINGS, installation: Path = INSTALLATION
+) -> tuple[list[Plane], list[float]]:
+    """설치 설정의 안전 평면과 로봇 설정의 쉬는 자세 [°]."""
     settings = tomllib.loads(path.read_text(encoding="utf-8"))
+    placed = tomllib.loads(installation.read_text(encoding="utf-8"))
     planes = [
         Plane(p["name"], tuple(float(v) for v in p["normal"]), float(p["offset_mm"]) / 1000)  # type: ignore[arg-type]
-        for p in settings.get("collision", {}).get("planes", [])
+        for p in placed.get("planes", [])
     ]
     return planes, [float(a) for a in settings["poses"]["rest_deg"]]
 

@@ -48,7 +48,11 @@ fn main() -> Result<(), String> {
         .ok_or("자세 json이 없다 (uv run python -m horibot_design.studies.collision poses)")?;
     let text = fs::read_to_string(poses_path).map_err(|e| format!("{poses_path}: {e}"))?;
     let poses: Vec<PoseFile> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let settings = Settings::load(Path::new("data/robot.toml"))?;
+    // 안전 평면은 설치 설정의 처음 값이다 (0047의 7)
+    let (settings, _) = Settings::load_installed(
+        Path::new("data/robot.toml"),
+        Path::new("data/installation.toml"),
+    )?;
     let t = Instant::now();
     // 설계 형상(메시)과 견주므로 손가락은 메시와 같은 닫은 자리에 둔다
     let model = Model::load(Path::new("data/collision"), &settings, Fingers::At(0.0))?;

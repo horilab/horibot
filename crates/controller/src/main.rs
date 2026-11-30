@@ -35,6 +35,7 @@ use horibot_controller::check::{
 };
 use horibot_controller::collision::{Fingers, Model};
 use horibot_controller::gamepad::{Buzz, Gamepad, PadShared, PadState, Press};
+use horibot_controller::installation::{self, Installation};
 use horibot_controller::jog::{Guard, JogKit};
 use horibot_controller::joints::{BENCH_CAPS, Caps, Joints, Servo, Snapshot};
 use horibot_controller::prepare::{self, Change};
@@ -55,7 +56,7 @@ const USAGE: &str = "\
 쓰는 법: horibot-controller <명령> [옵션]
 
 명령:
-  settings            로봇 설정을 읽어 검사하고 보여 준다
+  settings            로봇 설정과 설치 설정을 읽어 검사하고 보여 준다
   ports               이 컴퓨터의 시리얼 포트를 보여 준다
   apply               값 적용: 서보의 EEPROM을 로봇 설정과 견주어 다른 칸을 보여 주고,
                       --yes가 있으면 쓴다. 토크가 꺼져 있어야 하고, 서보는 움직이지 않는다
@@ -80,11 +81,13 @@ const USAGE: &str = "\
                       --yes가 없으면 서보의 토크와 응답 지연만 읽어 보인다. 토크가 꺼져 있어야 하고
                       서보는 움직이지 않는다 (토크 한도에 읽은 값을 다시 쓰고, 응답 지연이 0이 아니면
                       잠근 채 0으로 바꿔 한 번 더 잰다). 리눅스에서는 실행 루프처럼 실시간으로 잰다
-  selfcheck           판(커밋), 로봇 설정, 실행 환경(부팅 인자, 클럭 정책, 시각, 실시간 설정), 서보 어댑터
-                      경로를 보여 준다. 로봇 설정을 읽지 못하면 실패한다. 서보에 닿지 않는다
+  selfcheck           판(커밋), 로봇 설정, 설치 설정, 실행 환경(부팅 인자, 클럭 정책, 시각, 실시간 설정), 서보
+                      어댑터 경로를 보여 준다. 로봇 설정이나 설치 설정을 읽지 못하면 실패한다. 서보에 닿지 않는다
 
 옵션:
   --settings <파일>   로봇 설정 파일. 기본 data/robot.toml (레포 루트에서 돌릴 때)
+  --installation <파일>  설치 설정 파일 (도구 끝점, 사람이 서는 쪽, 안전 평면, 로봇 이름). 기본은 컨트롤러 파이의
+                      /var/lib/horilab/settings/installation.toml, 없으면 로봇 설정 옆의 installation.toml
   --port <포트>       서보 어댑터 포트 (예: COM5, /dev/ttyACM0)
   --joint <이름>      이 관절만 (여러 번 줄 수 있다, 그리퍼는 gripper). 기본은 로봇 설정의 모든 관절
   --id <ID>           맨 서보의 ID (check, check-state)
@@ -133,6 +136,8 @@ enum Command {
 struct Options {
     command: Command,
     settings: PathBuf,
+    /// 설치 설정 파일. 없으면 [`installation::default_path`]
+    installation: Option<PathBuf>,
     port: Option<String>,
     joints: Vec<String>,
     id: Option<u8>,
@@ -152,11 +157,28 @@ struct Options {
     trials: Vec<String>,
 }
 
+impl Options {
+    /// 읽을 설치 설정 파일: --installation, 없으면 컨트롤러 파이에 깔린 것, 그것도 없으면 로봇 설정 옆의 처음 값.
+    fn installation_path(&self) -> PathBuf {
+        self.installation
+            .clone()
+            .unwrap_or_else(|| installation::default_path(&self.settings))
+    }
+
+    /// 로봇 설정과 설치 설정을 읽어 단다.
+    fn installed_settings(&self) -> Result<(Settings, Installation, PathBuf), String> {
+        let path = self.installation_path();
+        let (settings, installation) = Settings::load_installed(&self.settings, &path)?;
+        Ok((settings, installation, path))
+    }
+}
+
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut command = None;
     let mut options = Options {
         command: Command::Settings,
         settings: PathBuf::from("data/robot.toml"),
+        installation: None,
         port: None,
         joints: Vec::new(),
         id: None,
@@ -178,6 +200,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         match arg.as_str() {
             "--settings" => {
                 options.settings = PathBuf::from(args.next().ok_or("--settings 뒤에 파일이 없다")?)
+            }
+            "--installation" => {
+                options.installation = Some(PathBuf::from(
+                    args.next().ok_or("--installation 뒤에 파일이 없다")?,
+                ))
             }
             "--port" => options.port = Some(args.next().ok_or("--port 뒤에 포트가 없다")?),
             "--joint" => options
@@ -347,6 +374,14 @@ fn show_settings(options: &Options) -> Result<(), String> {
     let settings = Settings::load(&options.settings)?;
     println!("로봇 설정: {}", options.settings.display());
     print!("{}", settings.summary());
+    let path = options.installation_path();
+    let installation = Installation::load(&path)?;
+    println!(
+        "\n설치 설정: {} (지문 {})",
+        path.display(),
+        installation.fingerprint
+    );
+    print!("{}", installation.summary());
     Ok(())
 }
 
@@ -364,11 +399,12 @@ fn show_ports() -> Result<(), String> {
     Ok(())
 }
 
-/// 자가 점검: 판, 로봇 설정, 실행 환경, 실시간 설정, 서보 어댑터 경로 (0026의 2, 4). 배포 명령이 새 판을 켠 뒤
-/// 이것으로 판이 도는지 본다. 로봇 설정을 읽지 못할 때만 실패한다 (실행 환경은 판이 아니라 파이의 일이다).
+/// 자가 점검: 판, 로봇 설정, 설치 설정, 실행 환경, 실시간 설정, 서보 어댑터 경로 (0026의 2, 4). 배포 명령이 새 판을
+/// 켠 뒤 이것으로 판이 도는지 본다. 로봇 설정이나 설치 설정을 읽지 못할 때만 실패한다 (실행 환경은 판이 아니라
+/// 파이의 일이다).
 fn self_check(options: &Options) -> Result<(), String> {
     println!("{}", system::version());
-    let settings = Settings::load(&options.settings)?;
+    let (settings, installation, path) = options.installed_settings()?;
     println!(
         "통과 로봇 설정: {} (관절 {}개{})",
         options.settings.display(),
@@ -378,6 +414,13 @@ fn self_check(options: &Options) -> Result<(), String> {
         } else {
             ""
         }
+    );
+    println!(
+        "통과 설치 설정: {} (지문 {}, 로봇 이름 {}, 도구 {})",
+        path.display(),
+        installation.fingerprint,
+        installation.robot,
+        installation.tool
     );
     let environment = Environment::read();
     for finding in environment.findings() {
@@ -981,7 +1024,18 @@ fn measure_zero(options: &Options) -> Result<(), String> {
 
 /// 시험 순서를 실행 루프로 돌린다 ([`horibot_controller::runner`], 0034).
 fn run_script(options: &Options) -> Result<(), String> {
-    let settings = Settings::load(&options.settings)?;
+    let (settings, installation, installation_path) = options.installed_settings()?;
+    println!(
+        "설치 설정: {} (지문 {}, 도구 {})",
+        installation_path.display(),
+        installation.fingerprint,
+        installation.tool
+    );
+    let installation_record = json!({
+        "path": installation_path.display().to_string(),
+        "fingerprint": installation.fingerprint,
+        "text": installation.text,
+    });
     let path = options.script.as_ref().ok_or("--script가 없다")?;
     let text =
         fs::read_to_string(path).map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
@@ -1065,6 +1119,7 @@ fn run_script(options: &Options) -> Result<(), String> {
             settings: &sim_settings,
             script_text: &text,
             robot_toml: &robot_toml,
+            installation: installation_record,
             collision,
             hold_max_s: options.hold_max,
             trials: &trials,
@@ -1094,6 +1149,7 @@ fn run_script(options: &Options) -> Result<(), String> {
         settings: &settings,
         script_text: &text,
         robot_toml: &robot_toml,
+        installation: installation_record,
         collision,
         hold_max_s: None,
         trials: &trials,
@@ -1170,6 +1226,8 @@ struct Source<'a> {
     settings: &'a Settings,
     script_text: &'a str,
     robot_toml: &'a str,
+    /// 설치 설정의 자리, 지문, 글 (0047의 7)
+    installation: Value,
     /// 움직이기 전의 부딪힘 검사 결과
     collision: Value,
     /// 줄인 버티기의 상한 [s] (--hold-max, 시뮬레이션에서만)
@@ -1849,6 +1907,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
         "script_name": script.name,
         "script": source.script_text,
         "robot_toml": source.robot_toml,
+        "installation": source.installation,
         "collision": source.collision,
         "hold_max_s": source.hold_max_s,
         "gamepad": pad_record(pad.as_ref(), options),
@@ -2333,6 +2392,20 @@ mod tests {
         assert_eq!(options.settings, PathBuf::from("data/robot.toml"));
         let options = parse_args(args("--settings other.toml settings")).unwrap();
         assert_eq!(options.settings, PathBuf::from("other.toml"));
+        // 설치 설정: 주지 않으면 컨트롤러 파이의 것, 없으면 로봇 설정 옆의 처음 값 (이 PC에는 파이의 것이 없다)
+        assert_eq!(
+            parse_args(args("settings")).unwrap().installation_path(),
+            PathBuf::from("data/installation.toml")
+        );
+        assert_eq!(
+            parse_args(args("settings --settings /x/robot.toml"))
+                .unwrap()
+                .installation_path(),
+            PathBuf::from("/x/installation.toml")
+        );
+        let options = parse_args(args("settings --installation here.toml")).unwrap();
+        assert_eq!(options.installation_path(), PathBuf::from("here.toml"));
+        assert!(parse_args(args("settings --installation")).is_err());
     }
 
     #[test]

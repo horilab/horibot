@@ -127,8 +127,9 @@ def test_rest_key_planes_and_hidden_pieces(
     assert mujoco.MjvOption().geomgroup[PIECE_GROUP] == 0
 
 
-def test_settings_planes_and_rest_come_from_the_robot_settings() -> None:
+def test_settings_planes_and_rest_come_from_the_settings_files() -> None:
     settings = tomllib.loads((REPO_ROOT / "data" / "robot.toml").read_text(encoding="utf-8"))
+    placed = tomllib.loads((REPO_ROOT / "data" / "installation.toml").read_text(encoding="utf-8"))
     planes, rest = settings_planes_and_rest()
     assert rest == pytest.approx(settings["poses"]["rest_deg"])
-    assert [p.name for p in planes] == [p["name"] for p in settings["collision"]["planes"]]
+    assert [p.name for p in planes] == [p["name"] for p in placed["planes"]] == ["책상", "벽"]

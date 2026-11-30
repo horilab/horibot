@@ -24,8 +24,14 @@ fn data() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
+/// 레포의 로봇 설정에 설치 설정(도구 끝점, 사람이 서는 쪽, 안전 평면)을 단 것
 fn settings() -> Settings {
-    Settings::load(&data().join("robot.toml")).unwrap_or_else(|e| panic!("{e}"))
+    Settings::load_installed(
+        &data().join("robot.toml"),
+        &data().join("installation.toml"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+    .0
 }
 
 fn model(settings: &Settings) -> Model {

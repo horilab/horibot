@@ -14,6 +14,8 @@ parry3d = "0.28.0"
 rsruckig = "3.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# 설정 지문 (docs/decisions/0047-controller-service.md의 10): Python hashlib과 같은 SHA-256
+sha2 = "0.11.1"
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
 
 [lints]

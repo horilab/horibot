@@ -1,5 +1,5 @@
-//! 레포의 부딪힘 검사 형상(data/collision/)과 로봇 설정으로 이름 붙은 자세와 이동을 본다 (0041, 0037).
-//! 형상이 지금 설계와 같은지는 설계 패키지의 시험(packages/design/tests/test_collision.py)이 본다.
+//! 레포의 부딪힘 검사 형상(data/collision/)과 로봇 설정, 설치 설정(안전 평면)으로 이름 붙은 자세와 이동을 본다
+//! (0041, 0037). 형상이 지금 설계와 같은지는 설계 패키지의 시험(packages/design/tests/test_collision.py)이 본다.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,11 @@ fn data() -> PathBuf {
 }
 
 fn load() -> (Settings, Model) {
-    let settings = Settings::load(&data().join("robot.toml")).unwrap_or_else(|e| panic!("{e}"));
+    let (settings, _) = Settings::load_installed(
+        &data().join("robot.toml"),
+        &data().join("installation.toml"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
     let model = Model::load(&data().join("collision"), &settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"));
     (settings, model)

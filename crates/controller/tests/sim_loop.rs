@@ -238,6 +238,9 @@ fn the_run_command_finishes_a_script_on_the_simulation() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("robot.toml"), RUN_ROBOT).unwrap();
+    // 설치 설정은 로봇 설정 옆에서 읽는다: 레포의 처음 값을 둔다
+    let installation = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/installation.toml");
+    std::fs::copy(installation, dir.join("installation.toml")).unwrap();
     std::fs::write(dir.join("script.toml"), RUN_SCRIPT).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_horibot-controller"))
         .arg("run")
@@ -271,6 +274,16 @@ fn the_run_command_finishes_a_script_on_the_simulation() {
         serde_json::from_str(&std::fs::read_to_string(run_dir.join("meta.json")).unwrap()).unwrap();
     assert_eq!(meta["end"], "done", "{meta}");
     assert_eq!(meta["collision"]["checked"], false, "{meta}");
+    // 설치 설정은 자리, 지문, 글이 같이 남는다 (0047의 7)
+    let fingerprint = meta["installation"]["fingerprint"].as_str().unwrap();
+    assert_eq!(fingerprint.len(), 8, "{meta}");
+    assert!(
+        meta["installation"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("robot = \"horibot\""),
+        "{meta}"
+    );
     assert_eq!(meta["gamepad"], "끔: --no-gamepad", "{meta}");
     assert!(
         meta["realtime"].as_str().unwrap().starts_with("끔"),

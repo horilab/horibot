@@ -12,6 +12,7 @@
 
 use std::time::Instant;
 
+use horibot_controller::installation::Installation;
 use horibot_controller::joints::{Caps, Joints, Servo};
 use horibot_controller::kinematics::{Pose, PoseLine};
 use horibot_controller::plan::{MotionLimits, ToolLimits, move_joints, move_line};
@@ -120,8 +121,12 @@ impl Lcg {
 }
 
 fn main() {
+    // 도구 끝점은 설치 설정의 처음 값이다 (0047의 7). 파이에서도 돌게 둘 다 실행 파일에 넣는다
+    let installation = Installation::parse(include_str!("../../../data/installation.toml"))
+        .expect("레포의 설치 설정을 읽는다");
     let settings = Settings::parse(include_str!("../../../data/robot.toml"))
-        .expect("레포의 로봇 설정을 읽는다");
+        .expect("레포의 로봇 설정을 읽는다")
+        .install(&installation);
     let kinematics = &settings.kinematics;
     let motion = MotionLimits::from_settings(&settings.run_loop, 6);
     let tool = ToolLimits::from_settings(&settings.run_loop);
