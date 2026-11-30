@@ -1,0 +1,218 @@
+//! 손님 → 컨트롤러: 명령 (0023의 2). 움직이는 명령은 조종권을 쥔 손님의 것만 받고, 정지는 누구나 한다 (0023의 3).
+//! 이동과 그리퍼 명령은 줄에 세우고 바로 답한다. 끝나면 이벤트([`crate::Event`])로 알린다.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::common::{ClientKind, Frame, JogFrame, JogKind, JogSpeed, Mode, StepSize};
+
+/// 손님이 보내는 메시지 종류와 내용.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "body", rename_all = "snake_case")]
+#[schemars(extend("discriminator" = {"propertyName": "type"}))]
+pub enum ToController {
+    /// 인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판의 앞자리가 다르면 받지
+    /// 않고 끊는다
+    #[schemars(title = "HelloMsg")]
+    Hello(Hello),
+    /// 상태를 받을 주기를 고른다. 처음에는 상태를 보내지 않는다 (이벤트는 늘 보낸다)
+    #[schemars(title = "SubscribeMsg")]
+    Subscribe(Subscribe),
+    /// 조종권 받기
+    #[schemars(title = "TakeControlMsg")]
+    TakeControl,
+    /// 조종권 돌려주기
+    #[schemars(title = "ReleaseControlMsg")]
+    ReleaseControl,
+    /// 모드 바꾸기 (펜던트 화면에서 길게 누른다)
+    #[schemars(title = "SetModeMsg")]
+    SetMode(SetMode),
+    /// 일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1)
+    #[schemars(title = "WakeMsg")]
+    Wake,
+    /// 쉬러 가기: 쉬는 자세로 가는 길을 골라 앉은 뒤 토크를 끈다 (0044의 1)
+    #[schemars(title = "RestMsg")]
+    Rest,
+    /// 파이 끄기: 쉬러 가서 토크를 끄고, 기록을 닫아 올린 뒤 컨트롤러 파이를 끈다 (0044의 1)
+    #[schemars(title = "ShutdownMsg")]
+    Shutdown,
+    /// 사람 확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다
+    #[schemars(title = "RecoverMsg")]
+    Recover,
+    /// 관절 이동: 관절마다 곧게 간다 (모든 관절이 같이 출발해 같이 선다)
+    #[schemars(title = "MoveJointMsg")]
+    MoveJoint(MoveJoint),
+    /// 직선 이동: 끝점이 곧게 간다
+    #[schemars(title = "MoveLineMsg")]
+    MoveLine(MoveLine),
+    /// 그리퍼 열기
+    #[schemars(title = "GripperOpenMsg")]
+    GripperOpen(GripperOpen),
+    /// 그리퍼로 잡기
+    #[schemars(title = "GripperGraspMsg")]
+    GripperGrasp(GripperGrasp),
+    /// 멈춤: 감속해 서고 줄은 그대로 둔다
+    #[schemars(title = "PauseMsg")]
+    Pause,
+    /// 멈춘 줄을 이어서 간다
+    #[schemars(title = "ResumeMsg")]
+    Resume,
+    /// 정지: 감속해 서고 줄을 비운다. 조종권 없이 누구나 한다
+    #[schemars(title = "StopMsg")]
+    Stop,
+    /// 줄 비우기: 아직 시작하지 않은 명령을 버린다 (도는 명령은 끝까지 간다)
+    #[schemars(title = "ClearQueueMsg")]
+    ClearQueue,
+    /// 속도 비율 바꾸기
+    #[schemars(title = "SetSpeedMsg")]
+    SetSpeed(SetSpeed),
+    /// 조그 (흐름): 누르는 동안 계속 보낸다. 정한 시간(지금 0.2초) 안에 다음 것이 오지 않으면 감속해 선다.
+    /// 번호를 주지 않는다 (받지 않은 까닭은 상태의 조그 칸에 보인다)
+    #[schemars(title = "JogMsg")]
+    Jog(Jog),
+    /// 정밀 조그의 한 걸음
+    #[schemars(title = "JogStepMsg")]
+    JogStep(JogStep),
+}
+
+/// 인사.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hello {
+    /// 손님이 쓰는 API 판
+    pub api_version: String,
+    /// 손님 종류 (게임패드와 순서 파일은 받지 않는다: 컨트롤러 안의 손님이다)
+    pub client: ClientKind,
+    /// 사람이 읽는 이름: 화면의 조종권 주인과 기록에 보인다
+    pub name: String,
+}
+
+/// 받을 상태의 주기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Subscribe {
+    /// 상태를 받는 주기 [Hz]. 0이면 받지 않는다. 실행 루프 주기보다 크면 실행 루프 주기다
+    pub state_hz: f64,
+}
+
+/// 모드 바꾸기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetMode {
+    pub mode: Mode,
+}
+
+/// 갈 곳 (`kind`로 가른다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("discriminator" = {"propertyName": "kind"}))]
+pub enum Target {
+    /// 관절 각
+    #[schemars(title = "JointsTarget")]
+    Joints {
+        /// 관절 각 [°], J1 ~ J6
+        q_deg: [f64; 6],
+    },
+    /// 끝점 자세 (베이스 좌표계). 관절 이동은 앞 자세에 가장 가까운 IK 해로 간다
+    #[schemars(title = "PoseTarget")]
+    Pose {
+        /// 자리 [mm]
+        xyz_mm: [f64; 3],
+        /// 방향: 단위 사원수 (x, y, z, w)
+        quat_xyzw: [f64; 4],
+    },
+    /// 이름 붙은 자세 (홈 자세 같은 것. 이름 목록은 인사의 답에 온다)
+    #[schemars(title = "NamedTarget")]
+    Named {
+        /// 자세 이름
+        name: String,
+    },
+    /// 앞 자세(줄의 앞 명령이 끝나는 자세, 줄이 비었으면 지금 자세)에서 끝점을 옮긴 곳. 방향은 그대로다
+    #[schemars(title = "OffsetTarget")]
+    Offset {
+        /// 옮기는 좌표계
+        frame: Frame,
+        /// 옮길 거리 [mm] x, y, z
+        offset_mm: [f64; 3],
+    },
+}
+
+/// 관절 이동.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveJoint {
+    /// 갈 곳
+    pub to: Target,
+    /// 빠르기 [%]: 실행 루프의 속도·가속·저크 한계에 곱한다 (1 ~ 100). 없으면 100
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_percent: Option<f64>,
+}
+
+/// 직선 이동.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveLine {
+    /// 갈 곳
+    pub to: Target,
+    /// 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mm_s: Option<f64>,
+}
+
+/// 그리퍼 열기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GripperOpen {
+    /// 열림 폭 [mm]. 없으면 다 연다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_mm: Option<f64>,
+    /// 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+    pub queued: bool,
+}
+
+/// 그리퍼로 잡기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GripperGrasp {
+    /// 이 폭을 향해 닫는다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
+    /// 멈춘다)
+    pub width_mm: f64,
+    /// 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+    pub queued: bool,
+}
+
+/// 속도 비율.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSpeed {
+    /// 모든 이동과 조그의 빠르기에 곱한다 [%] (1 ~ 100)
+    pub percent: f64,
+}
+
+/// 조그 (흐름). 게임패드도 같은 명령을 낸다 (0023의 9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Jog {
+    pub kind: JogKind,
+    /// 직교 조그의 기준 (관절 조그에서는 보지 않는다)
+    pub frame: JogFrame,
+    /// 축마다 -1 ~ 1. 관절 조그는 J1 ~ J6 (+는 관절의 + 쪽), 직교 조그는 오른쪽, 멀리, 위로 옮기기와 그 세 축
+    /// 둘레로 돌리기(오른손 법칙)다. 베이스 기준의 쪽은 사람이 선 자리에서 보고, 도구 기준은 도구 y가 오른쪽,
+    /// x가 멀리, -z가 위다 (0043)
+    pub axes: [f64; 6],
+    /// 빠르기 단
+    pub speed: JogSpeed,
+}
+
+/// 정밀 조그의 한 걸음: 정한 만큼 가서 선다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JogStep {
+    pub kind: JogKind,
+    /// 직교 조그의 기준 (관절 조그에서는 보지 않는다)
+    pub frame: JogFrame,
+    /// 축마다 -1, 0, 1: 그 쪽으로 한 걸음 (축은 조그와 같다)
+    pub axes: [i32; 6],
+    /// 걸음 단
+    pub size: StepSize,
+}

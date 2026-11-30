@@ -1,0 +1,13 @@
+{
+  "type": "event",
+  "seq": 0,
+  "t": 1796010000000,
+  "body": {
+    "kind": "done",
+    "command": {
+      "session": 4,
+      "id": 21
+    },
+    "grasped": true
+  }
+}

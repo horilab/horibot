@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "3D 프린터로 출력한 부품과 Feetech 서보로 만드는 6축 로봇팔 (PC 워크스페이스 루트)"
 requires-python = ">=3.12,<3.15"
 dependencies = [
+    "horibot-bus",
     "horibot-camera",
     "horibot-design",
     "horibot-servo",
@@ -19,6 +20,7 @@ link-mode = "copy"
 members = ["packages/*"]
 
 [tool.uv.sources]
+horibot-bus = { workspace = true }
 horibot-design = { workspace = true }
 horibot-servo = { workspace = true }
 horibot-camera = { workspace = true }
@@ -27,6 +29,8 @@ horibot-sim = { workspace = true }
 [dependency-groups]
 dev = [
     "cargo-zigbuild>=0.24.1",
+    # API 타입 뽑기 (tools/api_types.py). 판을 바꾸면 뽑은 코드가 바뀌어 고정한다 (0046의 11 재기 5 결과)
+    "datamodel-code-generator==0.105.0",
     "opencv-python>=4.10",
     "pyright[nodejs]>=1.1.414",
     "pytest>=8",

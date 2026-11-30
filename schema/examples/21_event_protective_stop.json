@@ -1,0 +1,11 @@
+{
+  "type": "event",
+  "seq": 204,
+  "t": 1796010000104,
+  "body": {
+    "kind": "protective_stop",
+    "cause": "overheat",
+    "joint": 2,
+    "detail": "J2 온도가 쉬는 기준(60 °C)에 닿았다"
+  }
+}

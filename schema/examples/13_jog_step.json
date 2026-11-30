@@ -1,0 +1,18 @@
+{
+  "type": "jog_step",
+  "seq": 11,
+  "t": 1796010000031,
+  "body": {
+    "kind": "joint",
+    "frame": "base",
+    "axes": [
+      0,
+      0,
+      1,
+      0,
+      0,
+      0
+    ],
+    "size": "small"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "type": "event",
+  "seq": 202,
+  "t": 1796010000102,
+  "body": {
+    "kind": "gripper_done",
+    "command": {
+      "session": 4,
+      "id": 22
+    },
+    "grasped": true,
+    "width_mm": 15.2
+  }
+}

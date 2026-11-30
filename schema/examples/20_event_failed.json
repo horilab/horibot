@@ -1,0 +1,13 @@
+{
+  "type": "event",
+  "seq": 203,
+  "t": 1796010000103,
+  "body": {
+    "kind": "failed",
+    "command": {
+      "session": 4,
+      "id": 23
+    },
+    "detail": "못 잡았다: 폭 20.0 mm에 닿았다"
+  }
+}

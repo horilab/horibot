@@ -1,0 +1,10 @@
+{
+  "type": "gripper_grasp",
+  "id": 9,
+  "seq": 8,
+  "t": 1796010000024,
+  "body": {
+    "width_mm": 20.0,
+    "queued": true
+  }
+}

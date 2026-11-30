@@ -1,0 +1,18 @@
+{
+  "type": "jog",
+  "seq": 10,
+  "t": 1796010000030,
+  "body": {
+    "kind": "cartesian",
+    "frame": "base",
+    "axes": [
+      0.0,
+      0.42,
+      0.0,
+      0.0,
+      0.0,
+      -0.1
+    ],
+    "speed": "slow"
+  }
+}

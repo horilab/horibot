@@ -1659,7 +1659,9 @@ mod tests {
         let mut saved = 0;
         run.run(&mut |_| saved += 1).unwrap();
         assert_eq!(saved, 2);
-        let names: Vec<&str> = run.results.keys().map(String::as_str).collect();
+        // 결과의 차례는 견주지 않는다: serde_json의 preserve_order(horibot-api가 켠다)가 같이 빌드되면 넣은 차례다
+        let mut names: Vec<&str> = run.results.keys().map(String::as_str).collect();
+        names.sort_unstable();
         assert_eq!(names, ["current", "state", "voltage"]);
         assert!(run.console.said.iter().any(|line| line.contains("[2/2]")));
         assert!(

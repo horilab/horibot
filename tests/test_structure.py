@@ -23,7 +23,7 @@ from tools import sync
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 패키지마다 불러와도 되는 다른 horibot 패키지. 아직 없는 패키지(bus, camera-calibration)도 미리 적어 둔다
+# 패키지마다 불러와도 되는 다른 horibot 패키지. 아직 없는 패키지(camera-calibration)도 미리 적어 둔다
 # (0046). 새 패키지는 여기에 규칙을 먼저 넣어야 테스트가 통과한다. 응용은 응용 레포에 있고, 그 레포의 구조
 # 검사가 응용의 import를 본다 (0040).
 ALLOWED_INTERNAL: dict[str, set[str]] = {

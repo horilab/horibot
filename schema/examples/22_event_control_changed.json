@@ -1,0 +1,13 @@
+{
+  "type": "event",
+  "seq": 205,
+  "t": 1796010000105,
+  "body": {
+    "kind": "control_changed",
+    "owner": {
+      "kind": "pendant",
+      "name": "폰",
+      "session": 3
+    }
+  }
+}

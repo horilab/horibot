@@ -1,0 +1,11 @@
+{
+  "type": "hello",
+  "id": 1,
+  "seq": 0,
+  "t": 1796010000000,
+  "body": {
+    "api_version": "0.1",
+    "client": "pendant",
+    "name": "폰"
+  }
+}

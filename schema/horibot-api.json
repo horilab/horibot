@@ -1,0 +1,1986 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ToControllerEnvelope"
+    },
+    {
+      "$ref": "#/$defs/FromControllerEnvelope"
+    }
+  ],
+  "title": "Message",
+  "description": "어느 쪽 메시지든 (기록을 읽을 때 쓴다). 정의 파일의 뿌리다.",
+  "discriminator": {
+    "propertyName": "type"
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ToControllerEnvelope": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼\n명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은\n것을 버린다)"
+        },
+        "t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각"
+        }
+      },
+      "required": [
+        "seq",
+        "t"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "hello",
+              "default": "hello"
+            },
+            "body": {
+              "$ref": "#/$defs/Hello"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "HelloMsg",
+          "description": "인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판의 앞자리가 다르면 받지\n않고 끊는다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "subscribe",
+              "default": "subscribe"
+            },
+            "body": {
+              "$ref": "#/$defs/Subscribe"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "SubscribeMsg",
+          "description": "상태를 받을 주기를 고른다. 처음에는 상태를 보내지 않는다 (이벤트는 늘 보낸다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "take_control",
+              "default": "take_control"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "TakeControlMsg",
+          "description": "조종권 받기"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "release_control",
+              "default": "release_control"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "ReleaseControlMsg",
+          "description": "조종권 돌려주기"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "set_mode",
+              "default": "set_mode"
+            },
+            "body": {
+              "$ref": "#/$defs/SetMode"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "SetModeMsg",
+          "description": "모드 바꾸기 (펜던트 화면에서 길게 누른다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "wake",
+              "default": "wake"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "WakeMsg",
+          "description": "일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "rest",
+              "default": "rest"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "RestMsg",
+          "description": "쉬러 가기: 쉬는 자세로 가는 길을 골라 앉은 뒤 토크를 끈다 (0044의 1)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "shutdown",
+              "default": "shutdown"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "ShutdownMsg",
+          "description": "파이 끄기: 쉬러 가서 토크를 끄고, 기록을 닫아 올린 뒤 컨트롤러 파이를 끈다 (0044의 1)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "recover",
+              "default": "recover"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "RecoverMsg",
+          "description": "사람 확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "move_joint",
+              "default": "move_joint"
+            },
+            "body": {
+              "$ref": "#/$defs/MoveJoint"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "MoveJointMsg",
+          "description": "관절 이동: 관절마다 곧게 간다 (모든 관절이 같이 출발해 같이 선다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "move_line",
+              "default": "move_line"
+            },
+            "body": {
+              "$ref": "#/$defs/MoveLine"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "MoveLineMsg",
+          "description": "직선 이동: 끝점이 곧게 간다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "gripper_open",
+              "default": "gripper_open"
+            },
+            "body": {
+              "$ref": "#/$defs/GripperOpen"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "GripperOpenMsg",
+          "description": "그리퍼 열기"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "gripper_grasp",
+              "default": "gripper_grasp"
+            },
+            "body": {
+              "$ref": "#/$defs/GripperGrasp"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "GripperGraspMsg",
+          "description": "그리퍼로 잡기"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pause",
+              "default": "pause"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "PauseMsg",
+          "description": "멈춤: 감속해 서고 줄은 그대로 둔다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "resume",
+              "default": "resume"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "ResumeMsg",
+          "description": "멈춘 줄을 이어서 간다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stop",
+              "default": "stop"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "StopMsg",
+          "description": "정지: 감속해 서고 줄을 비운다. 조종권 없이 누구나 한다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear_queue",
+              "default": "clear_queue"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "ClearQueueMsg",
+          "description": "줄 비우기: 아직 시작하지 않은 명령을 버린다 (도는 명령은 끝까지 간다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "set_speed",
+              "default": "set_speed"
+            },
+            "body": {
+              "$ref": "#/$defs/SetSpeed"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "SetSpeedMsg",
+          "description": "속도 비율 바꾸기"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "jog",
+              "default": "jog"
+            },
+            "body": {
+              "$ref": "#/$defs/Jog"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "JogMsg",
+          "description": "조그 (흐름): 누르는 동안 계속 보낸다. 정한 시간(지금 0.2초) 안에 다음 것이 오지 않으면 감속해 선다.\n번호를 주지 않는다 (받지 않은 까닭은 상태의 조그 칸에 보인다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "jog_step",
+              "default": "jog_step"
+            },
+            "body": {
+              "$ref": "#/$defs/JogStep"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "JogStepMsg",
+          "description": "정밀 조그의 한 걸음"
+        }
+      ],
+      "description": "봉투: 모든 메시지의 겉 (0023의 4).",
+      "discriminator": {
+        "propertyName": "type"
+      }
+    },
+    "Hello": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "api_version": {
+          "type": "string",
+          "description": "손님이 쓰는 API 판"
+        },
+        "client": {
+          "$ref": "#/$defs/ClientKind",
+          "description": "손님 종류 (게임패드와 순서 파일은 받지 않는다: 컨트롤러 안의 손님이다)"
+        },
+        "name": {
+          "type": "string",
+          "description": "사람이 읽는 이름: 화면의 조종권 주인과 기록에 보인다"
+        }
+      },
+      "required": [
+        "api_version",
+        "client",
+        "name"
+      ],
+      "description": "인사."
+    },
+    "ClientKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "pendant",
+          "description": "펜던트 화면 (폰, PC 브라우저)",
+          "default": "pendant"
+        },
+        {
+          "type": "string",
+          "const": "gamepad",
+          "description": "게임패드 (컨트롤러 파이에 꽂는다)",
+          "default": "gamepad"
+        },
+        {
+          "type": "string",
+          "const": "robot_module",
+          "description": "로봇 모듈: 응용은 이 모듈에 버스로 붙는다 (0046)",
+          "default": "robot_module"
+        },
+        {
+          "type": "string",
+          "const": "script",
+          "description": "순서 파일",
+          "default": "script"
+        },
+        {
+          "type": "string",
+          "const": "tool",
+          "description": "명령 줄 도구",
+          "default": "tool"
+        },
+        {
+          "type": "string",
+          "const": "test",
+          "description": "시험",
+          "default": "test"
+        }
+      ],
+      "description": "손님 종류. 게임패드와 순서 파일은 컨트롤러 안의 손님이다 (0023의 9)."
+    },
+    "Subscribe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state_hz": {
+          "type": "number",
+          "format": "double",
+          "description": "상태를 받는 주기 [Hz]. 0이면 받지 않는다. 실행 루프 주기보다 크면 실행 루프 주기다"
+        }
+      },
+      "required": [
+        "state_hz"
+      ],
+      "description": "받을 상태의 주기."
+    },
+    "SetMode": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "description": "모드 바꾸기."
+    },
+    "Mode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "manual",
+          "description": "수동: 펜던트로 누르는 동안만 움직이고 속도 상한이 있다. 켤 때와 보호 정지 뒤에는 수동이다",
+          "default": "manual"
+        },
+        {
+          "type": "string",
+          "const": "auto",
+          "description": "자동: 응용과 프로그램",
+          "default": "auto"
+        }
+      ],
+      "description": "모드 (0023의 3)."
+    },
+    "MoveJoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/Target",
+          "description": "갈 곳"
+        },
+        "speed_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "빠르기 [%]: 실행 루프의 속도·가속·저크 한계에 곱한다 (1 ~ 100). 없으면 100"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "description": "관절 이동."
+    },
+    "Target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "joints",
+              "default": "joints"
+            },
+            "q_deg": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 6,
+              "maxItems": 6,
+              "description": "관절 각 [°], J1 ~ J6"
+            }
+          },
+          "required": [
+            "kind",
+            "q_deg"
+          ],
+          "title": "JointsTarget",
+          "description": "관절 각"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pose",
+              "default": "pose"
+            },
+            "xyz_mm": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "자리 [mm]"
+            },
+            "quat_xyzw": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 4,
+              "maxItems": 4,
+              "description": "방향: 단위 사원수 (x, y, z, w)"
+            }
+          },
+          "required": [
+            "kind",
+            "xyz_mm",
+            "quat_xyzw"
+          ],
+          "title": "PoseTarget",
+          "description": "끝점 자세 (베이스 좌표계). 관절 이동은 앞 자세에 가장 가까운 IK 해로 간다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "named",
+              "default": "named"
+            },
+            "name": {
+              "type": "string",
+              "description": "자세 이름"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "title": "NamedTarget",
+          "description": "이름 붙은 자세 (홈 자세 같은 것. 이름 목록은 인사의 답에 온다)"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "offset",
+              "default": "offset"
+            },
+            "frame": {
+              "$ref": "#/$defs/Frame",
+              "description": "옮기는 좌표계"
+            },
+            "offset_mm": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "옮길 거리 [mm] x, y, z"
+            }
+          },
+          "required": [
+            "kind",
+            "frame",
+            "offset_mm"
+          ],
+          "title": "OffsetTarget",
+          "description": "앞 자세(줄의 앞 명령이 끝나는 자세, 줄이 비었으면 지금 자세)에서 끝점을 옮긴 곳. 방향은 그대로다"
+        }
+      ],
+      "description": "갈 곳 (`kind`로 가른다).",
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "Frame": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "base",
+          "description": "베이스 좌표계",
+          "default": "base"
+        },
+        {
+          "type": "string",
+          "const": "tool",
+          "description": "도구 좌표계 (끝점)",
+          "default": "tool"
+        }
+      ],
+      "description": "좌표계."
+    },
+    "MoveLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/Target",
+          "description": "갈 곳"
+        },
+        "speed_mm_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "description": "직선 이동."
+    },
+    "GripperOpen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "width_mm": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "열림 폭 [mm]. 없으면 다 연다"
+        },
+        "queued": {
+          "type": "boolean",
+          "description": "줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다"
+        }
+      },
+      "required": [
+        "queued"
+      ],
+      "description": "그리퍼 열기."
+    },
+    "GripperGrasp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "width_mm": {
+          "type": "number",
+          "format": "double",
+          "description": "이 폭을 향해 닫는다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을\n멈춘다)"
+        },
+        "queued": {
+          "type": "boolean",
+          "description": "줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다"
+        }
+      },
+      "required": [
+        "width_mm",
+        "queued"
+      ],
+      "description": "그리퍼로 잡기."
+    },
+    "SetSpeed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "percent": {
+          "type": "number",
+          "format": "double",
+          "description": "모든 이동과 조그의 빠르기에 곱한다 [%] (1 ~ 100)"
+        }
+      },
+      "required": [
+        "percent"
+      ],
+      "description": "속도 비율."
+    },
+    "Jog": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/JogKind"
+        },
+        "frame": {
+          "$ref": "#/$defs/JogFrame",
+          "description": "직교 조그의 기준 (관절 조그에서는 보지 않는다)"
+        },
+        "axes": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "축마다 -1 ~ 1. 관절 조그는 J1 ~ J6 (+는 관절의 + 쪽), 직교 조그는 오른쪽, 멀리, 위로 옮기기와 그 세 축\n둘레로 돌리기(오른손 법칙)다. 베이스 기준의 쪽은 사람이 선 자리에서 보고, 도구 기준은 도구 y가 오른쪽,\nx가 멀리, -z가 위다 (0043)"
+        },
+        "speed": {
+          "$ref": "#/$defs/JogSpeed",
+          "description": "빠르기 단"
+        }
+      },
+      "required": [
+        "kind",
+        "frame",
+        "axes",
+        "speed"
+      ],
+      "description": "조그 (흐름). 게임패드도 같은 명령을 낸다 (0023의 9)."
+    },
+    "JogKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "joint",
+          "description": "관절마다",
+          "default": "joint"
+        },
+        {
+          "type": "string",
+          "const": "cartesian",
+          "description": "끝점을 곧게 옮기고 돌린다",
+          "default": "cartesian"
+        }
+      ],
+      "description": "조그 종류 (0043)."
+    },
+    "JogFrame": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "base",
+          "description": "사람이 선 자리에서 본 방향 (로봇 설정의 `[jog]`)",
+          "default": "base"
+        },
+        {
+          "type": "string",
+          "const": "tool",
+          "description": "도구의 축",
+          "default": "tool"
+        }
+      ],
+      "description": "직교 조그의 기준 (0043)."
+    },
+    "JogSpeed": {
+      "type": "string",
+      "enum": [
+        "slow",
+        "normal",
+        "fast"
+      ],
+      "description": "이동의 빠르기 단. 값은 로봇 설정의 `[jog] speeds`다."
+    },
+    "JogStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/JogKind"
+        },
+        "frame": {
+          "$ref": "#/$defs/JogFrame",
+          "description": "직교 조그의 기준 (관절 조그에서는 보지 않는다)"
+        },
+        "axes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "축마다 -1, 0, 1: 그 쪽으로 한 걸음 (축은 조그와 같다)"
+        },
+        "size": {
+          "$ref": "#/$defs/StepSize",
+          "description": "걸음 단"
+        }
+      },
+      "required": [
+        "kind",
+        "frame",
+        "axes",
+        "size"
+      ],
+      "description": "정밀 조그의 한 걸음: 정한 만큼 가서 선다."
+    },
+    "StepSize": {
+      "type": "string",
+      "enum": [
+        "small",
+        "medium",
+        "large"
+      ],
+      "description": "정밀의 걸음 단. 값은 로봇 설정의 `[jog] steps`다."
+    },
+    "FromControllerEnvelope": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼\n명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은\n것을 버린다)"
+        },
+        "t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각"
+        }
+      },
+      "required": [
+        "seq",
+        "t"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "reply",
+              "default": "reply"
+            },
+            "body": {
+              "$ref": "#/$defs/Reply"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "ReplyMsg",
+          "description": "명령의 답: 봉투의 `id`가 명령의 번호다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "state",
+              "default": "state"
+            },
+            "body": {
+              "$ref": "#/$defs/State"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "StateMsg",
+          "description": "상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "event",
+              "default": "event"
+            },
+            "body": {
+              "$ref": "#/$defs/Event"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "EventMsg",
+          "description": "이벤트: 생기면 바로 민다"
+        }
+      ],
+      "description": "봉투: 모든 메시지의 겉 (0023의 4).",
+      "discriminator": {
+        "propertyName": "type"
+      }
+    },
+    "Reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReplyCode"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "안 된 까닭 (사람이 읽는 글)"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Answer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "결과가 있는 명령의 결과"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "description": "명령의 답."
+    },
+    "ReplyCode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "ok",
+          "description": "받았다. 이동과 그리퍼 명령은 줄에 세웠다는 뜻이고, 끝나면 이벤트가 온다",
+          "default": "ok"
+        },
+        {
+          "type": "string",
+          "const": "no_control",
+          "description": "조종권이 없다",
+          "default": "no_control"
+        },
+        {
+          "type": "string",
+          "const": "bad_state",
+          "description": "지금 상태에서는 받지 않는다 (토크 꺼짐, 보호 정지, 고장, 수동 모드, 줄이 참 등)",
+          "default": "bad_state"
+        },
+        {
+          "type": "string",
+          "const": "bad_value",
+          "description": "값이 틀렸다 (범위, 없는 이름, 번호 없는 이동)",
+          "default": "bad_value"
+        },
+        {
+          "type": "string",
+          "const": "blocked",
+          "description": "갈 수 없다: 관절 한계, IK 해 없음, 부딪힘 검사(로봇 자신과 책상·벽). 어디서 막혔는지는 `detail`에 쓴다",
+          "default": "blocked"
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "그 밖",
+          "default": "failed"
+        }
+      ],
+      "description": "답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다)."
+    },
+    "Answer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "welcome",
+              "default": "welcome"
+            },
+            "api_version": {
+              "type": "string",
+              "description": "컨트롤러가 쓰는 API 판"
+            },
+            "session": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "이 연결의 번호 (이벤트와 조종권 주인에 보인다)"
+            },
+            "robot": {
+              "type": "string",
+              "description": "셀 안에서 이 로봇을 부르는 이름 (설치 설정). 버스 키에도 쓴다 (0046의 2의 셀)"
+            },
+            "controller": {
+              "type": "string",
+              "description": "컨트롤러 프로그램과 커밋 (기록에 남긴다)"
+            },
+            "backend": {
+              "$ref": "#/$defs/Backend",
+              "description": "서보 자리에 붙은 것"
+            },
+            "kinematics_hash": {
+              "type": "string",
+              "description": "로봇 모델(설계 값, 보정 결과, 단 도구)의 지문. 상태의 링크 자리와 끝점은 이 모델로 계산한다"
+            },
+            "collision_hash": {
+              "type": "string",
+              "description": "부딪힘 검사 형상의 지문 (`data/collision/`)"
+            },
+            "poses": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "이름 붙은 자세"
+            }
+          },
+          "required": [
+            "kind",
+            "api_version",
+            "session",
+            "robot",
+            "controller",
+            "backend",
+            "kinematics_hash",
+            "collision_hash",
+            "poses"
+          ],
+          "title": "Welcome",
+          "description": "인사의 답"
+        }
+      ],
+      "description": "명령의 결과 (`kind`로 가른다).",
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "Backend": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "real",
+          "description": "실물 서보",
+          "default": "real"
+        },
+        {
+          "type": "string",
+          "const": "sim",
+          "description": "시뮬레이션 서버",
+          "default": "sim"
+        }
+      ],
+      "description": "서보 자리에 붙은 것 (0033)."
+    },
+    "State": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/Phase",
+          "description": "켜고 끄는 흐름의 자리"
+        },
+        "safety": {
+          "$ref": "#/$defs/Safety",
+          "description": "안전 상태"
+        },
+        "motion": {
+          "$ref": "#/$defs/Motion",
+          "description": "움직임"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Client"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "조종권을 쥔 손님. 아무도 쥐지 않았으면 없다"
+        },
+        "speed_percent": {
+          "type": "number",
+          "format": "double",
+          "description": "속도 비율 [%]"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "지금 도는 명령 (이동, 그리퍼)"
+        },
+        "queued": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "줄에서 기다리는 명령 수"
+        },
+        "q_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "관절 각 [°]: 서보가 읽은 값"
+        },
+        "target_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "관절 목표 [°]: 실행 루프가 따르는 값"
+        },
+        "load_percent": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "서보 부하 [%]: 부호가 있다"
+        },
+        "temp_c": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "서보 온도 [°C]"
+        },
+        "voltage_v": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "서보 전압 [V]"
+        },
+        "servo_errors": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "서보 오류 비트 (서보의 상태 칸, 0이면 없다)"
+        },
+        "tcp": {
+          "$ref": "#/$defs/Pose",
+          "description": "끝점 자세 (단 도구의 끝점)"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pose"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)"
+        },
+        "flange": {
+          "$ref": "#/$defs/Pose",
+          "description": "플랜지 자세"
+        },
+        "gripper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GripperState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "그리퍼. 없으면 없다"
+        },
+        "jog": {
+          "$ref": "#/$defs/JogStatus",
+          "description": "조그 상태"
+        },
+        "kinematics_hash": {
+          "type": "string",
+          "description": "링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)"
+        }
+      },
+      "required": [
+        "phase",
+        "safety",
+        "motion",
+        "mode",
+        "speed_percent",
+        "queued",
+        "q_deg",
+        "target_deg",
+        "load_percent",
+        "temp_c",
+        "voltage_v",
+        "servo_errors",
+        "tcp",
+        "links",
+        "flange",
+        "jog",
+        "kinematics_hash"
+      ],
+      "description": "팔 상태."
+    },
+    "Phase": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "off",
+          "description": "쉬는 자세에서 토크가 꺼져 있다",
+          "default": "off"
+        },
+        {
+          "type": "string",
+          "const": "waking",
+          "description": "일어나는 중: 점검, 토크 켜기, 홈 자세로",
+          "default": "waking"
+        },
+        {
+          "type": "string",
+          "const": "ready",
+          "description": "준비: 토크를 켜고 명령을 받는다",
+          "default": "ready"
+        },
+        {
+          "type": "string",
+          "const": "resting",
+          "description": "쉬러 가는 중",
+          "default": "resting"
+        },
+        {
+          "type": "string",
+          "const": "shutting_down",
+          "description": "파이를 끄는 중",
+          "default": "shutting_down"
+        }
+      ],
+      "description": "켜고 끄는 흐름 (0044의 1)."
+    },
+    "Safety": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "normal",
+          "description": "정상",
+          "default": "normal"
+        },
+        {
+          "type": "string",
+          "const": "stopped",
+          "description": "보호 정지: 감속해 서서 버티며 사람 확인을 기다린다",
+          "default": "stopped"
+        },
+        {
+          "type": "string",
+          "const": "fault",
+          "description": "고장: 새 목표를 쓰지 않는다 (서보는 마지막 목표를 잡고 있다). 사람 확인을 기다린다",
+          "default": "fault"
+        }
+      ],
+      "description": "안전 상태."
+    },
+    "Motion": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "still",
+          "description": "서 있다 (버티거나 토크가 꺼져 있다)",
+          "default": "still"
+        },
+        {
+          "type": "string",
+          "const": "moving",
+          "description": "명령을 따라 움직인다",
+          "default": "moving"
+        },
+        {
+          "type": "string",
+          "const": "paused",
+          "description": "멈춤: 줄을 둔 채 서 있다",
+          "default": "paused"
+        },
+        {
+          "type": "string",
+          "const": "stopping",
+          "description": "감속해 서는 중",
+          "default": "stopping"
+        },
+        {
+          "type": "string",
+          "const": "jogging",
+          "description": "조그 중",
+          "default": "jogging"
+        }
+      ],
+      "description": "움직임."
+    },
+    "Client": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ClientKind"
+        },
+        "name": {
+          "type": "string",
+          "description": "사람이 읽는 이름 (인사에서 준 이름)"
+        },
+        "session": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "description": "손님 하나: 조종권 주인이나 명령을 보낸 쪽."
+    },
+    "CommandRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "연결 번호 (인사의 답에 온다)"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "명령 번호 (봉투의 `id`)"
+        }
+      },
+      "required": [
+        "session",
+        "id"
+      ],
+      "description": "명령 하나를 가리킨다: 보낸 연결과 그 명령의 번호 (이벤트가 어느 손님의 어느 명령인지 알린다)."
+    },
+    "Pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "xyz_mm": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "자리 [mm]"
+        },
+        "quat_xyzw": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "방향: 단위 사원수 (x, y, z, w)"
+        }
+      },
+      "required": [
+        "xyz_mm",
+        "quat_xyzw"
+      ],
+      "description": "자세: 베이스 좌표계에서 본 자리와 방향."
+    },
+    "GripperState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "width_mm": {
+          "type": "number",
+          "format": "double",
+          "description": "열림 폭 [mm]"
+        },
+        "target_mm": {
+          "type": "number",
+          "format": "double",
+          "description": "가려는 폭 [mm]"
+        },
+        "grip": {
+          "$ref": "#/$defs/Grip"
+        },
+        "load_percent": {
+          "type": "number",
+          "format": "double",
+          "description": "서보 부하 [%]"
+        },
+        "temp_c": {
+          "type": "integer",
+          "format": "int32",
+          "description": "서보 온도 [°C]"
+        }
+      },
+      "required": [
+        "width_mm",
+        "target_mm",
+        "grip",
+        "load_percent",
+        "temp_c"
+      ],
+      "description": "그리퍼 상태."
+    },
+    "Grip": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "idle",
+          "description": "명령을 기다린다",
+          "default": "idle"
+        },
+        {
+          "type": "string",
+          "const": "moving",
+          "description": "가려는 폭으로 가는 중",
+          "default": "moving"
+        },
+        {
+          "type": "string",
+          "const": "reached",
+          "description": "가려는 폭에 닿았다 (막힌 것이 없었다)",
+          "default": "reached"
+        },
+        {
+          "type": "string",
+          "const": "grasped",
+          "description": "가려는 폭 전에 막혀 섰다: 잡았다",
+          "default": "grasped"
+        }
+      ],
+      "description": "그리퍼의 움직임 (0023)."
+    },
+    "JogStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/JogKind"
+        },
+        "frame": {
+          "$ref": "#/$defs/JogFrame"
+        },
+        "mode": {
+          "$ref": "#/$defs/JogMode"
+        },
+        "speed": {
+          "$ref": "#/$defs/JogSpeed",
+          "description": "이동의 빠르기 단"
+        },
+        "step": {
+          "$ref": "#/$defs/StepSize",
+          "description": "정밀의 걸음 단"
+        },
+        "input": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "지금 조그 입력 (축마다 -1 ~ 1, 축은 조그 명령과 같다). 조그 중이 아니면 없다"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "섰거나 받지 않은 까닭 (사람이 읽는 글)"
+        }
+      },
+      "required": [
+        "kind",
+        "frame",
+        "mode",
+        "speed",
+        "step"
+      ],
+      "description": "조그 상태: 게임패드의 지금 고름과 섰거나 받지 않은 까닭 (0043, 화면과 펜던트가 그대로 보인다)."
+    },
+    "JogMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "move",
+          "description": "이동 (연속 조그): 미는 동안 빠르기 단대로 간다",
+          "default": "move"
+        },
+        {
+          "type": "string",
+          "const": "step",
+          "description": "정밀 (걸음 조그): 한 번 밀 때마다 걸음 단만큼 가서 선다",
+          "default": "step"
+        }
+      ],
+      "description": "조그 모드 (0043)."
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "done",
+              "default": "done"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandRef",
+              "description": "끝난 명령"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "title": "DoneEvent",
+          "description": "이동이 끝났다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "gripper_done",
+              "default": "gripper_done"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandRef"
+            },
+            "grasped": {
+              "type": "boolean",
+              "description": "막혀 섰다 (잡았다)"
+            },
+            "width_mm": {
+              "type": "number",
+              "format": "double",
+              "description": "선 자리의 열림 폭 [mm]"
+            }
+          },
+          "required": [
+            "kind",
+            "command",
+            "grasped",
+            "width_mm"
+          ],
+          "title": "GripperDoneEvent",
+          "description": "그리퍼가 섰다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed",
+              "default": "failed"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandRef"
+            },
+            "detail": {
+              "type": "string",
+              "description": "사람이 읽는 까닭"
+            }
+          },
+          "required": [
+            "kind",
+            "command",
+            "detail"
+          ],
+          "title": "FailedEvent",
+          "description": "명령을 끝내지 못했다 (못 잡음, 고장, 보호 정지). 줄의 남은 명령은 버렸다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancelled",
+              "default": "cancelled"
+            },
+            "command": {
+              "$ref": "#/$defs/CommandRef"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "title": "CancelledEvent",
+          "description": "명령을 시작하지 않고 버렸다 (정지, 줄 비우기, 앞 명령의 실패)"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "protective_stop",
+              "default": "protective_stop"
+            },
+            "cause": {
+              "$ref": "#/$defs/StopCause"
+            },
+            "joint": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255,
+              "description": "관절 번호 (1 ~ 6). 팔 전체의 일이면 없다"
+            },
+            "detail": {
+              "type": "string",
+              "description": "사람이 읽는 까닭"
+            }
+          },
+          "required": [
+            "kind",
+            "cause",
+            "detail"
+          ],
+          "title": "ProtectiveStopEvent",
+          "description": "보호 정지: 감속해 서서 버틴다. 조종권은 컨트롤러로 돌아가고, 사람 확인 뒤에 다시 받는다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fault",
+              "default": "fault"
+            },
+            "cause": {
+              "$ref": "#/$defs/FaultCause"
+            },
+            "joint": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255,
+              "description": "관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다"
+            },
+            "detail": {
+              "type": "string",
+              "description": "사람이 읽는 까닭"
+            }
+          },
+          "required": [
+            "kind",
+            "cause",
+            "detail"
+          ],
+          "title": "FaultEvent",
+          "description": "고장: 새 목표를 쓰지 않는다 (서보는 마지막 목표를 잡고 있다)"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "recovered",
+              "default": "recovered"
+            },
+            "by": {
+              "$ref": "#/$defs/Client",
+              "description": "확인을 보낸 손님"
+            }
+          },
+          "required": [
+            "kind",
+            "by"
+          ],
+          "title": "RecoveredEvent",
+          "description": "사람 확인으로 준비로 돌아왔다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "control_changed",
+              "default": "control_changed"
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Client"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "새 주인. 아무도 쥐지 않으면 없다"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "ControlChangedEvent",
+          "description": "조종권이 바뀌었다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mode_changed",
+              "default": "mode_changed"
+            },
+            "mode": {
+              "$ref": "#/$defs/Mode"
+            }
+          },
+          "required": [
+            "kind",
+            "mode"
+          ],
+          "title": "ModeChangedEvent",
+          "description": "모드가 바뀌었다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "phase_changed",
+              "default": "phase_changed"
+            },
+            "phase": {
+              "$ref": "#/$defs/Phase"
+            },
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "사람이 읽는 까닭 (일어나지 못한 까닭 등)"
+            }
+          },
+          "required": [
+            "kind",
+            "phase"
+          ],
+          "title": "PhaseChangedEvent",
+          "description": "켜고 끄는 흐름이 바뀌었다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "warning",
+              "default": "warning"
+            },
+            "cause": {
+              "$ref": "#/$defs/WarningCause"
+            },
+            "joint": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255,
+              "description": "관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다"
+            },
+            "detail": {
+              "type": "string",
+              "description": "사람이 읽는 글"
+            }
+          },
+          "required": [
+            "kind",
+            "cause",
+            "detail"
+          ],
+          "title": "WarningEvent",
+          "description": "알림: 서보 온도나 전압이 알림 기준을 넘었다"
+        }
+      ],
+      "description": "이벤트 (`kind`로 가른다, 0023의 2).",
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "StopCause": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "collision",
+          "description": "부딪힘 지킴이 (로봇 자신과 책상·벽)",
+          "default": "collision"
+        },
+        {
+          "type": "string",
+          "const": "overheat",
+          "description": "서보 온도가 쉬는 기준에 닿았다",
+          "default": "overheat"
+        },
+        {
+          "type": "string",
+          "const": "disconnected",
+          "description": "조종하던 연결이 끊겼다",
+          "default": "disconnected"
+        },
+        {
+          "type": "string",
+          "const": "other",
+          "description": "그 밖",
+          "default": "other"
+        }
+      ],
+      "description": "보호 정지의 까닭."
+    },
+    "FaultCause": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "servo_protection",
+          "description": "서보 보호 비트",
+          "default": "servo_protection"
+        },
+        {
+          "type": "string",
+          "const": "torque_lost",
+          "description": "토크가 꺼졌다 (서보 전원이 꺼졌다 켜졌다)",
+          "default": "torque_lost"
+        },
+        {
+          "type": "string",
+          "const": "comms",
+          "description": "잇단 통신 실패",
+          "default": "comms"
+        },
+        {
+          "type": "string",
+          "const": "loop",
+          "description": "실행 루프의 검사 (박자 길이, 목표가 한 박자에 너무 크게 바뀜, 한계 밖 목표)",
+          "default": "loop"
+        },
+        {
+          "type": "string",
+          "const": "other",
+          "description": "그 밖",
+          "default": "other"
+        }
+      ],
+      "description": "고장의 까닭 (0032)."
+    },
+    "WarningCause": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "hot",
+          "description": "서보 온도가 알림 기준을 넘었다",
+          "default": "hot"
+        },
+        {
+          "type": "string",
+          "const": "low_voltage",
+          "description": "서보 전압이 기준보다 낮다",
+          "default": "low_voltage"
+        }
+      ],
+      "description": "알림의 까닭."
+    }
+  },
+  "x-api-version": "0.1"
+}

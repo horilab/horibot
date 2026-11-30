@@ -1,0 +1,13 @@
+{
+  "type": "move_joint",
+  "id": 5,
+  "seq": 4,
+  "t": 1796010000020,
+  "body": {
+    "to": {
+      "kind": "named",
+      "name": "home"
+    },
+    "speed_percent": 50.0
+  }
+}

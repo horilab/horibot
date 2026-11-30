@@ -1,0 +1,24 @@
+{
+  "type": "reply",
+  "id": 1,
+  "seq": 0,
+  "t": 1796010000002,
+  "body": {
+    "code": "ok",
+    "result": {
+      "kind": "welcome",
+      "api_version": "0.1",
+      "session": 3,
+      "robot": "horibot",
+      "controller": "horibot-controller 0.1.0 (f65463f)",
+      "backend": "sim",
+      "kinematics_hash": "3f9a1c07",
+      "collision_hash": "b81e44d2",
+      "poses": [
+        "home",
+        "rest",
+        "rest_above"
+      ]
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "type": "event",
+  "seq": 206,
+  "t": 1796010000106,
+  "body": {
+    "kind": "control_changed"
+  }
+}

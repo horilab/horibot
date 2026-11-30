@@ -1,0 +1,12 @@
+{
+  "type": "event",
+  "seq": 201,
+  "t": 1796010000101,
+  "body": {
+    "kind": "done",
+    "command": {
+      "session": 4,
+      "id": 21
+    }
+  }
+}

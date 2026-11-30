@@ -1,0 +1,17 @@
+[package]
+name = "horibot-api"
+description = "컨트롤러 API의 메시지 타입: 명령, 답, 상태, 이벤트. 정의 파일과 Python 타입의 원본 (docs/decisions/0044-controller-structure.md의 2, 0046)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 정의 파일 뽑기. 설정은 0046의 11 재기 5 결과 (preserve_order: 칸 차례가 적은 차례 그대로)
+schemars = { version = "=1.2.3", features = ["preserve_order"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

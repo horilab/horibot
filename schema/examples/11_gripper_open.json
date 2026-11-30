@@ -1,0 +1,9 @@
+{
+  "type": "gripper_open",
+  "id": 10,
+  "seq": 9,
+  "t": 1796010000025,
+  "body": {
+    "queued": false
+  }
+}

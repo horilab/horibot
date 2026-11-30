@@ -1,0 +1,358 @@
+//! 컨트롤러 → 손님: 답, 상태, 이벤트 (0023의 2).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::common::{
+    Client, CommandRef, JogFrame, JogKind, JogMode, JogSpeed, Mode, Pose, StepSize,
+};
+
+/// 컨트롤러가 보내는 메시지 종류와 내용.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "body", rename_all = "snake_case")]
+#[schemars(extend("discriminator" = {"propertyName": "type"}))]
+pub enum FromController {
+    /// 명령의 답: 봉투의 `id`가 명령의 번호다
+    #[schemars(title = "ReplyMsg")]
+    Reply(Reply),
+    /// 상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
+    #[schemars(title = "StateMsg")]
+    State(Box<State>),
+    /// 이벤트: 생기면 바로 민다
+    #[schemars(title = "EventMsg")]
+    Event(Event),
+}
+
+/// 명령의 답.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Reply {
+    pub code: ReplyCode,
+    /// 안 된 까닭 (사람이 읽는 글)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// 결과가 있는 명령의 결과
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Answer>,
+}
+
+/// 답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyCode {
+    /// 받았다. 이동과 그리퍼 명령은 줄에 세웠다는 뜻이고, 끝나면 이벤트가 온다
+    Ok,
+    /// 조종권이 없다
+    NoControl,
+    /// 지금 상태에서는 받지 않는다 (토크 꺼짐, 보호 정지, 고장, 수동 모드, 줄이 참 등)
+    BadState,
+    /// 값이 틀렸다 (범위, 없는 이름, 번호 없는 이동)
+    BadValue,
+    /// 갈 수 없다: 관절 한계, IK 해 없음, 부딪힘 검사(로봇 자신과 책상·벽). 어디서 막혔는지는 `detail`에 쓴다
+    Blocked,
+    /// 그 밖
+    Failed,
+}
+
+/// 명령의 결과 (`kind`로 가른다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("discriminator" = {"propertyName": "kind"}))]
+pub enum Answer {
+    /// 인사의 답
+    #[schemars(title = "Welcome")]
+    Welcome {
+        /// 컨트롤러가 쓰는 API 판
+        api_version: String,
+        /// 이 연결의 번호 (이벤트와 조종권 주인에 보인다)
+        session: u64,
+        /// 셀 안에서 이 로봇을 부르는 이름 (설치 설정). 버스 키에도 쓴다 (0046의 2의 셀)
+        robot: String,
+        /// 컨트롤러 프로그램과 커밋 (기록에 남긴다)
+        controller: String,
+        /// 서보 자리에 붙은 것
+        backend: Backend,
+        /// 로봇 모델(설계 값, 보정 결과, 단 도구)의 지문. 상태의 링크 자리와 끝점은 이 모델로 계산한다
+        kinematics_hash: String,
+        /// 부딪힘 검사 형상의 지문 (`data/collision/`)
+        collision_hash: String,
+        /// 이름 붙은 자세
+        poses: Vec<String>,
+    },
+}
+
+/// 서보 자리에 붙은 것 (0033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    /// 실물 서보
+    Real,
+    /// 시뮬레이션 서버
+    Sim,
+}
+
+/// 팔 상태.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    /// 켜고 끄는 흐름의 자리
+    pub phase: Phase,
+    /// 안전 상태
+    pub safety: Safety,
+    /// 움직임
+    pub motion: Motion,
+    pub mode: Mode,
+    /// 조종권을 쥔 손님. 아무도 쥐지 않았으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<Client>,
+    /// 속도 비율 [%]
+    pub speed_percent: f64,
+    /// 지금 도는 명령 (이동, 그리퍼)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<CommandRef>,
+    /// 줄에서 기다리는 명령 수
+    pub queued: u32,
+    /// 관절 각 [°]: 서보가 읽은 값
+    pub q_deg: [f64; 6],
+    /// 관절 목표 [°]: 실행 루프가 따르는 값
+    pub target_deg: [f64; 6],
+    /// 서보 부하 [%]: 부호가 있다
+    pub load_percent: [f64; 6],
+    /// 서보 온도 [°C]
+    pub temp_c: [i32; 6],
+    /// 서보 전압 [V]
+    pub voltage_v: [f64; 6],
+    /// 서보 오류 비트 (서보의 상태 칸, 0이면 없다)
+    pub servo_errors: [u8; 6],
+    /// 끝점 자세 (단 도구의 끝점)
+    pub tcp: Pose,
+    /// J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)
+    pub links: [Pose; 6],
+    /// 플랜지 자세
+    pub flange: Pose,
+    /// 그리퍼. 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gripper: Option<GripperState>,
+    /// 조그 상태
+    pub jog: JogStatus,
+    /// 링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)
+    pub kinematics_hash: String,
+}
+
+/// 켜고 끄는 흐름 (0044의 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// 쉬는 자세에서 토크가 꺼져 있다
+    Off,
+    /// 일어나는 중: 점검, 토크 켜기, 홈 자세로
+    Waking,
+    /// 준비: 토크를 켜고 명령을 받는다
+    Ready,
+    /// 쉬러 가는 중
+    Resting,
+    /// 파이를 끄는 중
+    ShuttingDown,
+}
+
+/// 안전 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Safety {
+    /// 정상
+    Normal,
+    /// 보호 정지: 감속해 서서 버티며 사람 확인을 기다린다
+    Stopped,
+    /// 고장: 새 목표를 쓰지 않는다 (서보는 마지막 목표를 잡고 있다). 사람 확인을 기다린다
+    Fault,
+}
+
+/// 움직임.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    /// 서 있다 (버티거나 토크가 꺼져 있다)
+    Still,
+    /// 명령을 따라 움직인다
+    Moving,
+    /// 멈춤: 줄을 둔 채 서 있다
+    Paused,
+    /// 감속해 서는 중
+    Stopping,
+    /// 조그 중
+    Jogging,
+}
+
+/// 그리퍼 상태.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GripperState {
+    /// 열림 폭 [mm]
+    pub width_mm: f64,
+    /// 가려는 폭 [mm]
+    pub target_mm: f64,
+    pub grip: Grip,
+    /// 서보 부하 [%]
+    pub load_percent: f64,
+    /// 서보 온도 [°C]
+    pub temp_c: i32,
+}
+
+/// 그리퍼의 움직임 (0023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Grip {
+    /// 명령을 기다린다
+    Idle,
+    /// 가려는 폭으로 가는 중
+    Moving,
+    /// 가려는 폭에 닿았다 (막힌 것이 없었다)
+    Reached,
+    /// 가려는 폭 전에 막혀 섰다: 잡았다
+    Grasped,
+}
+
+/// 조그 상태: 게임패드의 지금 고름과 섰거나 받지 않은 까닭 (0043, 화면과 펜던트가 그대로 보인다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JogStatus {
+    pub kind: JogKind,
+    pub frame: JogFrame,
+    pub mode: JogMode,
+    /// 이동의 빠르기 단
+    pub speed: JogSpeed,
+    /// 정밀의 걸음 단
+    pub step: StepSize,
+    /// 지금 조그 입력 (축마다 -1 ~ 1, 축은 조그 명령과 같다). 조그 중이 아니면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<[f64; 6]>,
+    /// 섰거나 받지 않은 까닭 (사람이 읽는 글)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// 이벤트 (`kind`로 가른다, 0023의 2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("discriminator" = {"propertyName": "kind"}))]
+pub enum Event {
+    /// 이동이 끝났다
+    #[schemars(title = "DoneEvent")]
+    Done {
+        /// 끝난 명령
+        command: CommandRef,
+    },
+    /// 그리퍼가 섰다
+    #[schemars(title = "GripperDoneEvent")]
+    GripperDone {
+        command: CommandRef,
+        /// 막혀 섰다 (잡았다)
+        grasped: bool,
+        /// 선 자리의 열림 폭 [mm]
+        width_mm: f64,
+    },
+    /// 명령을 끝내지 못했다 (못 잡음, 고장, 보호 정지). 줄의 남은 명령은 버렸다
+    #[schemars(title = "FailedEvent")]
+    Failed {
+        command: CommandRef,
+        /// 사람이 읽는 까닭
+        detail: String,
+    },
+    /// 명령을 시작하지 않고 버렸다 (정지, 줄 비우기, 앞 명령의 실패)
+    #[schemars(title = "CancelledEvent")]
+    Cancelled { command: CommandRef },
+    /// 보호 정지: 감속해 서서 버틴다. 조종권은 컨트롤러로 돌아가고, 사람 확인 뒤에 다시 받는다
+    #[schemars(title = "ProtectiveStopEvent")]
+    ProtectiveStop {
+        cause: StopCause,
+        /// 관절 번호 (1 ~ 6). 팔 전체의 일이면 없다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joint: Option<u8>,
+        /// 사람이 읽는 까닭
+        detail: String,
+    },
+    /// 고장: 새 목표를 쓰지 않는다 (서보는 마지막 목표를 잡고 있다)
+    #[schemars(title = "FaultEvent")]
+    Fault {
+        cause: FaultCause,
+        /// 관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joint: Option<u8>,
+        /// 사람이 읽는 까닭
+        detail: String,
+    },
+    /// 사람 확인으로 준비로 돌아왔다
+    #[schemars(title = "RecoveredEvent")]
+    Recovered {
+        /// 확인을 보낸 손님
+        by: Client,
+    },
+    /// 조종권이 바뀌었다
+    #[schemars(title = "ControlChangedEvent")]
+    ControlChanged {
+        /// 새 주인. 아무도 쥐지 않으면 없다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<Client>,
+    },
+    /// 모드가 바뀌었다
+    #[schemars(title = "ModeChangedEvent")]
+    ModeChanged { mode: Mode },
+    /// 켜고 끄는 흐름이 바뀌었다
+    #[schemars(title = "PhaseChangedEvent")]
+    PhaseChanged {
+        phase: Phase,
+        /// 사람이 읽는 까닭 (일어나지 못한 까닭 등)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// 알림: 서보 온도나 전압이 알림 기준을 넘었다
+    #[schemars(title = "WarningEvent")]
+    Warning {
+        cause: WarningCause,
+        /// 관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joint: Option<u8>,
+        /// 사람이 읽는 글
+        detail: String,
+    },
+}
+
+/// 보호 정지의 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopCause {
+    /// 부딪힘 지킴이 (로봇 자신과 책상·벽)
+    Collision,
+    /// 서보 온도가 쉬는 기준에 닿았다
+    Overheat,
+    /// 조종하던 연결이 끊겼다
+    Disconnected,
+    /// 그 밖
+    Other,
+}
+
+/// 고장의 까닭 (0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultCause {
+    /// 서보 보호 비트
+    ServoProtection,
+    /// 토크가 꺼졌다 (서보 전원이 꺼졌다 켜졌다)
+    TorqueLost,
+    /// 잇단 통신 실패
+    Comms,
+    /// 실행 루프의 검사 (박자 길이, 목표가 한 박자에 너무 크게 바뀜, 한계 밖 목표)
+    Loop,
+    /// 그 밖
+    Other,
+}
+
+/// 알림의 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WarningCause {
+    /// 서보 온도가 알림 기준을 넘었다
+    Hot,
+    /// 서보 전압이 기준보다 낮다
+    LowVoltage,
+}

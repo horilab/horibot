@@ -1,0 +1,12 @@
+{
+  "type": "move_jont",
+  "id": 1,
+  "seq": 0,
+  "t": 1796010000000,
+  "body": {
+    "to": {
+      "kind": "named",
+      "name": "home"
+    }
+  }
+}

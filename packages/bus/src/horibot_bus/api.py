@@ -1,0 +1,1620 @@
+# 뽑은 파일이다. 고치지 않는다: 원본은 crates/api이고, `uv run tools/api_types.py`로 다시 만든다.
+# 봉투는 타입 별칭이라 pydantic.TypeAdapter로 읽고 쓴다. 쓸 때는 exclude_none=True로 없는 칸을 뺀다.
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class TakeControlMsg(BaseModel):
+    """
+    조종권 받기
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["take_control"] = "take_control"
+
+
+class ReleaseControlMsg(BaseModel):
+    """
+    조종권 돌려주기
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["release_control"] = "release_control"
+
+
+class WakeMsg(BaseModel):
+    """
+    일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["wake"] = "wake"
+
+
+class RestMsg(BaseModel):
+    """
+    쉬러 가기: 쉬는 자세로 가는 길을 골라 앉은 뒤 토크를 끈다 (0044의 1)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["rest"] = "rest"
+
+
+class ShutdownMsg(BaseModel):
+    """
+    파이 끄기: 쉬러 가서 토크를 끄고, 기록을 닫아 올린 뒤 컨트롤러 파이를 끈다 (0044의 1)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["shutdown"] = "shutdown"
+
+
+class RecoverMsg(BaseModel):
+    """
+    사람 확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["recover"] = "recover"
+
+
+class PauseMsg(BaseModel):
+    """
+    멈춤: 감속해 서고 줄은 그대로 둔다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["pause"] = "pause"
+
+
+class ResumeMsg(BaseModel):
+    """
+    멈춘 줄을 이어서 간다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["resume"] = "resume"
+
+
+class StopMsg(BaseModel):
+    """
+    정지: 감속해 서고 줄을 비운다. 조종권 없이 누구나 한다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["stop"] = "stop"
+
+
+class ClearQueueMsg(BaseModel):
+    """
+    줄 비우기: 아직 시작하지 않은 명령을 버린다 (도는 명령은 끝까지 간다)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["clear_queue"] = "clear_queue"
+
+
+class ClientKind(StrEnum):
+    """
+    손님 종류. 게임패드와 순서 파일은 컨트롤러 안의 손님이다 (0023의 9).
+    """
+
+    pendant = "pendant"
+    """
+    펜던트 화면 (폰, PC 브라우저)
+    """
+    gamepad = "gamepad"
+    """
+    게임패드 (컨트롤러 파이에 꽂는다)
+    """
+    robot_module = "robot_module"
+    """
+    로봇 모듈: 응용은 이 모듈에 버스로 붙는다 (0046)
+    """
+    script = "script"
+    """
+    순서 파일
+    """
+    tool = "tool"
+    """
+    명령 줄 도구
+    """
+    test = "test"
+    """
+    시험
+    """
+
+
+class Subscribe(BaseModel):
+    """
+    받을 상태의 주기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    state_hz: float
+    """
+    상태를 받는 주기 [Hz]. 0이면 받지 않는다. 실행 루프 주기보다 크면 실행 루프 주기다
+    """
+
+
+class Mode(StrEnum):
+    """
+    모드 (0023의 3).
+    """
+
+    manual = "manual"
+    """
+    수동: 펜던트로 누르는 동안만 움직이고 속도 상한이 있다. 켤 때와 보호 정지 뒤에는 수동이다
+    """
+    auto = "auto"
+    """
+    자동: 응용과 프로그램
+    """
+
+
+class JointsTarget(BaseModel):
+    """
+    관절 각
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["joints"] = "joints"
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    관절 각 [°], J1 ~ J6
+    """
+
+
+class PoseTarget(BaseModel):
+    """
+    끝점 자세 (베이스 좌표계). 관절 이동은 앞 자세에 가장 가까운 IK 해로 간다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["pose"] = "pose"
+    xyz_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    자리 [mm]
+    """
+    quat_xyzw: Annotated[list[float], Field(max_length=4, min_length=4)]
+    """
+    방향: 단위 사원수 (x, y, z, w)
+    """
+
+
+class NamedTarget(BaseModel):
+    """
+    이름 붙은 자세 (홈 자세 같은 것. 이름 목록은 인사의 답에 온다)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["named"] = "named"
+    name: str
+    """
+    자세 이름
+    """
+
+
+class Frame(StrEnum):
+    """
+    좌표계.
+    """
+
+    base = "base"
+    """
+    베이스 좌표계
+    """
+    tool = "tool"
+    """
+    도구 좌표계 (끝점)
+    """
+
+
+class GripperOpen(BaseModel):
+    """
+    그리퍼 열기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    width_mm: float | None = None
+    """
+    열림 폭 [mm]. 없으면 다 연다
+    """
+    queued: bool
+    """
+    줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+    """
+
+
+class GripperGrasp(BaseModel):
+    """
+    그리퍼로 잡기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    width_mm: float
+    """
+    이 폭을 향해 닫는다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
+    멈춘다)
+    """
+    queued: bool
+    """
+    줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+    """
+
+
+class SetSpeed(BaseModel):
+    """
+    속도 비율.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    percent: float
+    """
+    모든 이동과 조그의 빠르기에 곱한다 [%] (1 ~ 100)
+    """
+
+
+class JogKind(StrEnum):
+    """
+    조그 종류 (0043).
+    """
+
+    joint = "joint"
+    """
+    관절마다
+    """
+    cartesian = "cartesian"
+    """
+    끝점을 곧게 옮기고 돌린다
+    """
+
+
+class JogFrame(StrEnum):
+    """
+    직교 조그의 기준 (0043).
+    """
+
+    base = "base"
+    """
+    사람이 선 자리에서 본 방향 (로봇 설정의 `[jog]`)
+    """
+    tool = "tool"
+    """
+    도구의 축
+    """
+
+
+class JogSpeed(StrEnum):
+    """
+    이동의 빠르기 단. 값은 로봇 설정의 `[jog] speeds`다.
+    """
+
+    slow = "slow"
+    normal = "normal"
+    fast = "fast"
+
+
+class StepSize(StrEnum):
+    """
+    정밀의 걸음 단. 값은 로봇 설정의 `[jog] steps`다.
+    """
+
+    small = "small"
+    medium = "medium"
+    large = "large"
+
+
+class ReplyCode(StrEnum):
+    """
+    답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
+    """
+
+    ok = "ok"
+    """
+    받았다. 이동과 그리퍼 명령은 줄에 세웠다는 뜻이고, 끝나면 이벤트가 온다
+    """
+    no_control = "no_control"
+    """
+    조종권이 없다
+    """
+    bad_state = "bad_state"
+    """
+    지금 상태에서는 받지 않는다 (토크 꺼짐, 보호 정지, 고장, 수동 모드, 줄이 참 등)
+    """
+    bad_value = "bad_value"
+    """
+    값이 틀렸다 (범위, 없는 이름, 번호 없는 이동)
+    """
+    blocked = "blocked"
+    """
+    갈 수 없다: 관절 한계, IK 해 없음, 부딪힘 검사(로봇 자신과 책상·벽). 어디서 막혔는지는 `detail`에 쓴다
+    """
+    failed = "failed"
+    """
+    그 밖
+    """
+
+
+class Backend(StrEnum):
+    """
+    서보 자리에 붙은 것 (0033).
+    """
+
+    real = "real"
+    """
+    실물 서보
+    """
+    sim = "sim"
+    """
+    시뮬레이션 서버
+    """
+
+
+type ServoError = Annotated[int, Field(ge=0, le=255)]
+
+
+class Phase(StrEnum):
+    """
+    켜고 끄는 흐름 (0044의 1).
+    """
+
+    off = "off"
+    """
+    쉬는 자세에서 토크가 꺼져 있다
+    """
+    waking = "waking"
+    """
+    일어나는 중: 점검, 토크 켜기, 홈 자세로
+    """
+    ready = "ready"
+    """
+    준비: 토크를 켜고 명령을 받는다
+    """
+    resting = "resting"
+    """
+    쉬러 가는 중
+    """
+    shutting_down = "shutting_down"
+    """
+    파이를 끄는 중
+    """
+
+
+class Safety(StrEnum):
+    """
+    안전 상태.
+    """
+
+    normal = "normal"
+    """
+    정상
+    """
+    stopped = "stopped"
+    """
+    보호 정지: 감속해 서서 버티며 사람 확인을 기다린다
+    """
+    fault = "fault"
+    """
+    고장: 새 목표를 쓰지 않는다 (서보는 마지막 목표를 잡고 있다). 사람 확인을 기다린다
+    """
+
+
+class Motion(StrEnum):
+    """
+    움직임.
+    """
+
+    still = "still"
+    """
+    서 있다 (버티거나 토크가 꺼져 있다)
+    """
+    moving = "moving"
+    """
+    명령을 따라 움직인다
+    """
+    paused = "paused"
+    """
+    멈춤: 줄을 둔 채 서 있다
+    """
+    stopping = "stopping"
+    """
+    감속해 서는 중
+    """
+    jogging = "jogging"
+    """
+    조그 중
+    """
+
+
+class Client(BaseModel):
+    """
+    손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: ClientKind
+    name: str
+    """
+    사람이 읽는 이름 (인사에서 준 이름)
+    """
+    session: Annotated[int | None, Field(ge=0)] = None
+    """
+    연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+    """
+
+
+class CommandRef(BaseModel):
+    """
+    명령 하나를 가리킨다: 보낸 연결과 그 명령의 번호 (이벤트가 어느 손님의 어느 명령인지 알린다).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    session: Annotated[int, Field(ge=0)]
+    """
+    연결 번호 (인사의 답에 온다)
+    """
+    id: Annotated[int, Field(ge=0)]
+    """
+    명령 번호 (봉투의 `id`)
+    """
+
+
+class Pose(BaseModel):
+    """
+    자세: 베이스 좌표계에서 본 자리와 방향.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    xyz_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    자리 [mm]
+    """
+    quat_xyzw: Annotated[list[float], Field(max_length=4, min_length=4)]
+    """
+    방향: 단위 사원수 (x, y, z, w)
+    """
+
+
+class Grip(StrEnum):
+    """
+    그리퍼의 움직임 (0023).
+    """
+
+    idle = "idle"
+    """
+    명령을 기다린다
+    """
+    moving = "moving"
+    """
+    가려는 폭으로 가는 중
+    """
+    reached = "reached"
+    """
+    가려는 폭에 닿았다 (막힌 것이 없었다)
+    """
+    grasped = "grasped"
+    """
+    가려는 폭 전에 막혀 섰다: 잡았다
+    """
+
+
+class JogMode(StrEnum):
+    """
+    조그 모드 (0043).
+    """
+
+    move = "move"
+    """
+    이동 (연속 조그): 미는 동안 빠르기 단대로 간다
+    """
+    step = "step"
+    """
+    정밀 (걸음 조그): 한 번 밀 때마다 걸음 단만큼 가서 선다
+    """
+
+
+class DoneEvent(BaseModel):
+    """
+    이동이 끝났다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["done"] = "done"
+    command: CommandRef
+    """
+    끝난 명령
+    """
+
+
+class GripperDoneEvent(BaseModel):
+    """
+    그리퍼가 섰다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["gripper_done"] = "gripper_done"
+    command: CommandRef
+    grasped: bool
+    """
+    막혀 섰다 (잡았다)
+    """
+    width_mm: float
+    """
+    선 자리의 열림 폭 [mm]
+    """
+
+
+class FailedEvent(BaseModel):
+    """
+    명령을 끝내지 못했다 (못 잡음, 고장, 보호 정지). 줄의 남은 명령은 버렸다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["failed"] = "failed"
+    command: CommandRef
+    detail: str
+    """
+    사람이 읽는 까닭
+    """
+
+
+class CancelledEvent(BaseModel):
+    """
+    명령을 시작하지 않고 버렸다 (정지, 줄 비우기, 앞 명령의 실패)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["cancelled"] = "cancelled"
+    command: CommandRef
+
+
+class RecoveredEvent(BaseModel):
+    """
+    사람 확인으로 준비로 돌아왔다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["recovered"] = "recovered"
+    by: Client
+    """
+    확인을 보낸 손님
+    """
+
+
+class ControlChangedEvent(BaseModel):
+    """
+    조종권이 바뀌었다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["control_changed"] = "control_changed"
+    owner: Client | None = None
+    """
+    새 주인. 아무도 쥐지 않으면 없다
+    """
+
+
+class ModeChangedEvent(BaseModel):
+    """
+    모드가 바뀌었다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["mode_changed"] = "mode_changed"
+    mode: Mode
+
+
+class PhaseChangedEvent(BaseModel):
+    """
+    켜고 끄는 흐름이 바뀌었다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["phase_changed"] = "phase_changed"
+    phase: Phase
+    detail: str | None = None
+    """
+    사람이 읽는 까닭 (일어나지 못한 까닭 등)
+    """
+
+
+class StopCause(StrEnum):
+    """
+    보호 정지의 까닭.
+    """
+
+    collision = "collision"
+    """
+    부딪힘 지킴이 (로봇 자신과 책상·벽)
+    """
+    overheat = "overheat"
+    """
+    서보 온도가 쉬는 기준에 닿았다
+    """
+    disconnected = "disconnected"
+    """
+    조종하던 연결이 끊겼다
+    """
+    other = "other"
+    """
+    그 밖
+    """
+
+
+class FaultCause(StrEnum):
+    """
+    고장의 까닭 (0032).
+    """
+
+    servo_protection = "servo_protection"
+    """
+    서보 보호 비트
+    """
+    torque_lost = "torque_lost"
+    """
+    토크가 꺼졌다 (서보 전원이 꺼졌다 켜졌다)
+    """
+    comms = "comms"
+    """
+    잇단 통신 실패
+    """
+    loop = "loop"
+    """
+    실행 루프의 검사 (박자 길이, 목표가 한 박자에 너무 크게 바뀜, 한계 밖 목표)
+    """
+    other = "other"
+    """
+    그 밖
+    """
+
+
+class WarningCause(StrEnum):
+    """
+    알림의 까닭.
+    """
+
+    hot = "hot"
+    """
+    서보 온도가 알림 기준을 넘었다
+    """
+    low_voltage = "low_voltage"
+    """
+    서보 전압이 기준보다 낮다
+    """
+
+
+class SubscribeMsg(BaseModel):
+    """
+    상태를 받을 주기를 고른다. 처음에는 상태를 보내지 않는다 (이벤트는 늘 보낸다)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["subscribe"] = "subscribe"
+    body: Subscribe
+
+
+class GripperOpenMsg(BaseModel):
+    """
+    그리퍼 열기
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["gripper_open"] = "gripper_open"
+    body: GripperOpen
+
+
+class GripperGraspMsg(BaseModel):
+    """
+    그리퍼로 잡기
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["gripper_grasp"] = "gripper_grasp"
+    body: GripperGrasp
+
+
+class SetSpeedMsg(BaseModel):
+    """
+    속도 비율 바꾸기
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["set_speed"] = "set_speed"
+    body: SetSpeed
+
+
+class Hello(BaseModel):
+    """
+    인사.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    api_version: str
+    """
+    손님이 쓰는 API 판
+    """
+    client: ClientKind
+    """
+    손님 종류 (게임패드와 순서 파일은 받지 않는다: 컨트롤러 안의 손님이다)
+    """
+    name: str
+    """
+    사람이 읽는 이름: 화면의 조종권 주인과 기록에 보인다
+    """
+
+
+class SetMode(BaseModel):
+    """
+    모드 바꾸기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mode: Mode
+
+
+class OffsetTarget(BaseModel):
+    """
+    앞 자세(줄의 앞 명령이 끝나는 자세, 줄이 비었으면 지금 자세)에서 끝점을 옮긴 곳. 방향은 그대로다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["offset"] = "offset"
+    frame: Frame
+    """
+    옮기는 좌표계
+    """
+    offset_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    옮길 거리 [mm] x, y, z
+    """
+
+
+class MoveLine(BaseModel):
+    """
+    직선 이동.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    to: Annotated[
+        JointsTarget | PoseTarget | NamedTarget | OffsetTarget,
+        Field(discriminator="kind"),
+    ]
+    """
+    갈 곳
+    """
+    speed_mm_s: float | None = None
+    """
+    끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+    """
+
+
+class Jog(BaseModel):
+    """
+    조그 (흐름). 게임패드도 같은 명령을 낸다 (0023의 9).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: JogKind
+    frame: JogFrame
+    """
+    직교 조그의 기준 (관절 조그에서는 보지 않는다)
+    """
+    axes: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    축마다 -1 ~ 1. 관절 조그는 J1 ~ J6 (+는 관절의 + 쪽), 직교 조그는 오른쪽, 멀리, 위로 옮기기와 그 세 축
+    둘레로 돌리기(오른손 법칙)다. 베이스 기준의 쪽은 사람이 선 자리에서 보고, 도구 기준은 도구 y가 오른쪽,
+    x가 멀리, -z가 위다 (0043)
+    """
+    speed: JogSpeed
+    """
+    빠르기 단
+    """
+
+
+class JogStep(BaseModel):
+    """
+    정밀 조그의 한 걸음: 정한 만큼 가서 선다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: JogKind
+    frame: JogFrame
+    """
+    직교 조그의 기준 (관절 조그에서는 보지 않는다)
+    """
+    axes: Annotated[list[int], Field(max_length=6, min_length=6)]
+    """
+    축마다 -1, 0, 1: 그 쪽으로 한 걸음 (축은 조그와 같다)
+    """
+    size: StepSize
+    """
+    걸음 단
+    """
+
+
+class Welcome(BaseModel):
+    """
+    인사의 답
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["welcome"] = "welcome"
+    api_version: str
+    """
+    컨트롤러가 쓰는 API 판
+    """
+    session: Annotated[int, Field(ge=0)]
+    """
+    이 연결의 번호 (이벤트와 조종권 주인에 보인다)
+    """
+    robot: str
+    """
+    셀 안에서 이 로봇을 부르는 이름 (설치 설정). 버스 키에도 쓴다 (0046의 2의 셀)
+    """
+    controller: str
+    """
+    컨트롤러 프로그램과 커밋 (기록에 남긴다)
+    """
+    backend: Backend
+    """
+    서보 자리에 붙은 것
+    """
+    kinematics_hash: str
+    """
+    로봇 모델(설계 값, 보정 결과, 단 도구)의 지문. 상태의 링크 자리와 끝점은 이 모델로 계산한다
+    """
+    collision_hash: str
+    """
+    부딪힘 검사 형상의 지문 (`data/collision/`)
+    """
+    poses: list[str]
+    """
+    이름 붙은 자세
+    """
+
+
+type Answer = Annotated[Welcome, Field(discriminator="kind")]
+"""
+명령의 결과 (`kind`로 가른다).
+"""
+
+
+class GripperState(BaseModel):
+    """
+    그리퍼 상태.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    width_mm: float
+    """
+    열림 폭 [mm]
+    """
+    target_mm: float
+    """
+    가려는 폭 [mm]
+    """
+    grip: Grip
+    load_percent: float
+    """
+    서보 부하 [%]
+    """
+    temp_c: int
+    """
+    서보 온도 [°C]
+    """
+
+
+class JogStatus(BaseModel):
+    """
+    조그 상태: 게임패드의 지금 고름과 섰거나 받지 않은 까닭 (0043, 화면과 펜던트가 그대로 보인다).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: JogKind
+    frame: JogFrame
+    mode: JogMode
+    speed: JogSpeed
+    """
+    이동의 빠르기 단
+    """
+    step: StepSize
+    """
+    정밀의 걸음 단
+    """
+    input: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
+    """
+    지금 조그 입력 (축마다 -1 ~ 1, 축은 조그 명령과 같다). 조그 중이 아니면 없다
+    """
+    note: str | None = None
+    """
+    섰거나 받지 않은 까닭 (사람이 읽는 글)
+    """
+
+
+class ProtectiveStopEvent(BaseModel):
+    """
+    보호 정지: 감속해 서서 버틴다. 조종권은 컨트롤러로 돌아가고, 사람 확인 뒤에 다시 받는다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["protective_stop"] = "protective_stop"
+    cause: StopCause
+    joint: Annotated[int | None, Field(ge=0, le=255)] = None
+    """
+    관절 번호 (1 ~ 6). 팔 전체의 일이면 없다
+    """
+    detail: str
+    """
+    사람이 읽는 까닭
+    """
+
+
+class FaultEvent(BaseModel):
+    """
+    고장: 새 목표를 쓰지 않는다 (서보는 마지막 목표를 잡고 있다)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["fault"] = "fault"
+    cause: FaultCause
+    joint: Annotated[int | None, Field(ge=0, le=255)] = None
+    """
+    관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+    """
+    detail: str
+    """
+    사람이 읽는 까닭
+    """
+
+
+class WarningEvent(BaseModel):
+    """
+    알림: 서보 온도나 전압이 알림 기준을 넘었다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["warning"] = "warning"
+    cause: WarningCause
+    joint: Annotated[int | None, Field(ge=0, le=255)] = None
+    """
+    관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+    """
+    detail: str
+    """
+    사람이 읽는 글
+    """
+
+
+class HelloMsg(BaseModel):
+    """
+    인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판의 앞자리가 다르면 받지
+    않고 끊는다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["hello"] = "hello"
+    body: Hello
+
+
+class SetModeMsg(BaseModel):
+    """
+    모드 바꾸기 (펜던트 화면에서 길게 누른다)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["set_mode"] = "set_mode"
+    body: SetMode
+
+
+class MoveLineMsg(BaseModel):
+    """
+    직선 이동: 끝점이 곧게 간다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["move_line"] = "move_line"
+    body: MoveLine
+
+
+class JogMsg(BaseModel):
+    """
+    조그 (흐름): 누르는 동안 계속 보낸다. 정한 시간(지금 0.2초) 안에 다음 것이 오지 않으면 감속해 선다.
+    번호를 주지 않는다 (받지 않은 까닭은 상태의 조그 칸에 보인다)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["jog"] = "jog"
+    body: Jog
+
+
+class JogStepMsg(BaseModel):
+    """
+    정밀 조그의 한 걸음
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["jog_step"] = "jog_step"
+    body: JogStep
+
+
+class MoveJoint(BaseModel):
+    """
+    관절 이동.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    to: Annotated[
+        JointsTarget | PoseTarget | NamedTarget | OffsetTarget,
+        Field(discriminator="kind"),
+    ]
+    """
+    갈 곳
+    """
+    speed_percent: float | None = None
+    """
+    빠르기 [%]: 실행 루프의 속도·가속·저크 한계에 곱한다 (1 ~ 100). 없으면 100
+    """
+
+
+class EventMsg(BaseModel):
+    """
+    이벤트: 생기면 바로 민다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["event"] = "event"
+    body: Annotated[
+        DoneEvent
+        | GripperDoneEvent
+        | FailedEvent
+        | CancelledEvent
+        | ProtectiveStopEvent
+        | FaultEvent
+        | RecoveredEvent
+        | ControlChangedEvent
+        | ModeChangedEvent
+        | PhaseChangedEvent
+        | WarningEvent,
+        Field(discriminator="kind"),
+    ]
+    """
+    이벤트 (`kind`로 가른다, 0023의 2).
+    """
+
+
+class Reply(BaseModel):
+    """
+    명령의 답.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: ReplyCode
+    detail: str | None = None
+    """
+    안 된 까닭 (사람이 읽는 글)
+    """
+    result: Answer | None = None
+    """
+    결과가 있는 명령의 결과
+    """
+
+
+class State(BaseModel):
+    """
+    팔 상태.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    phase: Phase
+    """
+    켜고 끄는 흐름의 자리
+    """
+    safety: Safety
+    """
+    안전 상태
+    """
+    motion: Motion
+    """
+    움직임
+    """
+    mode: Mode
+    control: Client | None = None
+    """
+    조종권을 쥔 손님. 아무도 쥐지 않았으면 없다
+    """
+    speed_percent: float
+    """
+    속도 비율 [%]
+    """
+    running: CommandRef | None = None
+    """
+    지금 도는 명령 (이동, 그리퍼)
+    """
+    queued: Annotated[int, Field(ge=0)]
+    """
+    줄에서 기다리는 명령 수
+    """
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    관절 각 [°]: 서보가 읽은 값
+    """
+    target_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    관절 목표 [°]: 실행 루프가 따르는 값
+    """
+    load_percent: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    서보 부하 [%]: 부호가 있다
+    """
+    temp_c: Annotated[list[int], Field(max_length=6, min_length=6)]
+    """
+    서보 온도 [°C]
+    """
+    voltage_v: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    서보 전압 [V]
+    """
+    servo_errors: Annotated[list[ServoError], Field(max_length=6, min_length=6)]
+    """
+    서보 오류 비트 (서보의 상태 칸, 0이면 없다)
+    """
+    tcp: Pose
+    """
+    끝점 자세 (단 도구의 끝점)
+    """
+    links: Annotated[list[Pose], Field(max_length=6, min_length=6)]
+    """
+    J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)
+    """
+    flange: Pose
+    """
+    플랜지 자세
+    """
+    gripper: GripperState | None = None
+    """
+    그리퍼. 없으면 없다
+    """
+    jog: JogStatus
+    """
+    조그 상태
+    """
+    kinematics_hash: str
+    """
+    링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)
+    """
+
+
+class MoveJointMsg(BaseModel):
+    """
+    관절 이동: 관절마다 곧게 간다 (모든 관절이 같이 출발해 같이 선다)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["move_joint"] = "move_joint"
+    body: MoveJoint
+
+
+class ReplyMsg(BaseModel):
+    """
+    명령의 답: 봉투의 `id`가 명령의 번호다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["reply"] = "reply"
+    body: Reply
+
+
+class StateMsg(BaseModel):
+    """
+    상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각
+    """
+    type: Literal["state"] = "state"
+    body: State
+
+
+type Message = Annotated[
+    HelloMsg
+    | SubscribeMsg
+    | TakeControlMsg
+    | ReleaseControlMsg
+    | SetModeMsg
+    | WakeMsg
+    | RestMsg
+    | ShutdownMsg
+    | RecoverMsg
+    | MoveJointMsg
+    | MoveLineMsg
+    | GripperOpenMsg
+    | GripperGraspMsg
+    | PauseMsg
+    | ResumeMsg
+    | StopMsg
+    | ClearQueueMsg
+    | SetSpeedMsg
+    | JogMsg
+    | JogStepMsg
+    | ReplyMsg
+    | StateMsg
+    | EventMsg,
+    Field(discriminator="type", title="Message"),
+]
+"""
+어느 쪽 메시지든 (기록을 읽을 때 쓴다). 정의 파일의 뿌리다.
+"""
+
+
+API_VERSION = "0.1"
+"""이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

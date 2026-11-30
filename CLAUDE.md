@@ -59,7 +59,7 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
 ## 자주 쓰는 명령
 
 - 환경 맞추기: `uv sync`
-- 커밋 전 검사. 바뀐 파일에 맞는 것만 돌리고, 돌린 것은 모두 통과해야 커밋한다. Python(`.py`, `pyproject.toml`, `uv.lock`, `params/`, `data/`)을 바꿨으면 위의 넷, Rust(`crates/`, `Cargo.*`, `data/`)를 바꿨으면 아래의 셋이고, 문서만 바꿨으면 돌리지 않는다. 설계 코드를 고치는 동안에는 pytest를 뒤에서 미리 돌려 둔다 (통과 기록이 남아 커밋할 때 기다리지 않는다):
+- 커밋 전 검사. 바뀐 파일에 맞는 것만 돌리고, 돌린 것은 모두 통과해야 커밋한다. Python(`.py`, `pyproject.toml`, `uv.lock`, `params/`, `data/`, `schema/`)을 바꿨으면 위의 넷, Rust(`crates/`, `Cargo.*`, `data/`, `schema/`)를 바꿨으면 아래의 셋이고, 문서만 바꿨으면 돌리지 않는다. 설계 코드를 고치는 동안에는 pytest를 뒤에서 미리 돌려 둔다 (통과 기록이 남아 커밋할 때 기다리지 않는다):
   - `uv run ruff format --check .`
   - `uv run ruff check .`
   - `uv run pyright`
@@ -84,6 +84,7 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
 - 컨트롤러 파이 (0026, 절차는 [setup.md](docs/setup.md#9-컨트롤러-파이)): `uv run tools/deploy.py setup|login|deploy|rollback|status <파이>` (파이는 ssh에 주는 이름, 예: hori1). setup, deploy, rollback은 `--yes`가 있어야 바꾼다. `setup --yes`는 파이의 시스템 설정(사용자, 부팅 인자)을 바꾸므로 확인을 받은 뒤에 돌린다. 파이에서 컨트롤러 명령은 `ssh -t hori1 'cd /opt/horilab/current && ./horibot-controller <명령> --port /dev/serial/by-id/<어댑터> --records /var/lib/horilab/records ...'`로 돌리고, `./horibot-controller selfcheck`가 판, 실행 환경, 실시간 설정, 어댑터 경로를 보인다
 - 경로 계획과 실행 루프 계산 시간 재기 (0026의 미리 재기 3): `cargo run --release -p horibot-controller --example plan_timing`. 파이에서는 `uv run tools/pi_build.py -p horibot-controller --example plan_timing`로 빌드해 `target/aarch64-unknown-linux-musl/release/examples/plan_timing`을 돌린다
 - 부딪힘 검사의 형상 ([0041](docs/decisions/0041-collision-checking.md)): `uv run python -m horibot_design.collision build`(설계가 바뀐 부품만 볼록 조각으로 다시 나눠 `data/collision/`에 쓴다. 처음부터 다 나누면 이 PC로 26분), `... collision check`(자료가 지금 설계와 같은지. pytest도 본다). 부품 형상을 고치면 build를 돌려 같이 커밋한다. 0041의 숫자는 `uv run python -m horibot_design.studies.collision poses` → `cargo run --release -p horibot-controller --example collision_check -- build/collision/poses.json build/collision/pairs.csv`(두 질문의 시간과 조각 거리. 파이에서도 돈다) → `uv run python -m horibot_design.studies.collision compare`(메시 거리와 견준다)로 다시 낸다
+- API 타입 ([0044](docs/decisions/0044-controller-structure.md)의 2): 원본은 `crates/api`의 Rust 타입이다. 고치면 `uv run tools/api_types.py`로 정의 파일(`schema/horibot-api.json`)과 Python 타입(`packages/bus/src/horibot_bus/api.py`)을 다시 뽑아 같이 커밋한다. 정의가 지난 커밋과 다른데 판이 그대로면 쓰지 않고 `API_VERSION`을 올리라고 한다. 예 메시지(`schema/examples/`, 틀린 예는 `bad_`로 시작)는 cargo test와 pytest가 둘 다 읽고 다시 써 본다
 - 실물 서보·카메라 테스트는 `uv run pytest --hardware -n 0`이다 (한 프로세스로만 돈다). 실물이 움직이므로 확인을 받은 뒤에만 돌린다.
 - 서보 첫 연결(찾기, 덤프, 통신 시간, ID 바꾸기): `uv run python -m horibot_servo ports|scan|dump|timing|set-id` ([docs/servo-setup.md](docs/servo-setup.md)). `timing`과 `set-id`는 서보에 값을 쓰므로(움직이지는 않는다) 확인을 받은 뒤 `--yes`로 돌린다.
 - 로봇 설정 확인과 값 적용: `cargo run -p horibot-controller -- settings|ports|apply` ([docs/servo-setup.md](docs/servo-setup.md#값-적용)). `apply --yes`는 서보 EEPROM에 쓰므로(움직이지는 않는다) 확인을 받은 뒤에 돌린다.
