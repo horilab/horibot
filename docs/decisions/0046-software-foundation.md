@@ -291,7 +291,7 @@ jenga/
 |---|---|---|---|---|
 | 모듈 사이 통신 | Zenoh 1.10.2 (Rust `zenoh`, Python `eclipse-zenoh`, 라우터 `zenohd`). 모든 조각을 같은 판으로 묶는다 | (조건) | Windows와 리눅스 arm64 휠이 있다. 이름 공간 설정과 사용자 이름별 접근 규칙이 있다 (공식 기본 설정 확인) | EPL-2.0 또는 Apache-2.0 |
 | 영상 (파이 → PC) | pyzmq 그대로. Zenoh로 합칠지는 11의 재기 7로 정한다 | 카메라 파이가 Zenoh로 직접. 영상 전용 방식(WebRTC 등)은 [0039](0039-camera-stream.md)에서 견줬다 | 0039에서 잰 길이다. 파이에서 PC까지는 카메라 모듈 안쪽이라 다른 모듈은 어느 쪽이든 상관없다. 원본이 약 295 Mbit/s라 받는 쪽마다 랜으로 받지 않고 PC에서 한 번 받아 나눠야 하는데, Zenoh로 보내도 PC의 라우터가 한 번 받아 나눠 준다. 그래서 재서 기준을 넘으면 통신 라이브러리를 Zenoh 하나로 합친다 | |
-| 메시지 정의 | horibot: schemars 1.2.3 → datamodel-code-generator 0.105.0. jenga: Pydantic 2.14 → json-schema-to-typescript 16.0.0, REST는 openapi-typescript 7.13 | protobuf, 언어마다 따로 | 0044와 같은 길. JSON이라 기록과 디버깅에서 바로 읽힌다. 작은 시험 뒤 굳힌다 (11의 재기 5) | MIT |
+| 메시지 정의 | horibot: schemars 1.2.3 → datamodel-code-generator 0.105.0. jenga: Pydantic 2.14 → json-schema-to-typescript 16.0.0, REST는 openapi-typescript 7.13 | protobuf, 언어마다 따로 | 0044와 같은 길. JSON이라 기록과 디버깅에서 바로 읽힌다. 작은 시험으로 굳혔다 (2026-11-30, 11의 재기 5 결과) | MIT |
 | 화면이 붙는 길 | FastAPI의 WebSocket | zenoh-ts 1.10.2 | zenoh-ts는 라우터에 플러그인이 더 들고 README에 WSS 설명이 없다. 백엔드는 어차피 있다 | |
 | 백엔드 | FastAPI 0.165, uvicorn 0.55 | (조건) | | MIT, BSD-3 |
 | 화면 | React 19.3, Vite 8.4, R3F 9.8(three 0.187), drei 10.7, zustand 5.1, Tailwind 4.3, shadcn/ui, pnpm | (조건) | | MIT (shadcn/ui는 확인 안 함) |
@@ -383,7 +383,7 @@ jenga/
 
 horibot (앞에서부터 기댄다):
 
-1. API 타입 크레이트와 정의 파일 내기 (재기 5 뒤).
+1. API 타입 크레이트와 정의 파일 내기 (설정은 11의 재기 5 결과).
 2. 컨트롤러 서비스: API 서버, 손님과 조종권, 이동·그리퍼·흐름 명령, 상태와 이벤트, 켜고 끄는 흐름, MCAP (0044).
 3. 클라이언트 크레이트, 로봇 모듈, 버스 패키지. 시뮬레이션에서 Python 스크립트가 버스로 팔을 움직이는 데까지.
 4. 컨트롤러에 계획만 받기, 지킴이 있는 직선, 움직임 프로필, 사람 확인 잠금. 기구학과 부딪힘 검사를 크레이트로 떼고, 로봇 모듈에 장면, 길 확인, 닿아도 되는 짝 (재기 2 뒤).
@@ -427,6 +427,14 @@ jenga (horibot 쪽을 어느 정도 마친 뒤):
 | 5. 메시지 도구 | 0044의 후보로 갈래가 있는 메시지 몇 개를 Rust, Python, TS로 만든다 | 예 메시지를 세 언어가 읽고 쓴다. 만든 타입이 읽을 만하다 | 다른 후보 (0044의 목록) |
 | 6. 영상 압축 부하 | 640×480 30장을 인식이 GPU를 쓰는 동안 압축해 쓴다 | 빠진 장 0, 코어 하나 아래 | GPU 압축 → 빠른 설정 → 장 수 줄이기 |
 | 7. 카메라 길: ZMQ와 Zenoh | 재기 4와 같은 날, 0039와 같은 조건(hori2 → PC, 640×480 30장, 10분)으로 지금의 ZMQ와 파이가 PC 라우터로 바로 보내는 Zenoh를 차례로 잰다. 시계 맞추기도 Zenoh의 묻고 답하기로 바꿔 같이 잰다. 시험 프로그램은 실물이 없는 PC에서 미리 만든다 | 0039의 기준: 파이 → PC에서 빠진 장 0, 99%가 한 장 간격(33 ms) 안이고 늘지 않음, 보내는 고리가 코어 하나의 50% 아래, 시계 오차 한도 1 ms 안. 다 넘으면 Zenoh 하나로 합친다 | ZMQ를 그대로 둔다 (통신 라이브러리가 둘이 된다) |
+
+재기 5 결과 (2026-11-30, 통과): 봉투(`{type, id, seq, t, body}`)와 갈래가 있는 메시지 일곱(관절 이동, 지킴이 있는 직선, 계획만 받기와 그 안의 목표 갈래, 멈춤, 답, 상태, 이상)을 Rust로 적어 정의 파일을 내고 Python과 TypeScript 타입을 뽑았다. 예 메시지 11개를 세 언어가 읽고 다시 써도 같았고, Python과 TypeScript가 쓴 것을 Rust가 다시 읽어도 같았다. 틀린 메시지 7개(없는 종류, 내용 빠짐, 길이 틀림, 칸 이름 오타, 없는 값, 종류와 내용이 안 맞음)는 Rust와 Python이 읽기에서 막고 TypeScript는 타입 검사에서 막았다. 굳힌 설정:
+
+- Rust: schemars는 `preserve_order`를 켠다 (칸 차례가 적은 차례 그대로). 봉투는 `#[serde(flatten)]`한 메시지 enum(`tag = "type", content = "body"`)이다. 갈래마다 `#[schemars(title = "…Msg")]`로 뽑힐 타입 이름을 주고, enum에 `#[schemars(extend("discriminator" = {"propertyName": "type"}))]`를 단다. 정의 파일을 낼 때 갈래 이름(`const`)에 같은 값의 `default`를 더한다. 이름이 없으면 Python 타입이 `Envelope1` ~ `Envelope7`로 나오고, 갈래 표시가 없으면 틀린 메시지 하나에 오류가 12 ~ 31개 나오며 엉뚱한 갈래를 짚었다 (붙이니 1 ~ 3개로 그 자리를 짚었다).
+- Python: datamodel-code-generator에 `--output-model-type pydantic_v2.BaseModel --target-python-version 3.12 --use-title-as-name --use-type-alias --collapse-root-models --use-default --use-annotated --use-standard-collections --use-union-operator --use-schema-description --use-field-description --formatters ruff-format --disable-timestamp`. 봉투는 타입 별칭이라 `TypeAdapter`로 읽고 쓴다. 뽑은 코드는 pyright 오류가 없다.
+- TypeScript: json-schema-to-typescript에 `--additionalProperties false` (없으면 칸 이름 오타가 타입 검사를 지난다). TypeScript는 타입만 있고 실행 중 검사는 받는 쪽(Rust, Python)이 한다. TypeScript는 90.0을 90으로 쓰고, Rust와 Python은 둘 다 읽는다.
+- jenga 쪽(Pydantic → TypeScript): 기본 설정에 `json_schema_serialization_defaults_required=True`를 두고(없으면 기본값이 있는 `type`이 없어도 되는 칸이 되어 TypeScript가 종류로 가르지 못한다), TypeScript를 뽑기 전에 정의 파일에서 칸의 `title`을 지운다 (없으면 칸마다 이름 붙은 타입이 생긴다). 길이가 정해진 배열은 tuple이 아니라 길이를 준 list로 적는다 (tuple은 `unknown`이 된다).
+- 의존성: schemars가 더하는 것은 순수 Rust 크레이트뿐이고(C 코드 없음), 파이 대상(`aarch64-unknown-linux-musl`)으로 빌드된다.
 
 재기 2에서 미리 알 것: jenga 0001의 대표 자세에는 그리퍼 몸통과 탑 2.0 mm, 위팔 뒷덮개와 탑 2.8 mm가 있다. 컨트롤러의 여유 3 mm(`data/robot.toml`)는 로봇 자신과 책상·벽에만 쓰고, 탑은 장면에서 물체마다 여유를 따로 둔다. 탑의 여유를 2 mm 아래로 둘 수 있는지는 인식 오차와 팔 오차를 놓고 따로 따져야 한다.
 

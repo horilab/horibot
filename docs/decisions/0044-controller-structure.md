@@ -75,7 +75,7 @@
 | 항목 | 언제 | 먼저 할 것 |
 |---|---|---|
 | 1. 켜고 끄는 흐름 | 펜던트(서비스) 전, 파이 끄기 명령과 같이. 그 전까지 조그는 순서 파일의 일어나기와 쉬러 가기를 쓴다 ([0043](0043-gamepad-jog.md)) | 지금 순서 파일 시험(`crates/controller/tests/scripts.rs`)의 쉬러 가기 자세들을 길 고르기 시험으로 옮긴다 |
-| 2. 메시지 | 메시지와 펜던트를 만들 때 ([0033](0033-planning-and-simulation.md)의 만드는 순서 4) | 뽑고 만드는 라이브러리 견주기 (허락 뒤). 후보 (2026-11-28 crates.io, PyPI, npm에서 판과 날짜만 봤다): Rust → 정의 파일은 schemars(1.2.3, 2026-10), 정의 파일 → Python은 datamodel-code-generator(0.104.0, 2026-11, pydantic, Python 3.11 이상), → TypeScript는 json-schema-to-typescript(16.0.0, 2026-08). 다른 길로 ts-rs(12.0.1, 2026-01), specta(1.0.5, 2026-11), typeshare(1.0.5, 2026-01). 다 2026년에 판이 나왔고, schemars가 내려받기가 가장 많다. 볼 것: 봉투의 `type`으로 갈리는 꼴을 그대로 옮기는지, 만든 타입이 읽기 쉬운지, 의존성 |
+| 2. 메시지 | 메시지와 펜던트를 만들 때 ([0033](0033-planning-and-simulation.md)의 만드는 순서 4) | 라이브러리는 작은 시험으로 골랐다 (2026-11-30): Rust → 정의 파일은 schemars 1.2.3, 정의 파일 → Python은 datamodel-code-generator 0.105.0, → TypeScript는 json-schema-to-typescript 16.0.0. 쓰는 설정은 [0046](0046-software-foundation.md)의 11 재기 5 결과에 있다 |
 | 3. 설정 | 메시지와 펜던트를 만들 때. 조그의 도구 끝점과 사람이 서는 쪽을 그때 옮긴다 | |
 | 4. 보정 | 조그의 도구 끝점(0043의 4)을 만들 때 모델 자리를 만들고, 캘리브레이션 전에 보정 결과를 넣는다 | |
 | 5. 카메라 | 펜던트 화면의 카메라, 손목 카메라 캘리브레이션 전 | 두 파이 시계 확인 |
