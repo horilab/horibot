@@ -19,6 +19,11 @@
 | | 파이에서 컬러를 RGB로 바꿔 보냄 | PC가 바꿀 일이 없다 | 1.5배 크고 파이 CPU를 쓴다 |
 | 시계 | 시계 맞추기 프로그램(NTP)으로 PC 시계를 파이에 맞춤 | 받는 프로그램이 할 일이 없다 | PC마다 설정해야 하고, Windows에서 얼마나 맞는지는 확인하지 않았다 |
 | | 받는 프로그램이 왕복으로 파이와 PC의 시계 차이를 잼 | 설정할 것이 없다. 오차를 같이 안다 (시험에서 0.5 ms 안) | 받는 프로그램에 시계 재기가 들어간다 |
+| 보내는 방식 (2026-11-30) | 압축 없이 그대로 zmq로 (위 형식) | 값이 그대로이고 늦음이 가장 짧다. 파이가 거의 일하지 않는다. 장 번호와 시각을 같이 싣는다 | 브라우저가 받지 못한다. 유선 랜이 넉넉해야 한다 |
+| | WebRTC | 브라우저가 바로 받는다. 망이 나쁘면 화질을 맞추고 늦음이 짧다. 로봇 쪽 글들이 브라우저로 볼 때 가장 많이 권한다 | 손실 압축이라 뎁스 값이 바뀐다. 연결 절차(시그널링)와 H.264 압축이 들어 복잡하다 |
+| | RTSP | IP 카메라의 표준이다 | 브라우저가 바로 받지 못한다. 손실 압축이다 |
+| | SRT | 인터넷처럼 불안한 망에 맞춘다 | 깨끗한 랜에서는 얻는 것이 없다. 손실 압축이다 |
+| | MJPEG (장마다 JPEG) | 가장 단순하다. 브라우저가 그림처럼 바로 띄운다 | 랜을 더 쓴다. 장이 쌓이면 늦는다 (가장 새 장만 보내 막는다). 손실 압축이다 |
 
 ## 결정
 
@@ -26,6 +31,10 @@
 - 머리에는 장 번호(뎁스, 컬러), 찍은 때, 파이가 받은 때, 보낸 때를 넣는다. 시각은 모두 파이 시계다. 찍은 때는 노출 가운데로, librealsense 전역 시각(`get_timestamp()`, 기본으로 켜져 있다)에서 `frame_timestamp − sensor_timestamp`(노출의 반)를 뺀 값이다.
 - PC는 0.25초마다 파이에 시각을 묻고(REQ/REP), 10초마다 가장 짧은 왕복을 골라 그 점들을 이은 선으로 PC 시각을 파이 시각으로 바꾼다. 오차 한도는 고른 왕복의 절반이다.
 - 640×480 30장은 카메라 → 파이에서 10분에 스무 장 남짓(0.1% 아래)이 빠지고, 가끔 같은 뎁스 장이 두 번 온다 (아래). 최신 장을 쓰는 비전에는 지장이 없어 그대로 쓴다. 받는 쪽은 장 번호로 빠진 장과 되풀이된 뎁스 장을 알아채 건너뛴다.
+- 영상이 가는 길은 둘이다 (2026-11-30). PC로 가는 본 길(인식, 카메라 캘리브레이션, 기록)은 위대로 압축 없이 보낸다. 사람이 보는 길(펜던트 화면의 미리보기, 폰, 나중의 셀 카메라 [0018](0018-camera-mounts.md))은 MJPEG로 가장 새 장만 보내는 것부터 하고, 미리보기는 갈아 끼울 수 있게 떼어 둔다.
+  - 사람이 보는 길은 펜던트 미리보기를 만들며 폰(와이파이)으로 잰다. 찍은 때부터 폰 화면까지 99%가 200 ms 안(아래 근거의 조그 어림)을 못 맞추거나, 집 밖에서 보는 길을 열면 WebRTC로 바꾼다.
+  - 본 길에서 랜이 모자라면(와이파이로 잇기, 카메라 더하기) 먼저 뎁스 무손실 압축(RVL, LZ4, zstd)을 우리 뎁스로 견주고, 컬러는 JPEG로 한다.
+  - 카메라 파이에서 PC까지를 zmq로 둘지 Zenoh로 합칠지는 [0046](0046-software-foundation.md)의 재기 7로 정한다 (검토 중인 안).
 
 ## 근거
 
@@ -51,6 +60,16 @@
 - 어디서 빠지는지 나누려고, 같은 프로그램을 받는 PC 없이(랜으로 아무것도 나가지 않게) 파이에서만 10분 더 돌렸다. 뎁스 14장, 컬러 11장이 빠지고 같은 뎁스 장이 3번 왔다. 보낼 때와 같은 꼴이라, 빠지는 것은 랜으로 보내는 일과 상관없는 USB 2의 640×480 30장 모드의 성질이다. 랜으로는 고칠 수 없고 선은 이미 정했으므로([0031](0031-wiring.md#d405-선)), 재기 전에 정한 길 가운데 남는 것은 그대로 쓰거나 장 수가 적은 모드를 쓰는 것이다. 지금 쓰임에는 모든 장이 필요하지 않아서 그대로 쓴다.
 - 압축하지 않아도 랜은 기가비트의 3분의 1쯤을 쓰고, 파이의 보내는 고리는 코어 하나의 6% 아래였다. 압축은 늦음과 파이의 일만 늘린다.
 - 시계는 왕복으로 0.5 ms 안에 맞았다. 파이 시계는 chrony가 고치는 시계라 한 직선에서 벗어날 수 있어서(640×480 시험의 10분 동안 최대 2.2 ms), 고른 점들을 꺾은선으로 잇는다.
+
+영상 방식을 다시 견준 것 (2026-11-30). 웹 검색의 요약만 봤고 원문은 열지 않았다. 숫자는 대부분 한 사람의 경험담이나 업체 자료다.
+
+- 영상 전용 방식(WebRTC, RTSP, SRT, MJPEG)은 좁고 불안한 망(인터넷, 와이파이)으로 사람이 볼 컬러 영상을 보내려고 손실 압축하고, 망 사정에 따라 화질을 바꾼다. 본 길은 유선 기가비트의 3분의 1만 써서 아낄 것이 없고, 손실 압축은 뎁스 값을 바꾼다.
+- 늦음은 방식보다 카메라, 버퍼, 설정에서 대부분 생긴다는 자료가 여럿이다. 한 분석은 720p에서 찍어서 보이기까지 약 30 ms, 그중 WebRTC 몫을 약 10 ms로 봤다. MJPEG는 사례마다 크게 달랐다 (2초 넘던 것이 WebRTC로 바꾸자 0.6 ~ 0.8초가 된 사례도, 아주 짧다는 사용자도 있다).
+- RealSense: 뎁스를 색으로 바꿔 영상 압축에 싣는 인텔 백서는 지원 쪽이 이제 권하지 않고 LZ4 같은 압축을 권한다. 인텔의 오픈소스 이더넷 프로젝트는 뎁스를 LZ4, 컬러를 JPEG로 보냈다. 예전 네트워크 도구(rs-server, RTSP)는 SDK 2.54.1에서 빠졌다. 이더넷 카메라 D555는 DDS로 보내고, 컬러는 H.264, 뎁스는 자체 압축(4:1, 9:1)이다 (무손실인지는 확인하지 못했다).
+- RVL(Microsoft)은 16비트 뎁스용 무손실 압축으로, 다른 무손실 방식과 비슷하거나 나은 압축률에 훨씬 빠르다고 한다. LZ4·zstd와 직접 견준 자료는 찾지 못했다.
+- 파이 4에는 H.264 하드웨어 인코더가 있다 (FFmpeg `h264_v4l2m2m`). Ubuntu에서는 그 모듈이 빠졌던 적이 있어 hori2에서 되는지는 직접 본다. 인코더는 yuv420p만 받아서 D405 컬러(YUYV)를 바꾸는 데 CPU가 든다. 파이 5에는 하드웨어 인코더가 없다.
+- 사람이 보는 길을 MJPEG부터 하는 까닭: 미리보기는 작게 줄인 영상이고 지금은 집 랜에서만 본다. 가장 새 장만 보내면 쌓여서 늦는 것을 막고, 연결 절차와 H.264 압축이 없어 hori2의 인코더를 따질 일도 없다. [0046](0046-software-foundation.md)의 카메라 모듈도 응용에 JPEG 미리보기를 낸다. 밖에서 볼 때는 망이 나빠도 화질을 맞추는 WebRTC가 맞다.
+- 출처: [로봇 영상을 보내는 다섯 방식 (Transitive Robotics)](https://www.transitiverobotics.com/blog/streaming-video-from-robots/), [WebRTC 늦음 분석 (Open Robotics)](https://discourse.openrobotics.org/t/where-does-latency-in-webrtc-video-streaming-come-from-an-analysis/54566), [MJPEG에서 WebRTC로 바꾼 사례](https://thomedw.github.io/blog/subsecond-glass-to-glass-latency), [인텔 오픈소스 이더넷](https://dev.intelrealsense.com/docs/open-source-ethernet-networking-for-intel-realsense-depth-cameras), [색으로 바꾸는 뎁스 압축](https://dev.realsenseai.com/?p=41316), [그 방법을 권하지 않는다는 지원 답변](https://support.realsenseai.com/hc/en-us/community/posts/4419463222931/comments/4419473341587), [rs-server가 빠졌다는 답변](https://support.realsenseai.com/hc/en-us/community/posts/28057444736275/comments/28058792502803), [D555](https://realsenseai.com/products/d555-poe/), [RVL 논문](https://www.microsoft.com/en-us/research/uploads/prod/2018/09/p100-wilson.pdf), [Ubuntu의 bcm2835-codec 버그](https://bugs.launchpad.net/ubuntu/+source/linux-raspi/+bug/1876259), [인코더의 yuv420p](https://github.com/jellyfin/jellyfin-ffmpeg/issues/310), [파이 5의 H.264 백서](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-010033-WP-1-H.264%20encoding%20performance%20on%20Raspberry%20Pi%205_series%20computers.pdf).
 
 ## 영향
 
