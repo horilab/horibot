@@ -27,8 +27,7 @@
     uv run python -m horibot_design.studies.jenga check           # 대표 자세를 설계 형상(placement)에 놓고 본 틈 (2분쯤)
     uv run python -m horibot_design.studies.jenga layers 3 3      # 층을 골라 빼기 (3층이 안 되는 까닭)
     uv run python -m horibot_design.studies.jenga layers 15 20 22 # 탑이 22층으로 자란 뒤의 15 ~ 20층
-    uv run python -m horibot_design.studies.jenga gauge           # 다이얼 게이지 받침을 놓는 자리와 재는 자세, 틈
-    uv run python -m horibot_design.studies.jenga oldgauge        # 옛 관절 시험대의 게이지 받침으로 재는 자리와 자세, 틈
+    uv run python -m horibot_design.studies.jenga oldgauge       # 옛 관절 시험대의 게이지 받침으로 재는 자리와 자세, 틈
     uv run python -m horibot_design.studies.jenga search [fine]   # 탑 자리와 방향 후보 훑기 (8분쯤, 결과는 build/jenga/)
     uv run python -m horibot_design.studies.jenga at 200 150 -7.5 # 탑 자리 (x mm, y mm, 돌림 °)를 바꿔 보기 (다른 명령도 같다)
 """
@@ -47,7 +46,6 @@ import numpy as np
 from build123d import Compound, Pos, Rot
 
 from horibot_design import placement as pl
-from horibot_design.parts import gauge_stand as gs
 from horibot_design.parts import gripper as gp
 from horibot_design.parts import joint_test as jt
 from horibot_design.parts.shapes import box, cyl_z, far_apart, solid
@@ -1071,134 +1069,6 @@ def print_layers(t: Tower, first: int, last: int, tower_layers: int | None = Non
 
 
 # ------------------------------------------------------------------------------------------------
-# 다이얼 게이지로 미는 자세의 높이 반복 정밀도 재기 (parts/gauge_stand.py의 받침)
-
-FINGER_TOUCH_H = (
-    75.0  # 미는 손가락의 윗면을 따로 잴 때 닿는 점 (플랜지 면에서, 손가락 줄기의 가운데쯤)
-)
-# 재는 자리: (이름, 블록의 자리, 미는 쪽). 층은 gauge_stand.LAYER(9층)다. 두 자세의 랙 집 윗면이 같은 높이라 받침 하나로 잰다.
-# 먼 쪽에서 미는 자세는 어깨의 버팀 토크가 정격의 0.71배로, 낮은 층(5층 0.72배)과 같은 크기다 (budget)
-GAUGE_SPOTS = (
-    ("책상 왼쪽 변: 9층 블록을 가까운 쪽에서 미는 자세", 0, 1, "left"),
-    ("책상 앞 변: 9층 블록을 먼 쪽에서 미는 자세", 0, -1, "front"),
-)
-
-
-@dataclass
-class GaugeSpot:
-    """재는 자리 하나: 받침을 놓는 자리와 팔의 자세들."""
-
-    origin: np.ndarray  # 게이지 줄기 축 밑의 책상 위 점 (베이스 좌표 [mm])
-    along: np.ndarray  # 받침의 x (도구 축 방향)
-    across: np.ndarray  # 받침의 y
-    face_up: np.ndarray  # 랙 집 윗면의 법선 (베이스 좌표)
-    poses: dict[str, np.ndarray]  # 자세 이름 → 관절 각
-
-    def place(self, shape: Compound) -> Compound:
-        """받침 좌표의 형상을 베이스 좌표로."""
-        T = np.eye(4)
-        T[:3, 0], T[:3, 1], T[:3, 2], T[:3, 3] = self.along, self.across, UP, self.origin
-        return solid(shape.moved(pl.location_of(T)))
-
-
-def gauge_spot(t: Tower, i: int, sign: int) -> GaugeSpot | None:
-    """9층 블록을 미는 자세(탑이 있을 때의 해)에서 게이지로 재는 자리. 재는 동안 탑은 치운다.
-
-    자세: "들어옴"(밀기 전 자리에서 UNDER 낮게), "밑"(재는 자리 밑), "재기"(랙 집 윗면이 바늘을 누른다),
-    "손가락 밑", "손가락 재기"(미는 손가락의 윗면을 같은 게이지로 따로 잰다)."""
-    layer = gs.LAYER
-    sc = Scenes(t)
-    h = arm(OPEN_PUSH, 0.0)
-    slot = sc.get(h, ("slot", layer, i), lambda: tower_prims(t, LAYERS, slot=(layer, i)))
-    for side in (1, -1):
-        targets = push_poses(t, layer, i, sign, side)
-        path = chain(h, [(slot, T) for T in targets], ("도구",))
-        if path is not None:
-            break
-    else:
-        return None
-    standoff, contact = targets[0], targets[1]
-    rot, origin = contact[:3, :3], contact[:3, 3] / MM
-    tool_z = -rot[:, 1]  # 도구 좌표의 z (손가락의 폭 방향)
-    zup = 1.0 if tool_z[2] > 0 else -1.0
-    touch = origin + rot @ np.array([0.0, -zup * gp.HOUSE_HW, gs.TOUCH_H])
-    finger = origin + rot @ np.array(
-        [OPEN_PUSH / 2 + gp.SHANK_U / 2, -zup * gp.FINGER_HW, FINGER_TOUCH_H]
-    )
-    along = rot[:, 2]
-    empty = scene_of(h, tower_prims(t, 0))
-
-    def moved(T: Mat, shift: np.ndarray) -> Mat:
-        out = T.copy()
-        out[:3, 3] += shift * MM
-        return out
-
-    down = np.array([0.0, 0.0, -gs.UNDER])
-    to_finger = touch - finger
-    steps = {
-        "들어옴": moved(standoff, down),
-        "밑": moved(contact, down),
-        "재기": contact,
-        "손가락 밑": moved(contact, to_finger + down),
-        "손가락 재기": moved(contact, to_finger),
-    }
-    poses: dict[str, np.ndarray] = {}
-    last = path[1]
-    for name, T in steps.items():
-        sols = free(h, empty, T)
-        if not sols:
-            return None
-        last = min(sols, key=lambda q: float(np.abs(q - last).max()))
-        poses[name] = last
-    return GaugeSpot(
-        np.array([touch[0], touch[1], 0.0]), along, np.cross(UP, along), zup * tool_z, poses
-    )
-
-
-def print_gauge(t: Tower) -> None:
-    """재는 자리마다 받침을 놓는 자리, 팔의 자세, 설계 형상으로 본 받침·게이지와의 틈."""
-    h = arm(OPEN_PUSH, 0.0)
-    print(
-        f"## 다이얼 게이지로 재는 자리: 탑 자리 ({t.x:.0f}, {t.y:.0f}), 재는 면 높이 {gs.TOP:.1f} mm (탑은 치운다)"
-    )
-    for name, i, sign, edge in GAUGE_SPOTS:
-        spot = gauge_spot(t, i, sign)
-        if spot is None:
-            print(f"- {name}: 자세 없음")
-            continue
-        stand = spot.place(gs.stand())
-        clamp = spot.place(gs.clamp_room(edge))
-        post = spot.origin + spot.along * sum(gs.POST_X) / 2
-        tilt = math.degrees(math.acos(float(np.clip(spot.face_up[2], -1.0, 1.0))))
-        print(f"- {name}")
-        print(
-            f"  - 게이지 줄기 축 ({spot.origin[0]:.1f}, {spot.origin[1]:.1f}) mm, 받침의 x(기둥 쪽) "
-            f"({spot.along[0]:.0f}, {spot.along[1]:.0f}), y(옆 발 쪽) ({spot.across[0]:.0f}, {spot.across[1]:.0f}), "
-            f"기둥 가운데 ({post[0]:.1f}, {post[1]:.1f}) | 책상 변까지: 왼쪽 {DESK_Y[1] - spot.origin[1]:.1f}, "
-            f"앞 {DESK_X[1] - spot.origin[0]:.1f} mm"
-        )
-        print(f"  - 재는 면(랙 집 윗면)의 법선이 연직에서 {tilt:.2f}° (게이지 줄기는 연직이다)")
-        for pose, q in spot.poses.items():
-            pressed = gs.PRELOAD if "재기" in pose else 0.0
-            parts = {k: spot.place(v) for k, v in gs.gauge(pressed=pressed).items()}
-            needle = parts.pop("바늘")
-            to_stand, _, low = real_gaps(q, OPEN_PUSH, [stand])
-            to_clamp, _, _ = real_gaps(q, OPEN_PUSH, [clamp])
-            to_gauge, _, _ = real_gaps(q, OPEN_PUSH, list(parts.values()))
-            to_needle, _, _ = real_gaps(q, OPEN_PUSH, [needle])
-            hold = h.torque(q)
-
-            def show(gap: tuple[float, str]) -> str:
-                return "12 넘음" if gap[0] > 1e8 else f"{gap[0]:.1f} ({gap[1]})"
-
-            print(
-                f"  - {pose}: q = [{' '.join(f'{v / DEG:.1f}' for v in q)}] | 받침 {show(to_stand)}, "
-                f"클램프 자리 {show(to_clamp)}, 줄기·눈금판 {show(to_gauge)}, 바늘 {show(to_needle)}, "
-                f"책상 {low[0]:.1f} | "
-                f"버팀 토크 / 정격 {hold[1:].max():.2f}"
-            )
-
-
 # 옛 관절 시험대의 게이지 받침 (parts/joint_test.gauge_bracket, 2026-11-10에 뽑아 둔 것)으로 재기 (2026-11-29).
 # 받침 좌표: x가 위(책상 면 x = X_DESK), y가 책상 가장자리(y = EDGE_Y)에서 안쪽, z가 가장자리를 따라. 세로 게이지 줄기
 # 축이 y = 0, z = 0이다. 기둥과 옆 집게는 +z 쪽에 있어서, 그리퍼는 -z 쪽에서 들어와 도구 축이 +z를 보고, 손가락은
@@ -1210,6 +1080,9 @@ OLD_GAUGE_CLAMP_TOP = (
 )  # 세로 집게 윗면 (책상 위)
 OLD_GAUGE_STEM_END = OLD_GAUGE_CLAMP_TOP - jt.GAUGE_STEM_L  # 줄기를 끝까지 꽂았을 때 줄기 끝
 OLD_GAUGE_TIP = OLD_GAUGE_STEM_END - jt.GAUGE_TIP  # 안 눌린 바늘 끝
+OLD_GAUGE_DIAL_D = 57.0  # 다이얼 게이지 Mitutoyo 2046A의 눈금판 지름 (미츠토요 자료)
+# 바늘이 닿는 점의 도구 좌표 H (플랜지 면에서): 랙 집 윗면의 평평한 띠(바닥판 윗면 ~ 밑 모서리를 깎기 시작하는 곳)의 가운데
+OLD_GAUGE_TOUCH_H = (gp.H_FRONT + gp.H_BOTTOM - gp.TUB_CHAMFER) / 2
 # 클램프를 물 수 있는 변은 앞 변과 로봇의 오른쪽 변이다. 로봇의 왼쪽 변(사람이 로봇을 볼 때 오른쪽)은 옆판이 상판 끝까지
 # 올라와 물 자리가 없다 (2026-11-29 사진).
 # 받침은 앞 변 한 자리에 한 번만 물고, 같은 재는 점을 팔꿈치를 꺾는 쪽이 다른 두 팔 모양으로 누른다 (2026-11-29).
@@ -1261,7 +1134,7 @@ class OldGaugeSpot:
         dial = top + 6.0
         return {
             "줄기": cyl_z(jt.GAUGE_STEM_D / 2, end, top, x, y),
-            "눈금판": cyl_z(gs.DIAL_D / 2, dial, dial + gs.DIAL_D, x, y),
+            "눈금판": cyl_z(OLD_GAUGE_DIAL_D / 2, dial, dial + OLD_GAUGE_DIAL_D, x, y),
             "바늘": cyl_z(2.5, OLD_GAUGE_TIP + pressed, end, x, y),
         }
 
@@ -1281,7 +1154,7 @@ def old_gauge_spot(t: Tower, edge: str, s: float, elbow: int) -> OldGaugeSpot | 
     for xs in (1, -1):
         x_t = xs * np.cross(Z, d)
         zup = 1.0 if (-np.cross(d, x_t))[2] > 0 else -1.0
-        tool = (0.0, gs.TOUCH_H, zup * gp.HOUSE_HW)
+        tool = (0.0, OLD_GAUGE_TOUCH_H, zup * gp.HOUSE_HW)
         targets = [flange_pose(touch + sh, x_t, d, tool) for sh in shifts]
         measure = [q for q in free(h, scene, targets[-1]) if q[2] * elbow > 0]
         if not measure:
@@ -1432,7 +1305,6 @@ def main() -> None:
         "wait": lambda: print_wait(t),
         "budget": lambda: print_budget(t),
         "check": lambda: print_check(t),
-        "gauge": lambda: print_gauge(t),
         "oldgauge": lambda: print_old_gauge(t),
     }
     commands[args[0] if args else "at"]()

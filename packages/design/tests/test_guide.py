@@ -453,7 +453,6 @@ def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
     assert "/*@CSS@*/" not in page and "/*@JS@*/" not in page and "<title>작업 안내</title>" in page
     catalog = json.loads((tmp_path / "data" / "catalog.json").read_text(encoding="utf-8"))
     assert [g["id"] for g in catalog["guides"]] == [
-        prints.JENGA_TEST.id,
         d405_tie.GUIDE.id,
         base_pi.GUIDE.id,
         forearm.GUIDE.id,
@@ -477,14 +476,6 @@ def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
     forearm_json = json.loads((tmp_path / "data/guides/forearm.json").read_text(encoding="utf-8"))
     printed = [it for it in forearm_json["items"].values() if it["kind"] == "printed"]
     assert printed and all(it["plates"][0][0] == prints.ARM.id for it in printed)
-    # 젠가 시험 블록 출력: 판 둘에 게이지 받침과 두 프리셋의 블록이 든다
-    jenga = json.loads((tmp_path / "data/guides/jenga-test-print.json").read_text(encoding="utf-8"))
-    jenga_files = {part["file"] for s in jenga["steps"] for part in s["plate"]["parts"]}
-    assert {
-        "gauge_stand.stl",
-        "jenga_block_strength.stl",
-        "jenga_block_standard.stl",
-    } <= jenga_files
     # 출력 안내: 판의 부품마다 3D로 볼 형상이 있다 (지금 설계 코드로 뽑는 방향에 놓아 만든다)
     pr = json.loads((tmp_path / "data/guides/arm-print.json").read_text(encoding="utf-8"))
     parts = [part for s in pr["steps"] for part in s["plate"]["parts"]]
@@ -505,7 +496,7 @@ def test_site_passes_its_selftest_in_a_headless_browser(tmp_path: Path) -> None:
     if not report["three"]:
         pytest.skip("three.js를 받지 못했다 (인터넷)")
     assert selftest.problems(report) == []
-    plates = sum(len(print_json(pg)["steps"]) for pg in (prints.JENGA_TEST, prints.ARM))
+    plates = len(print_json(prints.ARM)["steps"])
     guides = (d405_tie, base_pi, forearm, wrist_join, j1_base)
     steps = sum(len(g.STEPS) for g in guides) + plates
     assert sum(g["steps"] for g in report["guides"]) == steps

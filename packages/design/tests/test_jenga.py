@@ -5,7 +5,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from horibot_design.parts import gauge_stand as gs
 from horibot_design.parts import gripper as gp
 from horibot_design.parts import jenga as jb
 from horibot_design.printcheck import air_walls, mid_layer_levels, overhangs, wall_settings
@@ -24,15 +23,12 @@ def test_blocks_print_flat_without_support() -> None:
         assert over.flat < 1.0, (name, over.flat)  # 수평으로 걸치는 면이 없다
         assert not mid_layer_levels(shape, up), name
         assert not [a for a in air_walls(shape, up, wall_settings(preset)) if a.blocking], name
-        assert color == "white" and preset in ("strength", "standard")
-    # 시험 블록 첫 출력분: 두 프리셋 여섯 개씩, 얇은 것과 세로 홈 하나씩. 검정 조각 구멍 블록은 뽑지 않는다
+        assert color == "white" and preset == "standard"
+    # 처음 15개 (0045): 블록 13개와 한 층 얇은 블록 둘
     assert {name: v[3:] for name, v in printed.items()} == {
-        "jenga_block_strength": ("strength", 6),
-        "jenga_block_standard": ("standard", 6),
-        "jenga_block_thin": ("strength", 1),
-        "jenga_block_grooves": ("strength", 1),
+        "jenga_block": ("standard", 13),
+        "jenga_block_thin": ("standard", 2),
     }
-    assert set(jb.candidates()) == {"jenga_block_holes"}
 
 
 def test_block_outline_and_thin_block() -> None:
@@ -41,6 +37,16 @@ def test_block_outline_and_thin_block() -> None:
     assert jb.block(jb.THIN).bounding_box().size.Z == pytest.approx(17.8, abs=1e-6)
     # 한 층 얇은 블록도 수평면이 층 경계에 있다
     assert round(jb.THIN / 0.2) * 0.2 == pytest.approx(jb.THIN)
+
+
+def test_end_faces_have_four_grooves_with_different_spacing() -> None:
+    """양 끝면의 세로 홈 넷 (0045): 간격이 서로 달라 D405의 두 눈 영상에서 옆 줄을 같은 줄로 짝짓지 않는다."""
+    gaps = np.round(np.diff(jb.END_MARK_Y), 6)
+    assert len(gaps) == 3 and len(set(gaps)) == 3
+    w, d = jb.GROOVE
+    cut = jb.block(ends=False).volume - jb.block().volume
+    # 홈 여덟이 끝면을 위아래로 지난다 (깎은 모서리에서는 덜 판다)
+    assert cut == pytest.approx(8 * w * d * (jb.THICK - 2 * jb.EDGE), rel=0.05)
 
 
 @pytest.mark.slow
@@ -116,56 +122,3 @@ def test_layer_three_is_skipped_because_the_gripper_body_meets_the_desk() -> Non
     assert jg.SKIP_LAYERS == 3
     assert jg.BLOCK_T * 2.5 - gp.HOUSE_HL < jg.DESK_GAP
     assert jg.BLOCK_T * 3.5 - gp.HOUSE_HL > jg.DESK_GAP + 10.0
-
-
-@pytest.mark.slow
-def test_gauge_stand_prints_and_holds_the_gauge() -> None:
-    printed = gs.printed()
-    assert set(gs.LABELS) == set(printed)
-    shape, up, _color, preset, _n = printed["gauge_stand"]
-    assert shape.is_valid and len(shape.solids()) == 1
-    over = overhangs(shape, up)
-    assert over.total < 30.0 and over.largest < 10.0  # 줄기 구멍의 지붕과 누름 나사 구멍뿐이다
-    assert not mid_layer_levels(shape, up)
-    assert not [a for a in air_walls(shape, up, wall_settings(preset)) if a.blocking]
-    bb = shape.bounding_box()
-    assert max(bb.size.X, bb.size.Z) < 250.0  # 눕혀 뽑는 판 안
-    # 게이지: 목이 팔 윗면에 닿으면 바늘이 움직임의 가운데쯤 눌리고, 줄기를 올려 0까지 줄일 수 있다
-    lo, hi = gs.preload_range()
-    assert lo <= 0.0 < hi <= gs.STROKE / 2
-    assert gs.UNDER - gs.PRELOAD >= 3.0  # 낮게 들어올 때 바늘 끝이 랙 집 위로 뜬다
-    assert gs.ARM_Z[0] - gs.TOP > 10.0  # 팔이 랙 집 윗면 위로 뜬다
-    screw = gs.set_screw()
-    assert screw["나사가 플라스틱에 물리는 길이"] > 6.0
-    assert 0.5 < screw["다 조였을 때 나사 머리와 팔 끝 면 사이"] < 3.0
-    fit = gs.clamp_fit()
-    assert fit["책상과 밑판을 문 두께 (다 벌린 틈 약 60)"] <= gs.CLAMP_OPEN - 10.0
-    assert fit["앞 변: 위 턱 끝(변에서 50)과 기둥 밑의 살 사이"] > 5.0
-
-
-@pytest.mark.slow
-def test_gauge_spots_match_the_stand_and_clear_the_arm() -> None:
-    """두 재는 자리: 책상 변까지의 거리가 받침의 값과 같고, 설계 형상의 팔이 받침과 게이지에서 5 mm 넘게 떨어진다."""
-    t = jg.TOWER
-    edges = {}
-    for _name, i, sign, edge in jg.GAUGE_SPOTS:
-        spot = jg.gauge_spot(t, i, sign)
-        assert spot is not None
-        assert spot.face_up == pytest.approx(
-            (0.0, 0.0, 1.0), abs=1e-9
-        )  # 재는 면이 수평이라 게이지 방향과 맞는다
-        edges[edge] = (jg.DESK_X[1] - spot.origin[0], jg.DESK_Y[1] - spot.origin[1])
-        stand = spot.place(gs.stand())
-        for pose, q in spot.poses.items():
-            pressed = gs.PRELOAD if "재기" in pose else 0.0
-            parts = {k: spot.place(v) for k, v in gs.gauge(pressed=pressed).items()}
-            needle = parts.pop("바늘")
-            near, _, _ = jg.real_gaps(q, jg.OPEN_PUSH, [stand, *parts.values()])
-            assert near[0] > 5.0, (edge, pose, near)
-            touch, _, _ = jg.real_gaps(q, jg.OPEN_PUSH, [needle])
-            want = 0.0 if "재기" in pose else (gs.UNDER - gs.PRELOAD if "밑" in pose else None)
-            if want is not None:
-                assert touch[0] == pytest.approx(want, abs=0.05), (edge, pose, touch)
-                assert ("손가락" in touch[1]) == ("손가락" in pose), (edge, pose, touch)
-    assert edges["front"][0] == pytest.approx(gs.EDGE_FRONT, abs=0.2)
-    assert edges["left"][1] == pytest.approx(gs.EDGE_LEFT, abs=0.2)

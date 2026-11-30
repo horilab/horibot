@@ -10,7 +10,8 @@
 2026-11-24에 끝났다. 첫 관절(first_joint, 11-18)과 손목 끝(wrist_end, 11-19), ST-3120 혼 자리(st3120_horn, 11-21)와
 그 출력 안내(prints.FIRST_JOINT, WRIST_END, ST3120_COUPON)는 2026-11-25에 뺐다: 아티팩트 한 판에 파일이 511개까지라
 팔 안내 셋을 더할 자리를 냈다. 팔은 2026-11-28에 다 조립했고, 젠가 시험 블록 출력을 더할 자리를 내려고 J1 영점
-(j1_zero), 어깨(j2_shoulder), 위팔(upper_arm)을 2026-11-29에 뺐다.
+(j1_zero), 어깨(j2_shoulder), 위팔(upper_arm)을 2026-11-29에 뺐다. 젠가 시험 블록 출력(묶음 jenga-test)은 뽑지
+않게 되어 뺐다 (2026-11-30). 조립 안내가 쓰지 않는 단순한 출력(젠가 블록 등)은 사이트에 출력 안내를 두지 않는다.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from horibot_design.guide.guides import (
 from horibot_design.guide.model import Guide, PrintGuide
 
 ALL: tuple[Guide | PrintGuide, ...] = (
-    prints.JENGA_TEST,
     d405_tie.GUIDE,
     base_pi.GUIDE,
     forearm.GUIDE,

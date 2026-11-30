@@ -438,12 +438,9 @@ def _mesh(shape: Compound) -> dict:
     }
 
 
-BLOCK_MARKS: jb.Marks = "ends"  # 제안하는 블록: 양 끝면에만 세로 홈 (parts/jenga.py의 END_MARK_Y)
-
-
 def block_mesh() -> dict:
     """블록 설계 형상의 삼각형 (밑면 가운데가 원점, mm)과, 펜으로 칠한 홈을 보일 검은 띠 [가운데 xyz, 크기 xyz]."""
-    verts, tris = jb.block(marks=BLOCK_MARKS).tessellate(0.05, 0.25)
+    verts, tris = jb.block().tessellate(0.05, 0.25)
     w, d = jb.GROOVE
     ink = [
         [s * (jb.LENGTH / 2 - d + 0.05), y, jb.THICK / 2, 0.1, w, jb.THICK - 2 * jb.EDGE]

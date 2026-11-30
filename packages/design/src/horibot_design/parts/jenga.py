@@ -12,7 +12,8 @@
 - 모서리: 열두 모서리를 0.8 mm 깎는다. 첫 층이 퍼진 턱이 쌓임을 띄우지 않고, 손에 거칠지 않고, 블록 사이의
   경계가 그늘로 보이고, 미는 손가락이 들어가는 입구가 넓어진다.
 - 얇은 블록: 한 층(0.2 mm) 얇게 뽑은 것. 섞으면 탑에서 눌리지 않는 헐거운 블록이 생긴다.
-- 비전용 자리 (후보, 시험 블록으로 견준다): 옆면의 세로 홈(같은 색의 그늘) 또는 검정 조각을 꽂는 구멍.
+- 비전: 양 끝면에만 얕은 세로 홈 넷을 내고, 사용자가 홈만 펜으로 칠한다 (0045). 밀기 직전에 D405가 끝면까지
+  거리를 잰다.
 
     uv run python -m horibot_design.parts.jenga
 """
@@ -21,13 +22,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import Literal
 
 import numpy as np
 from build123d import Compound, Cone, Pos, Rot, chamfer
 
 from horibot_design.parts import gripper as gp
-from horibot_design.parts.shapes import box, cyl_x, cyl_y, cyl_z, solid
+from horibot_design.parts.shapes import box, cyl_z, solid
 from horibot_design.printcheck import (
     BOTTOM_T,
     INFILL,
@@ -50,26 +50,10 @@ SLOT_C = SLOT_HL - SLOT_HW  # 끝 둥근 벽의 가운데 (x = ±SLOT_C)
 LIP_T = gp.BOX_LIP_T  # 입구의 곧은 깊이 3.0
 RISE = gp.BOX_CAVITY_R - gp.BOX_LIP_R  # 원뿔이 넓어지는 양 3.2 (45°)
 DEPTH = gp.BOX_HOLE_DEPTH  # 12.0
-# 비전용 자리 (후보)
-MARK_X = (
-    -29.0,
-    -17.0,
-    -6.5,
-    9.0,
-    20.0,
-    31.0,
-)  # 긴 옆면의 자리: 간격이 서로 달라 두 눈 영상에서 헷갈리지 않는다
-MARK_Y = (-6.0, 4.5)  # 끝면의 자리
-# 끝면에만 내는 세로 홈 넷 (제안, 2026-11-29): 사용자가 홈만 펜으로 칠한다. 끝면은 탑 안에서 다른 블록에 닿지 않고,
-# 밀기 직전에 D405가 보는 면이다. 간격(3.5, 5.5, 6.0)이 서로 달라 두 눈 영상에서 줄을 헷갈리지 않는다
+# 끝면에만 내는 세로 홈 넷 (0045): 사용자가 홈만 펜으로 칠한다. 끝면은 탑 안에서 다른 블록에 닿지 않고, 밀기 직전에
+# D405가 보는 면이다. 간격(3.5, 5.5, 6.0)이 서로 달라 두 눈 영상에서 줄을 헷갈리지 않는다
 END_MARK_Y = (-8.0, -4.5, 1.0, 7.0)
 GROOVE = (1.2, 0.4)  # 세로 홈의 폭과 깊이
-PEG_HOLE = (
-    2.6,
-    3.0,
-)  # 검정 조각 구멍의 지름과 깊이 (0019의 글자 핀 구멍과 같은 지름. 가로 구멍이라 시험편으로 맞춘다)
-PEG_Z = 9.0  # 구멍의 높이 (블록 두께의 가운데)
-Marks = Literal["none", "grooves", "holes", "ends"]
 # 0.20mm Standard의 껍데기 두께 [mm]: 벽 2겹, 윗면 5층, 아랫면 3층, 채움 15% (스튜디오 프리셋의 값으로 알고 있다. 잘라서 확인한다)
 STANDARD_WALL = 0.84
 STANDARD_INFILL = 0.15 / 0.25 * INFILL
@@ -88,40 +72,19 @@ def slot(top: float) -> Compound:
     return solid(cut)
 
 
-def block(thick: float = THICK, width: float = WIDTH, marks: Marks = "none") -> Compound:
-    """블록 하나. 밑면이 z = 0, 가운데가 원점 위다."""
+def block(thick: float = THICK, width: float = WIDTH, ends: bool = True) -> Compound:
+    """블록 하나. 밑면이 z = 0, 가운데가 원점 위다. ends가 거짓이면 끝면의 세로 홈을 내지 않는다 (견줌용)."""
     hx, hy = LENGTH / 2, width / 2
     body = box(-hx, hx, -hy, hy, 0.0, thick)
     body = solid(chamfer(body.edges(), EDGE))
     body = solid(body - slot(thick))
-    if marks == "grooves":
-        w, d = GROOVE
-        for x in MARK_X:
-            for s in (1, -1):
-                body = solid(
-                    body - box(x - w / 2, x + w / 2, s * hy - d, s * hy + d, -1, thick + 1)
-                )
-        for y in MARK_Y:
-            for s in (1, -1):
-                body = solid(
-                    body - box(s * hx - d, s * hx + d, y - w / 2, y + w / 2, -1, thick + 1)
-                )
-    elif marks == "ends":
+    if ends:
         w, d = GROOVE
         for y in END_MARK_Y:
             for s in (1, -1):
                 body = solid(
                     body - box(s * hx - d, s * hx + d, y - w / 2, y + w / 2, -1, thick + 1)
                 )
-    elif marks == "holes":
-        r, depth = PEG_HOLE[0] / 2, PEG_HOLE[1]
-        for x in MARK_X[1::2]:
-            for s in (1, -1):
-                y0, y1 = sorted((s * hy, s * (hy - depth)))
-                body = solid(body - cyl_y(r, y0, y1, x, PEG_Z))
-        for s in (1, -1):
-            x0, x1 = sorted((s * hx, s * (hx - depth)))
-            body = solid(body - cyl_x(r, x0, x1, MARK_Y[0] * s, PEG_Z))
     if not body.is_valid or len(body.solids()) != 1:
         raise RuntimeError("블록 형상이 깨졌다")
     return body
@@ -200,34 +163,22 @@ def standard_mass_g(shape: Compound) -> float:
     return SOLID * (shell + STANDARD_INFILL * (shape.volume - shell))
 
 
-# 시험 블록 첫 출력분의 이름 → 한글 이름. 검정 조각 구멍 블록(block(marks="holes"))은 후보로 형상만 두고 뽑지 않는다
 LABELS = {
-    "jenga_block_strength": "젠가 시험 블록 (Strength)",
-    "jenga_block_standard": "젠가 시험 블록 (Standard)",
-    "jenga_block_thin": "젠가 시험 블록 (한 층 얇은 것, Strength)",
-    "jenga_block_grooves": "젠가 시험 블록 (옆면 세로 홈, Strength)",
+    "jenga_block": "젠가 블록",
+    "jenga_block_thin": "젠가 블록 (한 층 얇은 것)",
 }
 UP = (0.0, 0.0, 1.0)
 
 
 def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str, int]]:
-    """시험 블록 첫 출력분 (모두 흰색): 무게가 다른 두 프리셋을 여섯 개씩, 얇은 블록과 세로 홈 블록을 하나씩.
+    """처음 15개 (0045): 블록 13개와 한 층(0.2 mm) 얇은 블록 둘. 모두 흰색 0.20mm Standard이고 끝면에 세로 홈이 있다.
 
-    - 얇은 블록은 Strength다: Strength 블록 사이에 섞어 두께 0.2 mm의 차이만 본다.
-    - 세로 홈 블록도 Strength다: 벽이 여섯 겹이라 속이 비치지 않아, 민무늬 Strength 블록과 견주면 홈의 몫만 남는다
-      (Standard는 벽이 두 겹이라 흰색에 속 채움이 비칠 수 있고, 그것은 민무늬 Standard 블록으로 본다).
-    45개의 수와 프리셋은 시험 블록으로 정한 뒤 고친다."""
+    따로 만든 시험 블록이 아니라 곧 탑에 쓸 블록이다. 이것으로 미끄러지는 각과 손 느낌, 홈으로 집기, 작은 탑에서
+    밀고 빼기와 서보 부하(얇은 블록이 헐거운 블록이 된다), D405 깊이를 본 뒤 나머지 30개를 뽑는다."""
     return {
-        "jenga_block_strength": (block(), UP, "white", "strength", 6),
-        "jenga_block_standard": (block(), UP, "white", "standard", 6),
-        "jenga_block_thin": (block(THIN), UP, "white", "strength", 1),
-        "jenga_block_grooves": (block(marks="grooves"), UP, "white", "strength", 1),
+        "jenga_block": (block(), UP, "white", "standard", 13),
+        "jenga_block_thin": (block(THIN), UP, "white", "standard", 2),
     }
-
-
-def candidates() -> dict[str, Compound]:
-    """뽑지 않고 형상만 둔 후보."""
-    return {"jenga_block_holes": block(marks="holes")}
 
 
 def report() -> None:
@@ -247,9 +198,6 @@ def report() -> None:
         print(f"    층 가운데에 걸친 수평면: {mid_layer_levels(shape, up) or '없음'}")
     count = sum(v[4] for v in made.values())
     print(f"  모두 {count}개, 무게 어림 {total:.0f} g (Standard의 식은 잰 값으로 맞추지 않았다)")
-    for name, shape in candidates().items():
-        over = overhangs(shape, UP)
-        print(f"  후보 {name} (뽑지 않는다): 걸침 {over.total:.0f} mm² (수평 {over.flat:.0f})")
     print("\n".join(air_wall_lines({k: v[:4] for k, v in made.items()})))
     print("손가락 끝과 홈:")
     for name, value in fit().items():
