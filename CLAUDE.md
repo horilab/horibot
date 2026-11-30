@@ -68,7 +68,8 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo test --workspace`
 - 팔 설계 검토와 3D 페이지 ([0029](docs/decisions/0029-joint-parts.md)):
-  - `uv run python -m horibot_design.parts.wrist` (첫 관절: 겹침, 틈, 무게, 걸침, 층 가운데에 걸친 수평면, 공중에 뽑히는 벽 선, 옆 홈에 너트가 들어가는 길), `... parts.shoulder` (어깨), `... parts.base` (J1), `... parts.flange` (J6 플랜지), `... parts.camera_mount` (D405 받침), `... parts.gripper` (평행 그리퍼, [0030](docs/decisions/0030-parallel-gripper.md)), `... parts.links` (링크)
+  - `uv run python -m horibot_design.parts.wrist` (첫 관절: 겹침, 틈, 무게, 걸침, 층 가운데에 걸친 수평면, 공중에 뽑히는 벽 선, 옆 홈에 너트가 들어가는 길), `... parts.shoulder` (어깨), `... parts.base` (J1), `... parts.flange` (J6 플랜지), `... parts.camera_mount` (D405 받침), `... parts.gripper` (평행 그리퍼, [0030](docs/decisions/0030-parallel-gripper.md)), `... parts.links` (링크), `... parts.wrist_rest` (손목 받침, [0037](docs/decisions/0037-rest-pose.md))
+  - `uv run python -m horibot_design.studies.wrist_rest` (손목 받침을 쉬는 자세의 팔 밑에 놓고 틈, 깜빡 두고 켰을 때, 올린 높이마다 받는 힘을 본다. 몇 분 걸린다)
   - `uv run python -m horibot_design.placement [q1 … q6 (°)]` (부품을 운동학의 관절 각대로 팔 좌표에 놓고 겹침과 틈을 본다)
   - `uv run python -m horibot_design.studies.clamp_plate` (허브 판이 베어링 안쪽 링을 누르는 힘), `... studies.error_budget` (오차 예산)
   - `uv run python -m horibot_design.studies.ur_arm [compare|zone|lengths|view|calib|accel 60]` (팔 전체: 쌓임과 무게, UR3e와 같은 자세 시험, 주 작업 영역, 링크 길이 후보, D405 화면, 손목 카메라의 캘리브레이션 자세, 관절의 가속 상한)

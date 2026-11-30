@@ -1,18 +1,40 @@
 {
  "name": "jenga-blocks-1",
- "made": "2026-11-30T11:06:16",
+ "made": "2026-11-30T14:16:40",
  "studio": "02.09.01.70",
  "profiles": "02.09.00.81",
  "bed_type": "Textured PEI Plate",
  "plates": [
   {
-   "file": "01-white-6ec169.3mf",
-   "image": "01-white-6ec169.png",
+   "file": "01-white-b57e96.3mf",
+   "image": "01-white-b57e96.png",
    "color": "white",
    "preset": "0.20mm Standard @BBL X1C",
-   "minutes": 277,
-   "grams": 190.3,
+   "minutes": 306,
+   "grams": 205.7,
    "parts": [
+    {
+     "file": "wrist_rest_base.stl",
+     "label": "손목 받침 몸통",
+     "module": "wrist_rest",
+     "count": 1,
+     "sha": "4efaac99ed33",
+     "height_mm": 35.0,
+     "base_mm2": 1925,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "wrist_rest_saddle.stl",
+     "label": "손목 받침 안장",
+     "module": "wrist_rest",
+     "count": 1,
+     "sha": "86e3f908f5f3",
+     "height_mm": 33.0,
+     "base_mm2": 150,
+     "overhang_mm2": 0,
+     "slender": false
+    },
     {
      "file": "jenga_block.stl",
      "label": "젠가 블록",
@@ -33,6 +55,17 @@
      "height_mm": 17.8,
      "base_mm2": 1718,
      "overhang_mm2": 58,
+     "slender": false
+    },
+    {
+     "file": "wrist_rest_wheel.stl",
+     "label": "손목 받침 바퀴",
+     "module": "wrist_rest",
+     "count": 1,
+     "sha": "71ff55004973",
+     "height_mm": 6.0,
+     "base_mm2": 339,
+     "overhang_mm2": 0,
      "slender": false
     }
    ]
