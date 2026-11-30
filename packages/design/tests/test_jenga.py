@@ -24,7 +24,7 @@ def test_blocks_print_flat_without_support() -> None:
         assert not mid_layer_levels(shape, up), name
         assert not [a for a in air_walls(shape, up, wall_settings(preset)) if a.blocking], name
         assert color == "white" and preset == "standard"
-    # 처음 15개 (0045): 블록 13개와 한 층 얇은 블록 둘
+    # 처음 15개 (jenga 0001): 블록 13개와 한 층 얇은 블록 둘
     assert {name: v[3:] for name, v in printed.items()} == {
         "jenga_block": ("standard", 13),
         "jenga_block_thin": ("standard", 2),
@@ -40,7 +40,7 @@ def test_block_outline_and_thin_block() -> None:
 
 
 def test_end_faces_have_four_grooves_with_different_spacing() -> None:
-    """양 끝면의 세로 홈 넷 (0045): 간격이 서로 달라 D405의 두 눈 영상에서 옆 줄을 같은 줄로 짝짓지 않는다."""
+    """양 끝면의 세로 홈 넷 (jenga 0001): 간격이 서로 달라 D405의 두 눈 영상에서 옆 줄을 같은 줄로 짝짓지 않는다."""
     gaps = np.round(np.diff(jb.END_MARK_Y), 6)
     assert len(gaps) == 3 and len(set(gaps)) == 3
     w, d = jb.GROOVE

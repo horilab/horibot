@@ -1,6 +1,6 @@
 # 소프트웨어
 
-결정 기록: 값의 형식과 생성 흐름 [0006](decisions/0006-data-and-pipeline.md), 레포 구조 [0007](decisions/0007-repo-structure.md), 개발 환경과 패키지 [0008](decisions/0008-environment-and-packages.md), 제어 구조 [0009](decisions/0009-control-architecture.md), 시험 기록과 데이터 넘기기 [0022](decisions/0022-records-and-sync.md), 로봇 컨트롤러와 응용의 경계 [0023](decisions/0023-robot-controller.md), 서보 버스 [0024](decisions/0024-servo-bus.md), 컨트롤러 자리와 하드웨어 연결 [0025](decisions/0025-controller-on-pi.md), 파이의 실행 환경·배포·기록 [0026](decisions/0026-pi-runtime-deploy-records.md), 실행 루프 [0032](decisions/0032-run-loop.md), 경로 계획과 시뮬레이션 [0033](decisions/0033-planning-and-simulation.md), 영점 명령과 시험 순서 실행 [0034](decisions/0034-first-power-tools.md).
+결정 기록: 값의 형식과 생성 흐름 [0006](decisions/0006-data-and-pipeline.md), 레포 구조 [0007](decisions/0007-repo-structure.md), 개발 환경과 패키지 [0008](decisions/0008-environment-and-packages.md), 제어 구조 [0009](decisions/0009-control-architecture.md), 시험 기록과 데이터 넘기기 [0022](decisions/0022-records-and-sync.md), 로봇 컨트롤러와 응용의 경계 [0023](decisions/0023-robot-controller.md), 서보 버스 [0024](decisions/0024-servo-bus.md), 컨트롤러 자리와 하드웨어 연결 [0025](decisions/0025-controller-on-pi.md), 파이의 실행 환경·배포·기록 [0026](decisions/0026-pi-runtime-deploy-records.md), 실행 루프 [0032](decisions/0032-run-loop.md), 경로 계획과 시뮬레이션 [0033](decisions/0033-planning-and-simulation.md), 영점 명령과 시험 순서 실행 [0034](decisions/0034-first-power-tools.md), 컨트롤러 구조의 빈 곳 [0044](decisions/0044-controller-structure.md), horibot과 응용 레포의 소프트웨어 바탕 [0046](decisions/0046-software-foundation.md).
 
 ## 하나의 치수 값에서 모든 결과물을
 
@@ -25,7 +25,7 @@
 
 ## 레포 구조
 
-맨 위는 언어 도구별로 나눈다: Rust 크레이트는 `crates/`, Python 패키지는 `packages/`, 펜던트 화면은 `pendant/`, 응용은 `apps/`, 파이에 올리는 것은 `pi/`다. 폴더 구조, 지금 있는 폴더, 이름, 의존 방향은 [0007](decisions/0007-repo-structure.md)에 있다. 의존 방향은 문서에만 두지 않고 테스트(`tests/test_structure.py`)와 ruff로 막는다.
+맨 위는 언어 도구별로 나눈다: Rust 크레이트는 `crates/`, Python 패키지는 `packages/`, 펜던트 화면은 `pendant/`, 파이에 올리는 것은 `pi/`다. 응용은 응용 레포에 있다 ([0040](decisions/0040-github-organization.md)). 폴더 구조, 지금 있는 폴더, 이름, 의존 방향은 [0007](decisions/0007-repo-structure.md)에 있다. 의존 방향은 문서에만 두지 않고 테스트(`tests/test_structure.py`)와 ruff로 막는다.
 
 ## 설계 도구
 
@@ -45,7 +45,9 @@
 ## 제어 구조
 
 ```
-[응용: 작업 순서, 비전]                                    PC
+[응용 모듈: 게임, 인식, 정책 …]                    PC, 응용 레포
+     │  Zenoh (PC 안)
+[로봇 모듈 (Rust)]  명령 임대, 장면(바깥 물체)과 물체 검사      PC, horibot
      │  이동 명령 ↓  ↑ 상태, 이벤트 (컨트롤러 API, WSS)
 [컨트롤러 (Rust)]                                          컨트롤러 파이
  ├─ API 서버, 조종권, 펜던트 화면
@@ -56,7 +58,7 @@
                           └─ 시뮬레이션: MuJoCo 시뮬레이션 서버 (PC, TCP)
 ```
 
-- 응용은 이동 명령을 보내고, 컨트롤러가 IK와 블렌드로 관절 궤적을 만들어 실행 루프가 일정한 주기로 실행한다. 응용은 상대가 시뮬레이션인지 실물인지 모른다. 경계, API, 조종권, 펜던트는 [0023](decisions/0023-robot-controller.md), 실행 루프와 안전은 [0009](decisions/0009-control-architecture.md)에 있다.
+- 응용은 로봇 모듈을 거쳐 이동 명령을 보내고, 컨트롤러가 IK와 블렌드로 관절 궤적을 만들어 실행 루프가 일정한 주기로 실행한다. 응용은 상대가 시뮬레이션인지 실물인지 모른다. 경계, API, 조종권, 펜던트는 [0023](decisions/0023-robot-controller.md), 실행 루프와 안전은 [0009](decisions/0009-control-architecture.md), 로봇 모듈, 버스, 응용 레포와의 경계는 [0046](decisions/0046-software-foundation.md)에 있다.
 - 컨트롤러가 늘 도는 서비스가 될 때의 속 층(손님 → 조종권 → 동작 층 → 실행 루프)은 [0023](decisions/0023-robot-controller.md)의 9에, 그 빈 곳(켜고 끄는 흐름, 메시지 정의, 설정의 자리, 로봇 모델, 카메라, 기록)은 [0044](decisions/0044-controller-structure.md)에 있다. 새 기능은 이 층 어디에 들어가는지와 나중에 누가 같이 쓰는지부터 정한다.
 - 관절은 이름으로 부르고, 단위는 rad와 s다. 서보 값과 rad 사이 변환은 관절 층에서만 한다 (실물과 시뮬레이션이 같이 쓴다).
 - 컨트롤러는 Rust로 짜고(`crates/controller`, 서보 버스는 `crates/servo`) 로봇 옆 컨트롤러 파이에서 돈다. 개발과 시뮬레이션은 PC에서 같은 프로그램으로 한다 ([0025](decisions/0025-controller-on-pi.md)). 로봇 설정과 부딪힘 검사의 형상은 data/에서만 읽는다.
@@ -66,20 +68,20 @@
 
 ### 산업용 컨트롤러와 견주기
 
-이 레포에서 "경로 계획"은 두 뜻으로 쓰인다. 하나는 컨트롤러 안의 IK, 이동 명령, 시간 매기기다 ([0033](decisions/0033-planning-and-simulation.md)). 다른 하나는 응용이 하는, 바깥 물체를 피해 가는 길 찾기다 ([0023](decisions/0023-robot-controller.md#1-경계)). 아래 표는 앞의 것을 궤적 생성, 뒤의 것을 경로 계획이라 부른다. 산업용 쪽 사실과 출처는 [controller-research.md](controller-research.md#1-산업용-컨트롤러)에 있다.
+이 레포에서 "경로 계획"은 두 뜻으로 쓰인다. 하나는 컨트롤러 안의 IK, 이동 명령, 시간 매기기다 ([0033](decisions/0033-planning-and-simulation.md)). 다른 하나는 바깥 물체를 피해 가는 길 찾기로, 응용이 길 후보를 내고 로봇 모듈의 장면이 물체와 견준다 ([0023](decisions/0023-robot-controller.md#1-경계), [0046](decisions/0046-software-foundation.md)). 아래 표는 앞의 것을 궤적 생성, 뒤의 것을 경로 계획이라 부른다. 산업용 쪽 사실과 출처는 [controller-research.md](controller-research.md#1-산업용-컨트롤러)에 있다.
 
 | 항목 | 산업용 (UR, ABB, FANUC, KUKA) | 호리봇 | 같은가, 다른 까닭 |
 |---|---|---|---|
 | 응용과 컨트롤러 | 응용은 이동 명령을 보내고, IK, 블렌드, 한계, 안전은 컨트롤러가 한다 | 같게 나눈다. 응용은 PC, 컨트롤러는 로봇 옆 파이에서 돈다 | 같다 ([0023](decisions/0023-robot-controller.md)) |
-| 경로 계획 | 사람이 점을 찍거나 PC가 한다. UR도 제어 상자와 따로인 계산 모듈(AI Accelerator)이 계획한 관절 궤적을 로봇에 넘긴다 | 응용이 한다. 컨트롤러는 피해 가지 않는다 | 같다 ([0023](decisions/0023-robot-controller.md#1-경계)) |
+| 경로 계획 | 사람이 점을 찍거나 PC가 한다. UR도 제어 상자와 따로인 계산 모듈(AI Accelerator)이 계획한 관절 궤적을 로봇에 넘긴다 | 응용이 길 후보를 내고, PC의 로봇 모듈이 장면의 바깥 물체와 견준다. 컨트롤러는 피해 가지 않는다 | 같다. 셀의 물체를 보는 층을 응용마다 짜지 않게 horibot이 낸다 ([0023](decisions/0023-robot-controller.md#1-경계), [0046](decisions/0046-software-foundation.md)) |
 | 궤적 생성 | 컨트롤러가 IK, 이동 명령(관절, 직선, 원호), 블렌드, 시간 매기기를 한다 | 컨트롤러(Rust)가 한다. 관절 이동, 직선 이동, 조그는 있고, 블렌드는 프로그램 재생과 같이 만든다 | 같다 ([0033](decisions/0033-planning-and-simulation.md)). 블렌드는 산업용처럼 일정한 속도까지는 노리지 않는다 ([0023](decisions/0023-robot-controller.md#하드웨어가-정하는-한계)) |
-| 움직이기 전 부딪힘 검사 | PC의 시뮬레이션(ABB RobotStudio 등)에서 미리 본다 | 컨트롤러가 궤적 전체를 자기 충돌(베이스와 파이 포함)과 안전 평면(책상, 벽)으로 검사해, 닿으면 시작하지 않는다 | 다르다. 부딪힌 뒤 알아채는 것이 어림이고 펜던트로 PC 없이 움직여서, 닿기 전에 모든 명령이 지나는 컨트롤러에서 거른다 ([0009](decisions/0009-control-architecture.md#근거)) |
+| 움직이기 전 부딪힘 검사 | PC의 시뮬레이션(ABB RobotStudio 등)에서 미리 본다 | 컨트롤러가 궤적 전체를 자기 충돌(베이스와 파이 포함)과 안전 평면(책상, 벽)으로 검사해, 닿으면 시작하지 않는다. 바깥 물체는 로봇 모듈이 같은 검사 코드로 먼저 본다 | 다르다. 부딪힌 뒤 알아채는 것이 어림이고 펜던트로 PC 없이 움직여서, 닿기 전에 모든 명령이 지나는 컨트롤러에서 거른다 ([0009](decisions/0009-control-architecture.md#근거)) |
 | 움직이는 중 감시 | 인증된 안전 장치(UR은 기능마다 PLd, 범주 3)가 도구와 팔 일부를 공, 캡슐 같은 단순한 모양으로 평면과 구역에 견준다. UR은 한계 앞에서 미리 느려진다 | 컨트롤러 소프트웨어가 한다. 궤적은 시작 전에 검사했고, 실행 중에는 한계와 서보 상태를 본다. 조그는 가까워지면 느려지다 그 앞에서 멈춘다. 형상은 팔과 베이스 부품 전체의 볼록 조각이다 | 다르다. 안전 인증 수준의 장치가 없다 ([0023](decisions/0023-robot-controller.md#하드웨어가-정하는-한계)). 손목 틈이 2 ~ 9 mm라 단순한 모양으로는 헛경보가 난다 ([0041](decisions/0041-collision-checking.md)) |
 | 부딪힌 뒤 멈추기 | 관절 토크가 예상과 다르면 알아채고 멈춘다. ABB는 뒤로 물러나 누르는 힘을 푼다 | 서보가 읽는 부하로 큰 충돌만 잡는다 | 다르다. 서보가 정하는 한계다 ([0023](decisions/0023-robot-controller.md#하드웨어가-정하는-한계)) |
 | 정지 | 관절 브레이크가 팔을 잡으므로 전원을 끊어 멈추기(Cat 0, 1)도 쓴다 | 감속해 토크를 켠 채 버틴다 (Cat 2). 최종 수단인 서보 전원 차단에서는 팔이 떨어진다. 끌 때는 쉬는 자세에 얹는다 | 다르다. 서보에 브레이크가 없다 ([0023](decisions/0023-robot-controller.md#7-브레이크가-없는-팔의-정지), [0037](decisions/0037-rest-pose.md)) |
 | 조종권과 펜던트 | 한 번에 한 쪽만 조종한다. 수동 모드는 3단 인에이블 스위치를 누르는 동안만 움직인다 | 조종권은 같다. 펜던트(폰과 PC 화면, 게임패드)에는 실제 비상정지 버튼과 인에이블 스위치가 없어서, 누르는 동안만 움직이고 명령이 끊기면 멈춘다 | 조종권은 같고 펜던트는 다르다 ([0023](decisions/0023-robot-controller.md#3-조종권과-모드)) |
 | 시뮬레이터 | 같은 컨트롤러 프로그램을 하나 더 띄우고, 응용은 같은 인터페이스로 붙는다 (URSim) | 같은 컨트롤러가 서보 버스 자리에 시뮬레이션을 붙여 돈다 | 같다 ([0033](decisions/0033-planning-and-simulation.md)) |
-| PC가 궤적을 흘려보내기 | 된다 (UR 외부 제어, ABB EGM, KUKA RSI, FANUC Stream Motion). 센서가 고리 안에 있을 때만 쓰라고 한다 | 아직 없다. 시각 서보가 필요할 때 더한다 | 같은 방침이다 ([0023](decisions/0023-robot-controller.md#2-api)) |
+| PC가 궤적을 흘려보내기 | 된다 (UR 외부 제어, ABB EGM, KUKA RSI, FANUC Stream Motion). 센서가 고리 안에 있을 때만 쓰라고 한다 | 흐름 목표로 둔다 (응용의 3층 정책). 조그와 같은 길로 한계, 부딪힘 지킴이, 수명을 지나고, 로봇 모듈이 목표마다 바깥 물체와 견준다 | 같은 방침이다 ([0023](decisions/0023-robot-controller.md#2-api), [0046](decisions/0046-software-foundation.md)) |
 
 힘 제어와 안전 인증 수준의 정지는 하지 않고, 손으로 끌어 가르치기는 어렵다. 서보가 정하는 한계다 ([0023](decisions/0023-robot-controller.md#하드웨어가-정하는-한계)).
 
@@ -93,7 +95,7 @@
 
 - 컨트롤러는 컨트롤러 파이에서 돈다. 그래서 PC가 꺼져 있어도 폰·게임패드로 로봇을 쓸 수 있고, PC 부하가 실행 루프에 닿지 않는다 ([0025](decisions/0025-controller-on-pi.md)). 파이는 로봇을 쓸 때만 켜고, 안 쓸 때는 멀티탭까지 끈다 ([0026](decisions/0026-pi-runtime-deploy-records.md)). 서보와 카메라는 USB 컨트롤러를 나누려고 다른 파이에 꽂는다. 파이는 라즈베리파이 4B다.
 - 개발할 때는 어댑터를 PC에 꽂고(5 m USB 2) 같은 컨트롤러를 PC에서 돌려도 된다. 맨 서보 확인이 그렇다.
-- 카메라 파이는 D405 영상을 압축 없이 PC로 보내는 일만 하고([0039](decisions/0039-camera-stream.md)), 켜지면 자동으로 실행된다. D405는 얇은 선이라 USB 2로 잡힌다 ([0031](decisions/0031-wiring.md#d405-선)).
+- 카메라 파이는 D405 영상을 압축 없이 PC로 보내는 일만 하고([0039](decisions/0039-camera-stream.md)), 켜지면 자동으로 실행된다. PC에서는 카메라 모듈이 한 번 받아 Zenoh로 나눠 준다 ([0046](decisions/0046-software-foundation.md)). D405는 얇은 선이라 USB 2로 잡힌다 ([0031](decisions/0031-wiring.md#d405-선)).
 - 펜던트: 게임패드는 컨트롤러 파이에 꽂고, 안드로이드 폰과 PC 브라우저는 집 랜으로 컨트롤러의 웹 화면에 들어간다 ([0023](decisions/0023-robot-controller.md)).
 - 경로 계획(IK, 궤적, 조그)은 처음부터 컨트롤러 안에 있다 ([0033](decisions/0033-planning-and-simulation.md)).
 
@@ -130,12 +132,13 @@
 | IK | 컨트롤러는 직접 짠 닫힌 해 (Rust, [0033](decisions/0033-planning-and-simulation.md)). 설계 검토와 그 대조 시험은 EAIK (해석적, 가능한 해를 전부 준다) |
 | 궤적 (컨트롤러) | rsruckig (순수 Rust). 직선 이동의 시간 매기기는 직접 짠다 (0033) |
 | 서보 | 컨트롤러는 Rust로 직접 짠 서보 버스(`crates/servo`, [0024](decisions/0024-servo-bus.md)), 시리얼은 serialport. Feetech ftservo-python-sdk는 Python 기준 구현에만 |
-| 영상 전송 | pyzmq |
+| 영상 전송 (카메라 파이 → PC) | pyzmq |
+| 모듈 사이 통신 (PC 안) | Zenoh ([0046](decisions/0046-software-foundation.md)의 7) |
 | 카메라 (파이) | pyrealsense2 (PyPI 공식 휠, uv의 Python 3.12, [0026](decisions/0026-pi-runtime-deploy-records.md)) |
 
 - 버전과 고른 이유는 [0008](decisions/0008-environment-and-packages.md)에 있다.
 - EAIK 1.2.2는 Windows에서 동작을 확인했다 (2026-11-07, Python 3.12, 예제 6축 모델): 축 배치만 넣으면 구조를 알아서 판별했다 (구형 손목 예제, UR5e 치수의 UR형). 목표 50개를 모두 풀고, 목표마다 가능한 해를 전부(2~8개) 줬다. 한 번에 약 10 µs.
-- React(R3F) 화면은 펜던트 화면으로, 컨트롤러가 HTTPS로 준다 ([0023](decisions/0023-robot-controller.md)). 관절 조그, 티칭, 실물 상태를 3D로 보는 디지털 트윈, 카메라 화면 같은 것이다. 같은 URDF와 메쉬(glTF)를 불러와서, 치수 값 하나에서 나온 결과물을 그대로 쓴다.
+- React(R3F) 화면은 펜던트 화면으로, 컨트롤러가 HTTPS로 준다 ([0023](decisions/0023-robot-controller.md)). 응용 화면(젠가의 트윈과 조작)은 응용 레포에 따로 있고, 같은 프론트 스택을 쓰되 코드는 나누지 않는다 ([0046](decisions/0046-software-foundation.md)). 관절 조그, 티칭, 실물 상태를 3D로 보는 디지털 트윈, 카메라 화면 같은 것이다. 같은 URDF와 메쉬(glTF)를 불러와서, 치수 값 하나에서 나온 결과물을 그대로 쓴다.
 
 ## 구현할 때 알아 둘 것
 

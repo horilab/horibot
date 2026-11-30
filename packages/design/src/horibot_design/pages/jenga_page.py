@@ -1,4 +1,4 @@
-"""젠가 3D 페이지: 책상 위의 탑과 집는 자리, 팔이 블록을 집고, 쌓고, 보고, 밀고, 빼고, 탑 위에 놓는 자세 (0045).
+"""젠가 3D 페이지: 책상 위의 탑과 집는 자리, 팔이 블록을 집고, 쌓고, 보고, 밀고, 빼고, 탑 위에 놓는 자세 (jenga 0001).
 
 틀 jenga_page.html의 __DATA__ 자리에 데이터를 넣는다. 팔 형상은 팔 전체 페이지(arm_page.arm_variant)와 같은 검토
 모델이고, 자세는 젠가 검토(studies/jenga.py)가 푼 관절 각이다. 블록은 설계 형상(parts/jenga.py)을 삼각형으로 나눠
@@ -35,14 +35,14 @@ from horibot_design.studies import ur_arm
 from horibot_design.studies import ur_compare as uc
 from horibot_design.studies.packaging import DEG, MM, Z
 
-WAIT_DEG = (-90.0, 5.0, 0.0, 200.0, 90.0, 0.0)  # 사람 차례의 대기 자세 (0045)
+WAIT_DEG = (-90.0, 5.0, 0.0, 200.0, 90.0, 0.0)  # 사람 차례의 대기 자세 (jenga 0001)
 PICK = (170.0, -165.0, 20.0)  # 집는 블록의 자리 x, y [mm]와 돌아간 각 [°] (집는 자리 안의 보기)
 LOOSE = (
     (115.0, -120.0, 90.0),
     (225.0, -120.0, 90.0),
     (170.0, -215.0, 0.0),
 )  # 집는 자리에 놓인 다른 블록
-PICK_ZONE = ((100.0, 240.0), (-235.0, -95.0))  # 집는 자리 x, y 범위 [mm] (0045)
+PICK_ZONE = ((100.0, 240.0), (-235.0, -95.0))  # 집는 자리 x, y 범위 [mm] (jenga 0001)
 GROOVE_OPEN = round(2 * jb.grasp_x(), 1)  # 홈을 잡은 열림 폭 (10 mm)
 HOLD_OPEN = jb.THICK  # 나온 끝의 위아래를 문 열림 폭
 

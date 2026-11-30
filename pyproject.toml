@@ -52,7 +52,7 @@ ignore = ["E501", "RUF001", "RUF002", "RUF003"]
 # 서보에 직접 닿는 모듈은 servo 패키지에서만 부른다. 편집기에서 바로 보이게 하려는 것이고,
 # 경계 규칙 전체는 tests/test_structure.py가 본다 (docs/decisions/0007-repo-structure.md).
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"horibot_servo".msg = "서보에 직접 명령하는 코드는 servo 패키지에만 둔다. 컨트롤러 클라이언트를 쓴다 (0007)"
+"horibot_servo".msg = "서보에 직접 명령하는 코드는 servo 패키지에만 둔다. 컨트롤러를 거친다 (0007)"
 "serial".msg = "서보 포트는 servo 패키지만 연다 (0007)"
 "scservo_sdk".msg = "서보 SDK는 servo 패키지만 쓴다 (0007)"
 

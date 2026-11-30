@@ -23,30 +23,45 @@ from tools import sync
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 패키지마다 불러와도 되는 다른 horibot 패키지. 아직 없는 패키지(client)도 미리 적어 둔다.
-# 새 패키지는 여기에 규칙을 먼저 넣어야 테스트가 통과한다.
+# 패키지마다 불러와도 되는 다른 horibot 패키지. 아직 없는 패키지(bus, camera-calibration)도 미리 적어 둔다
+# (0046). 새 패키지는 여기에 규칙을 먼저 넣어야 테스트가 통과한다. 응용은 응용 레포에 있고, 그 레포의 구조
+# 검사가 응용의 import를 본다 (0040).
 ALLOWED_INTERNAL: dict[str, set[str]] = {
     "horibot_design": set(),
     "horibot_servo": set(),
     "horibot_camera": set(),
-    "horibot_client": set(),
+    "horibot_bus": set(),
     "horibot_sim": {"horibot_camera"},
+    "horibot_camera_calibration": {"horibot_bus", "horibot_camera"},
 }
-
-# 응용(apps/)은 모두 같은 규칙이다. 로봇 안쪽을 부르지 않아야 다른 레포로 옮길 수 있다.
-APP_ALLOWED_INTERNAL = {"horibot_client", "horibot_camera"}
 
 # 서보에 직접 닿는 모듈. servo 패키지 밖에서 부르면 안전 검사를 건너뛰는 길이 생긴다 (0009).
 SERVO_ACCESS = {"horibot_servo", "serial", "scservo_sdk"}
 
-# 따로 설치되는 패키지(파이, 다른 레포, 별도 환경)와, 그 패키지가 불러오면 안 되는 무거운 라이브러리
-LIGHT_PACKAGES = ("horibot_servo", "horibot_camera", "horibot_client")
+# 따로 설치되는 패키지(파이, 응용 레포, 별도 환경)와, 그 패키지가 불러오면 안 되는 무거운 라이브러리
+LIGHT_PACKAGES = ("horibot_servo", "horibot_camera", "horibot_bus", "horibot_camera_calibration")
 HEAVY_LIBRARIES = {"build123d", "OCP", "bd_warehouse", "ocp_vscode", "mujoco", "mink", "eaik"}
 
-# Rust 크레이트마다 부를 수 있는 다른 horibot 크레이트. 새 크레이트는 여기에 규칙을 먼저 넣어야 테스트가 통과한다.
+# Rust 크레이트마다 부를 수 있는 다른 horibot 크레이트. 아직 없는 크레이트(0046)도 미리 적어 둔다. 로봇 모듈은
+# 컨트롤러를 부르지 않고 떼어 낸 기구학과 부딪힘 검사만 쓴다. 새 크레이트는 여기에 규칙을 먼저 넣어야 테스트가 통과한다.
 CRATE_ALLOWED_INTERNAL: dict[str, set[str]] = {
     "horibot-servo": set(),
-    "horibot-controller": {"horibot-servo"},
+    "horibot-api": set(),
+    "horibot-kinematics": set(),
+    "horibot-collision": {"horibot-kinematics"},
+    "horibot-client": {"horibot-api"},
+    "horibot-controller": {
+        "horibot-servo",
+        "horibot-api",
+        "horibot-kinematics",
+        "horibot-collision",
+    },
+    "horibot-robot-module": {
+        "horibot-api",
+        "horibot-client",
+        "horibot-kinematics",
+        "horibot-collision",
+    },
     "horibot-bench": {"horibot-servo", "horibot-controller"},
 }
 
@@ -71,9 +86,8 @@ def _projects(folder: str) -> dict[str, Path]:
 
 
 PACKAGES = _projects("packages")
-APPS = _projects("apps")
-PROJECTS = PACKAGES | APPS
-INDEPENDENT = sorted([p for p in LIGHT_PACKAGES if p in PACKAGES] + list(APPS))
+PROJECTS = PACKAGES
+INDEPENDENT = sorted(p for p in LIGHT_PACKAGES if p in PACKAGES)
 
 
 def _top_level_imports(path: Path) -> set[str]:
@@ -174,7 +188,7 @@ def test_project_imports(name: str) -> None:
 
 @pytest.mark.parametrize("name", sorted(PROJECTS))
 def test_internal_imports_follow_dependency_direction(name: str) -> None:
-    allowed = (APP_ALLOWED_INTERNAL if name in APPS else ALLOWED_INTERNAL[name]) | {name}
+    allowed = ALLOWED_INTERNAL[name] | {name}
     for path in _source_files(name):
         internal = {n for n in _top_level_imports(path) if n.startswith("horibot_")}
         assert internal <= allowed, f"{path.relative_to(ROOT)}: {sorted(internal - allowed)}"
