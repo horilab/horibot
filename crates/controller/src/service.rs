@@ -47,6 +47,7 @@ use crate::rt;
 use crate::server::{self, Inbound, Info, LoopSide, Report, Sample};
 use crate::settings::{GRIPPER_NAME, JOINT_NAMES, Settings};
 use crate::system::{self, LoopStats, LoopThread};
+use crate::tls;
 use crate::upkeep::{self, Probes, Upkeep};
 
 /// 조그의 홈 버튼이 홈 자세로 가는 빠르기 (실행 루프의 한계에 곱한다. 일어나기, 쉬러 가기와 같다)
@@ -108,6 +109,8 @@ pub struct Config<B> {
     pub upkeep: UpkeepSetup,
     /// 펜던트 화면 파일의 폴더 (0048의 9). 없으면 API만 연다
     pub pendant: Option<PathBuf>,
+    /// API와 화면을 HTTPS로도 낸다 (0048의 7, `serve --tls`). 열지 못했으면 살필 것에 올린다
+    pub https: tls::Setup,
 }
 
 /// 카메라 파이를 끄고 꺼지기를 지켜본다 (상한을 받는다): 결과와 사람이 읽는 글 ([`system::power_off_camera`]).
@@ -211,6 +214,7 @@ impl Service {
             power_off,
             upkeep: upkeep_setup,
             pendant,
+            https,
         } = config;
         let address = listener
             .local_addr()
@@ -252,6 +256,10 @@ impl Service {
             boot,
             probes.clone(),
         ));
+        // 인증서를 읽으면 API 스레드가 알린다
+        if let tls::Setup::Failed(why) = &https {
+            upkeep.https(tls::Standing::Failed(why.clone()));
+        }
         // 기록: 폴더는 기록 스레드가 시계를 기다린 뒤 연다 (0026의 5). 그동안에도 API와 제어는 돈다. 남은 공간이
         // 모자라 열지 못해도 서비스는 띄운다 (제어는 그대로 돈다)
         let (records, recorder) = match &records_setup {
@@ -361,7 +369,15 @@ impl Service {
                 // API 서버가 멈추면(오류나 패닉도) 서비스도 끝낸다: 손님이 붙을 길도, 끊김을 알릴 길도 없다
                 let _quit = QuitOnDrop(api_quit);
                 system::avoid_loop_cpu();
-                server::run(listener, info, api_side, records, Some(api_upkeep), pendant)
+                server::run(
+                    listener,
+                    info,
+                    api_side,
+                    records,
+                    Some(api_upkeep),
+                    pendant,
+                    https,
+                )
             });
         let api = match api {
             Ok(api) => api,

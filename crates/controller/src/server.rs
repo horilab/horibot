@@ -1,9 +1,11 @@
 //! API 서버 (docs/decisions/0047-controller-service.md의 1, 3, 4, 0023의 4): 손님(명령 줄 도구, 펜던트 화면, 로봇
-//! 모듈, 시험)이 웹소켓으로 붙는다. 주소는 `ws://<컴퓨터>:5700/api`다 ([`DEFAULT_PORT`], [`PATH`]). TLS는 펜던트
-//! 만드는 차례 3에서 얹는다.
+//! 모듈, 시험)이 웹소켓으로 붙는다. 주소는 `ws://<컴퓨터>:5700/api`다 ([`DEFAULT_PORT`], [`PATH`]). 인증서가 있으면
+//! 같은 것을 HTTPS로도 낸다 (`wss://<집 안 이름>/api`, [`crate::tls`], 0048의 7).
 //!
 //! - 같은 포트의 나머지 길에서는 펜던트 화면 파일을 낸다 (0048의 8, [`pendant_files`]): 미리 눌러 둔 gzip 파일을
 //!   받는 쪽에 맞춰 내고, 이름에 해시가 든 파일은 오래 기억하게, 나머지(`index.html`, 모양 목록)는 기억하지 않게 낸다.
+//! - 출처 검사 (0048의 7, [`origin_allowed`]): 브라우저가 연 웹소켓은 이 서버가 낸 화면에서 연 것만 받는다. 출처가
+//!   없는 손님(명령 줄 도구, 로봇 모듈)은 브라우저가 아니라 그대로 받는다.
 //!
 //! - tokio 실행기 하나가 API 스레드에서 돈다. 실행 루프와는 길이를 정한 줄로만 주고받는다 ([`link`]): 실행 루프는
 //!   넣고 꺼내기만 하고, 이쪽은 줄을 잠들어 기다리지 않고 [`POLL`]마다 들여다본다 (실행 루프가 깨우는 데 들지
@@ -23,7 +25,7 @@
 //!   인사하고 닫힌 것을 넣는다. 상태와 핑은 넣지 않는다 (관절 값은 실행 루프가 박자마다 넣는다).
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,12 +35,14 @@ use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::connect_info::Connected;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State as Extract};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::IncomingStream;
 use chrono::Local;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
@@ -48,7 +52,7 @@ use horibot_api::{
     Pose as ApiPose, ReasonKind, RecordsStatus, Reply, ReplyCode, State, StepSize, Subscribe,
     ToController, compatible,
 };
-use tokio::sync::{mpsc as tmpsc, oneshot, watch};
+use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::time::MissedTickBehavior;
 use tower_http::services::ServeDir;
 
@@ -58,6 +62,7 @@ use crate::kinematics::{Kinematics, Pose, quaternion};
 use crate::record;
 use crate::recorder::{Entry, Records, SessionChange};
 use crate::settings::GRIPPER_IDS;
+use crate::tls;
 use crate::upkeep::Upkeep;
 
 /// API 서버의 기본 포트 (시뮬레이션 서버 5600 옆)
@@ -204,6 +209,82 @@ fn admit(_hello: &Hello, _peer: SocketAddr) -> Result<(), String> {
     Ok(())
 }
 
+/// 연결의 상대 (0048의 7): 주소와, TLS(HTTPS)로 왔는가. 요청마다 붙는다 (평문은 axum이, HTTPS는 [`tls::serve`]가).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    pub address: SocketAddr,
+    pub secure: bool,
+}
+
+impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for Peer {
+    fn connect_info(stream: IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        Self {
+            address: *stream.remote_addr(),
+            secure: false,
+        }
+    }
+}
+
+/// 주소의 이름과 포트 (`이름`, `이름:포트`, `[IPv6]`, `[IPv6]:포트`). 꼴이 틀리면 없다.
+fn host_and_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after {
+            "" => None,
+            port => Some(port.strip_prefix(':')?.parse().ok()?),
+        };
+        return Some((host, port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Some((host, Some(port.parse().ok()?))),
+        None => Some((authority, None)),
+    }
+}
+
+/// 브라우저가 연 웹소켓을 받는가 (0048의 7). 출처(Origin)가 없으면 브라우저가 아니라 받는다. 있으면 이 서버가 낸
+/// 화면이어야 한다: 출처의 스킴·이름·포트가 이 요청의 것(TLS로 왔는가, Host)과 같고, 그 이름은 남이 DNS로 이
+/// 컴퓨터를 가리키게 만들 수 없는 것이어야 한다. TLS로 온 요청은 브라우저가 인증서로 이름을 확인했으니 된다 (집 안
+/// 이름). 평문은 이 컴퓨터의 `<local_name>.local`, IP 주소, localhost(개발할 때)만 받는다: 밖의 페이지가 자기 이름을
+/// 이 컴퓨터의 주소로 바꿔(DNS 재바인딩) 같은 출처인 척하는 길을 막는다. "null"은 받지 않는다. 받지 않으면 까닭.
+pub fn origin_allowed(
+    origin: Option<&str>,
+    host: Option<&str>,
+    secure: bool,
+    local_name: &str,
+) -> Result<(), String> {
+    let Some(origin) = origin else {
+        return Ok(());
+    };
+    let origin = origin.trim().to_ascii_lowercase();
+    if origin == "null" {
+        return Err("출처가 null이다".to_owned());
+    }
+    let bad = || format!("출처의 꼴이 틀렸다: {origin}");
+    let (scheme, authority) = origin.split_once("://").ok_or_else(bad)?;
+    let (want, default_port) = if secure { ("https", 443) } else { ("http", 80) };
+    if scheme != want {
+        return Err(format!("출처의 스킴이 연결({want})과 다르다: {origin}"));
+    }
+    let (name, port) = host_and_port(authority).ok_or_else(bad)?;
+    let host = host.map(str::to_ascii_lowercase).unwrap_or_default();
+    let same = host_and_port(&host).is_some_and(|(host_name, host_port)| {
+        host_name == name && host_port.unwrap_or(default_port) == port.unwrap_or(default_port)
+    });
+    if !same {
+        return Err(format!("출처가 이 서버의 주소({host})가 아니다: {origin}"));
+    }
+    let fixed = name == "localhost"
+        || name.parse::<IpAddr>().is_ok()
+        || name.strip_suffix(".local") == Some(&local_name.to_ascii_lowercase());
+    if secure || fixed {
+        Ok(())
+    } else {
+        Err(format!(
+            "평문 연결은 이 컴퓨터의 이름({local_name}.local)이나 주소로 연 화면만 받는다: {origin}"
+        ))
+    }
+}
+
 /// 손님 종류를 사람이 읽는 말로.
 pub fn kind_name(kind: ClientKind) -> &'static str {
     match kind {
@@ -250,9 +331,19 @@ pub fn pendant_files(dir: &Path) -> ServeDir {
     ServeDir::new(dir).precompressed_gzip()
 }
 
+/// 블로킹 소켓을 실행기의 소켓으로 넘긴다.
+fn to_tokio(listener: std::net::TcpListener) -> Result<tokio::net::TcpListener, String> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("API 서버의 소켓을 설정하지 못했다: {e}"))?;
+    tokio::net::TcpListener::from_std(listener)
+        .map_err(|e| format!("API 서버의 소켓을 넘기지 못했다: {e}"))
+}
+
 /// API 서버를 이 스레드에서 돌린다. 실행 루프가 끝나 보고 줄이 닫히면 남은 것을 보내고 모든 연결을 닫은 뒤
 /// 돌아온다. `records`가 있으면 오간 메시지를 기록에 넣는다. `upkeep`이 있으면 상태에 그 기록 칸과 살필 것을
-/// 싣는다 (0048의 6, 8). `pendant`가 있으면 나머지 길에서 그 폴더의 펜던트 화면 파일을 낸다.
+/// 싣는다 (0048의 6, 8). `pendant`가 있으면 나머지 길에서 그 폴더의 펜던트 화면 파일을 낸다. `https`가 열 것이면
+/// 같은 길을 HTTPS로도 낸다 (0048의 7).
 pub fn run(
     listener: std::net::TcpListener,
     info: Info,
@@ -260,17 +351,18 @@ pub fn run(
     records: Option<Records>,
     upkeep: Option<Arc<Upkeep>>,
     pendant: Option<PathBuf>,
+    https: tls::Setup,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("API 서버의 실행기를 만들지 못했다: {e}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("API 서버의 소켓을 설정하지 못했다: {e}"))?;
     runtime.block_on(async move {
-        let listener = tokio::net::TcpListener::from_std(listener)
-            .map_err(|e| format!("API 서버의 소켓을 넘기지 못했다: {e}"))?;
+        let listener = to_tokio(listener)?;
+        let secure = match https {
+            tls::Setup::Serving { listener, path } => Some((to_tokio(listener)?, path)),
+            tls::Setup::Off | tls::Setup::Failed(_) => None,
+        };
         let ApiSide {
             inbound,
             reports,
@@ -285,7 +377,8 @@ pub fn run(
             sessions: Mutex::new(Sessions::default()),
             states,
             records,
-            upkeep,
+            upkeep: upkeep.clone(),
+            local_name: record::hostname(),
         });
         let mut app = Router::new().route(PATH, get(upgrade));
         if let Some(dir) = &pendant {
@@ -294,17 +387,35 @@ pub fn run(
                 .layer(middleware::from_fn(cache_headers));
         }
         let app = app.with_state(Arc::clone(&hub));
-        let (done_tx, done_rx) = oneshot::channel();
+        // 실행 루프가 끝나 연결을 다 닫으면 선다 (보내는 쪽이 사라져도 선 것으로 본다)
+        let (done_tx, done_rx) = watch::channel(false);
         tokio::spawn(bridge(Arc::clone(&hub), reports, samples, done_tx));
-        axum::serve(
+        let mut plain_done = done_rx.clone();
+        let plain = axum::serve(
             listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
+            app.clone().into_make_service_with_connect_info::<Peer>(),
         )
         .with_graceful_shutdown(async move {
-            let _ = done_rx.await;
+            let _ = plain_done.wait_for(|done| *done).await;
         })
-        .await
-        .map_err(|e| format!("API 서버가 멈췄다: {e}"))
+        .into_future();
+        let result = match secure {
+            Some((listener, path)) => {
+                let (current_tx, current) = watch::channel(None);
+                let report = move |standing| {
+                    if let Some(upkeep) = &upkeep {
+                        upkeep.https(standing);
+                    }
+                };
+                let watcher =
+                    tls::watch_file(path, tls::RELOAD_EVERY, current_tx, report, done_rx.clone());
+                // 지켜보기를 먼저 돌려, 뜰 때 이미 있는 인증서를 첫 연결 전에 읽는다
+                let secure = tls::serve(listener, current, app, done_rx);
+                tokio::join!(biased; watcher, plain, secure).1
+            }
+            None => plain.await,
+        };
+        result.map_err(|e| format!("API 서버가 멈췄다: {e}"))
     })
 }
 
@@ -367,6 +478,8 @@ struct Hub {
     records: Option<Records>,
     /// 상태의 기록 칸과 살필 것
     upkeep: Option<Arc<Upkeep>>,
+    /// 이 컴퓨터가 집 랜에 알리는 이름 (`<이름>.local`의 앞, 출처 검사)
+    local_name: String,
 }
 
 fn reply(code: ReplyCode, detail: impl Into<String>) -> Reply {
@@ -839,7 +952,7 @@ async fn bridge(
     hub: Arc<Hub>,
     reports: Receiver<Report>,
     samples: Receiver<Sample>,
-    done: oneshot::Sender<()>,
+    done: watch::Sender<bool>,
 ) {
     let mut tick = tokio::time::interval(POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -885,19 +998,31 @@ async fn bridge(
     while hub.open_count() > 0 && Instant::now() < deadline {
         tokio::time::sleep(POLL * 5).await;
     }
-    let _ = done.send(());
+    done.send_replace(true);
 }
 
 async fn upgrade(
     ws: WebSocketUpgrade,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
     Extract(hub): Extract<Arc<Hub>>,
 ) -> Response {
     if hub.closing() {
         return (StatusCode::SERVICE_UNAVAILABLE, "서비스를 멈추는 중이다").into_response();
     }
     // [::]로 들으면 IPv4 손님은 ::ffff:a.b.c.d로 온다: 로그와 기록에는 IPv4 꼴로 남긴다
-    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
+    let address = SocketAddr::new(peer.address.ip().to_canonical(), peer.address.port());
+    let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    if let Err(why) = origin_allowed(
+        text(header::ORIGIN),
+        text(header::HOST),
+        peer.secure,
+        &hub.local_name,
+    ) {
+        log(&format!("{address}의 웹소켓을 받지 않았다: {why}"));
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
+    let peer = address;
     ws.max_message_size(MAX_MESSAGE)
         .on_upgrade(move |socket| connection(socket, peer, hub))
 }
@@ -1316,7 +1441,17 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (loop_side, api_side) = link();
-        let server = thread::spawn(move || run(listener, info(), api_side, records, None, None));
+        let server = thread::spawn(move || {
+            run(
+                listener,
+                info(),
+                api_side,
+                records,
+                None,
+                None,
+                tls::Setup::Off,
+            )
+        });
         (loop_side, url(address), server)
     }
 
@@ -1384,8 +1519,17 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let (loop_side, api_side) = link();
         let files = dir.clone();
-        let server =
-            thread::spawn(move || run(listener, info(), api_side, None, None, Some(files)));
+        let server = thread::spawn(move || {
+            run(
+                listener,
+                info(),
+                api_side,
+                None,
+                None,
+                Some(files),
+                tls::Setup::Off,
+            )
+        });
 
         let (status, headers, body) = fetch(address, "/", false);
         assert!(status.contains(" 200 "), "{status}");
@@ -1413,6 +1557,232 @@ mod tests {
         drop(loop_side);
         server.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browsers_get_in_only_from_this_servers_own_screen() {
+        let check =
+            |origin, host, secure| origin_allowed(Some(origin), Some(host), secure, "hori1");
+        // TLS: 브라우저가 인증서로 확인한 이름이면 된다 (기본 포트는 적지 않아도 같다)
+        for (origin, host) in [
+            ("https://hori1.home.example.test", "hori1.home.example.test"),
+            (
+                "https://hori1.home.example.test:443",
+                "hori1.home.example.test",
+            ),
+            ("https://a.example.test:8443", "a.example.test:8443"),
+        ] {
+            assert_eq!(check(origin, host, true), Ok(()), "{origin}");
+        }
+        // 평문: 이 컴퓨터의 .local, IP 주소, localhost (개발할 때의 Vite)
+        for (origin, host) in [
+            ("http://hori1.local:5700", "hori1.local:5700"),
+            ("http://HORI1.local:5700", "hori1.local:5700"),
+            ("http://192.0.2.7:5700", "192.0.2.7:5700"),
+            ("http://[fe80::1]:5700", "[fe80::1]:5700"),
+            ("http://localhost:5173", "localhost:5173"),
+        ] {
+            assert_eq!(check(origin, host, false), Ok(()), "{origin}");
+        }
+        // 출처가 없으면 브라우저가 아니다 (명령 줄 도구, 로봇 모듈)
+        assert_eq!(origin_allowed(None, None, false, "hori1"), Ok(()));
+        for (origin, host, secure, why) in [
+            ("null", "hori1.local:5700", false, "null"),
+            (
+                "https://evil.example",
+                "hori1.home.example.test",
+                true,
+                "주소",
+            ),
+            (
+                "http://hori1.home.example.test",
+                "hori1.home.example.test",
+                true,
+                "스킴",
+            ),
+            (
+                "https://hori1.local:5700",
+                "hori1.local:5700",
+                false,
+                "스킴",
+            ),
+            ("http://hori1.local:5701", "hori1.local:5700", false, "주소"),
+            // DNS 재바인딩: 밖의 이름을 이 컴퓨터의 주소로 바꿔 같은 출처인 척한다
+            (
+                "http://rebind.example:5700",
+                "rebind.example:5700",
+                false,
+                "평문",
+            ),
+            ("http://hori2.local:5700", "hori2.local:5700", false, "평문"),
+            ("http//hori1.local", "hori1.local", false, "꼴"),
+        ] {
+            let error = check(origin, host, secure).unwrap_err();
+            assert!(error.contains(why), "{origin}: {error}");
+        }
+        assert!(origin_allowed(Some("https://a.example.test"), None, true, "hori1").is_err());
+    }
+
+    /// 시험 인증서(localhost)의 파일과, 그것만 믿는 손님의 TLS 설정.
+    fn test_certificate() -> (PathBuf, Arc<rustls::ClientConfig>) {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "horibot-server-tls-{}-{:?}.pem",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let pem = format!(
+            "{}{}",
+            certified.cert.pem(),
+            certified.signing_key.serialize_pem()
+        );
+        std::fs::write(&path, pem).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certified.cert.der().clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        // 브라우저처럼 HTTP/2를 먼저 청한다: 서버는 http/1.1만 둔다
+        client.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        (path, Arc::new(client))
+    }
+
+    type SecureStream = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+    /// HTTPS로 붙는다 (이름은 localhost).
+    async fn connect_tls(address: SocketAddr, client: &Arc<rustls::ClientConfig>) -> SecureStream {
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        tokio_rustls::TlsConnector::from(Arc::clone(client))
+            .connect(name, tcp)
+            .await
+            .unwrap()
+    }
+
+    /// 웹소켓을 연다: 출처를 주면 브라우저처럼 붙인다. Host는 `url`의 이름이다.
+    async fn open_socket<S>(
+        stream: S,
+        url: &str,
+        origin: Option<&str>,
+    ) -> Result<tokio_tungstenite::WebSocketStream<S>, u16>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url.into_client_request().unwrap();
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert(header::ORIGIN, origin.parse().unwrap());
+        }
+        match tokio_tungstenite::client_async(request, stream).await {
+            Ok((socket, _)) => Ok(socket),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                Err(response.status().as_u16())
+            }
+            Err(other) => panic!("웹소켓이 열리거나 거절되어야 한다: {other}"),
+        }
+    }
+
+    #[test]
+    fn https_serves_the_screen_and_takes_browsers_from_its_own_pages() {
+        let dir =
+            std::env::temp_dir().join(format!("horibot-pendant-https-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = "<!doctype html><title>펜던트</title>";
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let (pem, client) = test_certificate();
+        let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+        let plain_address = plain.local_addr().unwrap();
+        let secure = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secure_address = secure.local_addr().unwrap();
+        let (side, api_side) = link();
+        let files = dir.clone();
+        let path = pem.clone();
+        let server = thread::spawn(move || {
+            run(
+                plain,
+                info(),
+                api_side,
+                None,
+                None,
+                Some(files),
+                tls::Setup::Serving {
+                    listener: secure,
+                    path,
+                },
+            )
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let fake = echo(side, Arc::clone(&stop));
+        let port = secure_address.port();
+        runtime().block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            // 화면 파일
+            let mut stream = connect_tls(secure_address, &client).await;
+            let (_, connection) = stream.get_ref();
+            assert_eq!(connection.alpn_protocol(), Some(&b"http/1.1"[..]));
+            stream
+                .write_all(
+                    format!(
+                        "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut raw = Vec::new();
+            let _ = stream.read_to_end(&mut raw).await;
+            let text = String::from_utf8_lossy(&raw);
+            assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+            assert!(text.ends_with(page), "{text}");
+            // 자기 화면에서 연 웹소켓은 받고 인사가 오간다
+            let secure_url = format!("wss://localhost:{port}{PATH}");
+            let stream = connect_tls(secure_address, &client).await;
+            let own = format!("https://localhost:{port}");
+            let mut socket = open_socket(stream, &secure_url, Some(&own)).await.unwrap();
+            socket
+                .send(WsMessage::Text(hello_text(API_VERSION).into()))
+                .await
+                .unwrap();
+            let WsMessage::Text(answer) = next_message(&mut socket).await else {
+                panic!("글 메시지가 와야 한다");
+            };
+            assert!(answer.as_str().contains("\"welcome\""), "{answer}");
+            // 다른 곳의 페이지가 연 웹소켓은 받지 않는다
+            let stream = connect_tls(secure_address, &client).await;
+            let refused = open_socket(stream, &secure_url, Some("https://evil.example")).await;
+            assert_eq!(refused.err(), Some(403));
+            // 평문: 밖의 이름을 이 컴퓨터로 돌린 페이지(DNS 재바인딩)는 받지 않고, 주소로 연 화면과 출처 없는 손님은 받는다
+            let plain_port = plain_address.port();
+            let tcp = tokio::net::TcpStream::connect(plain_address).await.unwrap();
+            let rebind = format!("http://rebind.example:{plain_port}");
+            let refused = open_socket(
+                tcp,
+                &format!("ws://rebind.example:{plain_port}{PATH}"),
+                Some(&rebind),
+            )
+            .await;
+            assert_eq!(refused.err(), Some(403));
+            let tcp = tokio::net::TcpStream::connect(plain_address).await.unwrap();
+            let own = format!("http://127.0.0.1:{plain_port}");
+            assert!(
+                open_socket(tcp, &url(plain_address), Some(&own))
+                    .await
+                    .is_ok()
+            );
+            let tcp = tokio::net::TcpStream::connect(plain_address).await.unwrap();
+            assert!(open_socket(tcp, &url(plain_address), None).await.is_ok());
+        });
+        stop.store(true, Ordering::Relaxed);
+        fake.join().unwrap();
+        server.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&pem);
     }
 
     fn runtime() -> tokio::runtime::Runtime {
@@ -1468,7 +1838,10 @@ mod tests {
     }
 
     /// 핑과 퐁을 건너뛴 다음 메시지.
-    async fn next_message(socket: &mut Socket) -> WsMessage {
+    async fn next_message<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>) -> WsMessage
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
         loop {
             let message = tokio::time::timeout(WAIT, socket.next())
                 .await

@@ -799,6 +799,10 @@ class NoticeKind(StrEnum):
     """
     부팅 설정이 빠졌다 (코어 3 떼어 두기)
     """
+    certificate = "certificate"
+    """
+    집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)
+    """
 
 
 class Urgency(StrEnum):
@@ -2033,5 +2037,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.5"
+API_VERSION = "0.6"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

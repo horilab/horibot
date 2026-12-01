@@ -14,6 +14,9 @@
 //!   켠 직후에는 어제 못 올린 기록도 타이머가 올릴 틈이 있어야 한다).
 //! - 시계: 기록 폴더를 시계가 맞기 전에 열어 이름에 표시했거나, 시계가 시각 서버에 맞지 않는다.
 //! - 부팅 설정: 실물 서비스가 뜰 때 본 부팅 인자 (selfcheck의 코어 3 떼어 두기).
+//! - 인증서 (0048의 7, [`crate::tls`]): HTTPS를 열지 못했거나, 인증서가 갱신 때를 한참 지나도록 그대로거나(남은
+//!   기간이 기간의 [`CERT_LATE_FRACTION`] 아래), 만료됐다. 만료되면 폰의 브라우저가 화면을 아예 열지 않아서, 그
+//!   전에 PC의 평문 화면이나 명령 줄 도구로 보이게 한다. 시계가 맞지 않으면 세지 않는다.
 //!
 //! 살필 것은 그 일이 풀리면 목록에서 빠지고, 이어지는 동안은 처음 생긴 때를 지킨다. 새 종류는 [`derive`]에 더한다.
 
@@ -29,9 +32,16 @@ use horibot_api::{Notice, NoticeKind, RecordsStatus, UploadStatus, Urgency};
 
 use crate::rt;
 use crate::system;
+use crate::tls::Standing;
 
 /// 이 아래면 기록 파일을 열지 않는다 [바이트] (0026의 5: SD 카드가 차서 파이가 멈추지 않게 5 GB를 남긴다)
 pub const LOW_SPACE: u64 = 5_000_000_000;
+/// 인증서의 남은 기간이 기간의 이 몫 아래로 줄면 갱신이 늦은 것으로 본다. NAS는 남은 기간이 1/3쯤일 때(또는 Let's
+/// Encrypt가 알려 주는 때) 갱신하고 하루에 한 번 보며(`tools/nas/tls-renew.sh`), 파이는 켤 때 받아 온다. 1/4이면
+/// 90일 인증서로 7일 넘게 늦었다
+pub const CERT_LATE_FRACTION: u64 = 4;
+/// 하루 [ms]
+const DAY_MS: u64 = 86_400_000;
 /// 살림 스레드가 남은 공간, 시계, 못 올린 기록을 다시 보는 간격. 남은 공간이 모자라 열지 않은 기록을 기록 스레드가
 /// 다시 열어 보는 간격도 같다 (켠 뒤 2분에 도는 업로드가 30일 지난 기록을 지우면 공간이 생긴다)
 pub const SCAN_EVERY: Duration = Duration::from_secs(60);
@@ -192,6 +202,8 @@ pub struct Status {
     pub unsent: Option<Unsent>,
     /// 부팅 설정에 빠진 것
     pub boot: Option<String>,
+    /// HTTPS와 인증서
+    pub tls: Standing,
 }
 
 /// 언제를 사람이 읽는 말로 ("40분 전", "3시간 전", "6일 전").
@@ -212,6 +224,41 @@ fn day(ms: u64) -> String {
         .ok()
         .and_then(|ms| Local.timestamp_millis_opt(ms).single())
         .map_or_else(|| "?".to_owned(), |t| t.format("%m-%d").to_string())
+}
+
+/// 인증서의 살필 것: 급한 정도와 글. 괜찮으면 없다.
+fn certificate(standing: &Standing, clock: Option<bool>, now_ms: u64) -> Option<(Urgency, String)> {
+    match standing {
+        Standing::Off => None,
+        Standing::Failed(why) => Some((Urgency::Warning, format!("HTTPS를 열지 못했다: {why}"))),
+        // 시계가 맞지 않으면 남은 날을 셀 수 없다 (시계는 따로 알린다)
+        Standing::Serving { .. } if clock == Some(false) => None,
+        Standing::Serving {
+            not_before_ms,
+            not_after_ms,
+        } => {
+            let until = day(*not_after_ms);
+            if now_ms >= *not_after_ms {
+                return Some((
+                    Urgency::Critical,
+                    format!(
+                        "인증서가 만료됐다 ({until}): 폰이 화면을 열지 못한다. NAS의 갱신을 보고 파이를 다시 켠다"
+                    ),
+                ));
+            }
+            let left = not_after_ms - now_ms;
+            let lifetime = not_after_ms.saturating_sub(*not_before_ms);
+            (left < lifetime / CERT_LATE_FRACTION).then(|| {
+                (
+                    Urgency::Warning,
+                    format!(
+                        "인증서가 {}일 남았다 ({until}까지): NAS의 갱신을 보고 파이를 다시 켠다",
+                        left / DAY_MS
+                    ),
+                )
+            })
+        }
+    }
 }
 
 /// 살필 것을 가른다: (종류, 급한 정도, 글). `watched`는 서비스가 지켜본 시간, `now_ms`는 지금 유닉스 시각이다. 글은
@@ -305,6 +352,9 @@ pub fn derive(
             Urgency::Warning,
             format!("코어 3 떼어 두기가 빠졌다: {boot} (setup을 다시 돌린다)"),
         ));
+    }
+    if let Some((urgency, detail)) = certificate(&status.tls, status.clock, now_ms) {
+        found.push((NoticeKind::Certificate, urgency, detail));
     }
     // 급한 것이 먼저
     found.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -422,6 +472,11 @@ impl Upkeep {
                 limit.as_secs_f64()
             ));
         });
+    }
+
+    /// HTTPS의 모양을 둔다 (서비스가 뜰 때).
+    pub fn https(&self, standing: Standing) {
+        self.change(|s| s.tls = standing);
     }
 
     /// 기록 파일을 열었다. `marked`면 시계가 맞기 전에 열어 폴더 이름에 표시했다.
@@ -677,6 +732,46 @@ mod tests {
 
     fn kinds(found: &[(NoticeKind, Urgency, String)]) -> Vec<(NoticeKind, Urgency)> {
         found.iter().map(|(k, u, _)| (*k, *u)).collect()
+    }
+
+    #[test]
+    fn the_certificate_is_told_when_renewal_is_late_or_it_has_run_out() {
+        let start = 1_800_000_000_000;
+        let serving = Standing::Serving {
+            not_before_ms: start,
+            not_after_ms: start + 90 * DAY_MS,
+        };
+        let at = |days: u64, clock| {
+            let status = Status {
+                tls: serving.clone(),
+                clock,
+                ..Status::default()
+            };
+            derive(&status, Duration::ZERO, start + days * DAY_MS)
+        };
+        // NAS는 30일쯤 남았을 때 갱신한다: 그 뒤 일주일까지는 조용하다
+        assert!(at(60, Some(true)).is_empty());
+        assert!(at(67, Some(true)).is_empty());
+        let late = at(70, Some(true));
+        assert_eq!(kinds(&late), [(NoticeKind::Certificate, Urgency::Warning)]);
+        assert!(late[0].2.contains("20일 남았다"), "{}", late[0].2);
+        let gone = at(91, None);
+        assert_eq!(kinds(&gone), [(NoticeKind::Certificate, Urgency::Critical)]);
+        assert!(gone[0].2.contains("만료"), "{}", gone[0].2);
+        // 시계가 맞지 않으면 세지 않는다 (시계를 알린다)
+        assert!(
+            at(91, Some(false))
+                .iter()
+                .all(|(kind, _, _)| *kind != NoticeKind::Certificate)
+        );
+        let failed = Status {
+            tls: Standing::Failed("파일이 없다".to_owned()),
+            ..Status::default()
+        };
+        let found = derive(&failed, Duration::ZERO, start);
+        assert_eq!(kinds(&found), [(NoticeKind::Certificate, Urgency::Warning)]);
+        assert!(found[0].2.contains("HTTPS를 열지 못했다: 파일이 없다"));
+        assert!(derive(&Status::default(), Duration::ZERO, start).is_empty());
     }
 
     #[test]

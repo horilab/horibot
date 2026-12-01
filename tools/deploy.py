@@ -12,12 +12,13 @@
 
 - <파이>는 ssh에 주는 이름이다 (예: hori1). SSH 키로 들어가고 sudo는 비밀번호 없이 된다.
 - 처음 설정은 pi/controller/setup.sh를 파이에서 root로 돌린다. 업로드 유닛 둘(타이머, 끄기 때)의 rclone 인자는
-  tools/sync.py에서 가져온다. 파이용 rclone은 PC가 공식 배포를 받아 해시를 맞춰 올린다. 설치 설정의 처음 값도
-  올려, 파이에 없을 때 한 번만 깐다 (0047의 7).
+  tools/sync.py에서 가져온다. 인증서를 받아 오는 유닛(0048의 7)의 인자는 여기서 채운다. 파이용 rclone은 PC가 공식
+  배포를 받아 해시를 맞춰 올린다. 설치 설정의 처음 값도 올려, 파이에 없을 때 한 번만 깐다 (0047의 7).
 - NAS 연결(login)은 이 PC의 NAS 설정(uv run tools/sync.py login)에서 주소와 박아 둔 호스트 키를 가져온다. 파이의
   열쇠는 파이에서 만들어 파이 밖으로 나가지 않는다.
 - 판마다 /opt/horilab/releases/<날짜시각>-<커밋>/에 실행 파일과 로봇 설정(data/robot.toml), 설치 설정의 처음
-  값(data/installation.toml, 0047의 7), 부딪힘 검사의 형상(data/collision/, 0041), 시험 순서(data/scripts/)를 둔다.
+  값(data/installation.toml, 0047의 7), 부딪힘 검사의 형상(data/collision/, 0041), 시험 순서(data/scripts/),
+  펜던트 화면 파일(pendant/, 0048의 9: 배포할 때 corepack pnpm build로 만든다)을 둔다.
   컨트롤러는 파이에 깔린 설치 설정(/var/lib/horilab/settings/)이 있으면 그것을 읽고, 배포는 그것을 덮지 않는다.
   임시 폴더에 올려 권한(폴더와 실행 파일 755, 파일 644)과 SHA-256을 맞춘 뒤 판 폴더로 옮기고, current 링크는
   한 번에 바꾼다.
@@ -35,6 +36,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -53,6 +55,7 @@ from tools import pi_build, sync  # noqa: E402
 
 PI_SETUP = ROOT / "pi" / "controller"
 CAMERA_SETUP = ROOT / "pi" / "camera" / "setup.sh"
+PENDANT = ROOT / "pendant"  # 펜던트 화면의 pnpm 워크스페이스. 만든 파일은 app/dist/
 STAGE = ROOT / "build" / "deploy"
 BINARY = "horibot-controller"
 PROCESS = BINARY[:15]  # 리눅스가 보이는 프로세스 이름은 15자에서 잘린다
@@ -70,6 +73,10 @@ KEYS = "/var/lib/horilab/keys"
 CAMERA_KEY = f"{KEYS}/camera-pi-poweroff"
 CAMERA_KNOWN_HOSTS = f"{KEYS}/known_hosts"
 CAMERA_USER = "horilab-poweroff"  # 카메라 파이에서 끄기만 하는 사용자 (pi/camera/setup.sh)
+# 집 안 이름의 인증서 (0048의 7): NAS가 파이의 NAS 사용자 홈에 두고(tools/nas/tls-renew.sh) 파이가 받아 온다.
+# 컨트롤러 유닛의 --tls와 같은 자리다. 파이의 NAS 사용자가 SFTP로 보는 자기 홈은 home/이다 (DSM)
+TLS_FILE = "/var/lib/horilab/tls/home.pem"
+TLS_SOURCE = f"{sync.REMOTE}:home/tls/home.pem"
 # 컨트롤러 서비스의 유닛 (0047의 8, crates/controller/src/system.rs의 SERVICE_UNIT)
 SERVICE = "horilab-controller.service"
 # 서비스의 상태 글에서 꺼짐을 뜻하는 흐름 이름 (API의 phase, crates/controller/src/service.rs의 status_text)
@@ -154,9 +161,27 @@ def previous_release(names: Sequence[str], current: str | None) -> str | None:
     return ordered[i - 1] if i > 0 else None
 
 
+def tls_args() -> list[str]:
+    """인증서를 받아 오는 rclone 인자 (0048의 7): 바뀌었을 때만 받는다. NAS에 닿지 않으면 곧 그만두고 갖고 있던
+    것을 쓴다."""
+    return [
+        "copyto",
+        TLS_SOURCE,
+        TLS_FILE,
+        "--contimeout",
+        "10s",
+        "--timeout",
+        "30s",
+        "--retries",
+        "3",
+        "--low-level-retries",
+        "3",
+    ]
+
+
 def upload_unit(template: str, args: Sequence[str], cleanup: Sequence[str] | None = None) -> str:
-    """업로드 유닛: 틀의 @RCLONE_ARGS@(올리기)와 @RCLONE_CLEANUP_ARGS@(오래된 기록 지우기)를 tools/sync.py의
-    인자로 채운다."""
+    """rclone을 쓰는 유닛(기록 올리기, 인증서 받기): 틀의 @RCLONE_ARGS@와 @RCLONE_CLEANUP_ARGS@(오래된 기록
+    지우기)를 인자로 채운다."""
     if "@RCLONE_ARGS@" not in template:
         raise SystemExit("업로드 유닛 틀에 @RCLONE_ARGS@가 없다")
     if (cleanup is None) != ("@RCLONE_CLEANUP_ARGS@" not in template):
@@ -188,13 +213,16 @@ def setup(remote: Remote, yes: bool) -> int:
         "setup.sh",
         "horilab-cpu.service",
         "horilab-upload.timer",
+        "horilab-tls.timer",
         "horilab-controller.service",
     ):
         shutil.copy2(PI_SETUP / name, stage / name)
-    # 업로드 유닛 둘: 타이머(2분 넘게 안 바뀐 파일만, 오래된 기록 지우기)와 끄기 때(막 닫은 파일도, 0047의 2)
+    # 업로드 유닛 둘(타이머: 2분 넘게 안 바뀐 파일만, 오래된 기록 지우기. 끄기 때: 막 닫은 파일도, 0047의 2)과
+    # 인증서를 받아 오는 유닛 (0048의 7)
     for name, args, cleanup in (
         ("horilab-upload.service", sync.pi_upload_args(), sync.pi_cleanup_args()),
         ("horilab-upload-now.service", sync.pi_upload_now_args(), None),
+        ("horilab-tls.service", tls_args(), None),
     ):
         template = (PI_SETUP / f"{name}.in").read_text(encoding="utf-8")
         unit = upload_unit(template, args, cleanup)
@@ -325,11 +353,26 @@ def camera(camera_pi: Remote, controller: Remote, yes: bool) -> int:
 # --- 배포 ------------------------------------------------------------------------------------------
 
 
+def build_pendant() -> Path:
+    """펜던트 화면 파일을 만든다 (0048의 9, pendant에서 corepack pnpm build). 만든 폴더를 돌려준다."""
+    corepack = shutil.which("corepack")
+    if corepack is None:
+        raise SystemExit("corepack이 없다: Node를 깐다 (docs/setup.md의 레포 받기)")
+    env = {**os.environ, "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
+    if subprocess.run([corepack, "pnpm", "build"], cwd=PENDANT, env=env, check=False).returncode:
+        raise SystemExit("펜던트 화면을 만들지 못했다 (pendant에서 corepack pnpm build)")
+    dist = PENDANT / "app" / "dist"
+    if not (dist / "index.html").is_file():
+        raise SystemExit(f"펜던트 화면 파일이 없다: {dist / 'index.html'}")
+    return dist
+
+
 def build_release(name: str, commit: str, dirty: bool) -> Path:
-    """판 폴더를 PC에 만든다: 실행 파일, 로봇 설정, 설치 설정의 처음 값, 부딪힘 검사의 형상, 시험 순서,
-    SHA256SUMS, RELEASE.json."""
+    """판 폴더를 PC에 만든다: 실행 파일, 로봇 설정, 설치 설정의 처음 값, 부딪힘 검사의 형상, 시험 순서, 펜던트
+    화면 파일, SHA256SUMS, RELEASE.json."""
     if pi_build.main(["-p", BINARY, "--bin", BINARY]) != 0:
         raise SystemExit("파이용 빌드가 실패했다")
+    pendant = build_pendant()
     binary = ROOT / "target" / pi_build.MUSL / "release" / BINARY
     stage = STAGE / name
     if stage.exists():
@@ -344,6 +387,8 @@ def build_release(name: str, commit: str, dirty: bool) -> Path:
     scripts = ROOT / "data" / "scripts"
     if scripts.is_dir():
         shutil.copytree(scripts, stage / "data" / "scripts")
+    # 컨트롤러는 실행 파일 옆의 pendant/를 낸다 (serve --pendant가 없을 때)
+    shutil.copytree(pendant, stage / "pendant")
     files = sorted(p for p in stage.rglob("*") if p.is_file())
     sums = "".join(f"{sha256(p)}  {p.relative_to(stage).as_posix()}\n" for p in files)
     (stage / "SHA256SUMS").write_text(sums, encoding="utf-8", newline="\n")
@@ -615,6 +660,14 @@ def status(remote: Remote) -> int:
     ).stdout.split("\n")
     lines = [line.strip() for line in out if line.strip()]
     print("기록 올리기: " + " | ".join(lines))
+    # 인증서의 끝 (이름은 찍지 않는다)
+    cert = remote.run(
+        f"if test -r {TLS_FILE}; then openssl x509 -noout -enddate -in {TLS_FILE}; "
+        "else echo 없음; fi; "
+        "systemctl show horilab-tls.service -p Result -p ExecMainExitTimestamp --value || true",
+        check=False,
+    ).stdout.split("\n")
+    print("인증서: " + " | ".join(line.strip() for line in cert if line.strip()))
     return 0
 
 

@@ -277,6 +277,8 @@ pub enum NoticeKind {
     Clock,
     /// 부팅 설정이 빠졌다 (코어 3 떼어 두기)
     BootConfig,
+    /// 집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)
+    Certificate,
 }
 
 /// 살필 것의 급한 정도.

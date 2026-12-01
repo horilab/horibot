@@ -148,8 +148,10 @@ code --install-extension rust-lang.rust-analyzer
 3. NAS 연결: `uv run tools/deploy.py login hori1`. 파이의 업로드 사용자 몫으로 SSH 키를 파이에서 만들고(키는 파이 밖으로 나가지 않는다), 이 PC의 NAS 설정(7)에서 주소와 박아 둔 호스트 키를 가져와 쓴다. 공개 키가 NAS에 없으면 넣을 줄을 보이니, 7의 "NAS에 공개 키 넣기"대로 `horilab-pi`에 넣고 `login`을 다시 돌린다. 파이마다 한 번이다. 밖의 PC에서 돌리면 `--nas-host`로 집 랜 주소를 준다.
 4. 카메라 파이 끄기: `uv run tools/deploy.py camera hori2 --controller hori1`로 보고 `--yes`로 넣는다. 끄기(+ 3초) 때 컨트롤러 서비스가 처음 설정이 만든 열쇠로 카메라 파이를 끈다. 카메라 파이에는 그 열쇠로 끄기만 하는 사용자를 두고, 컨트롤러 파이에는 카메라 파이의 호스트 키를 박는다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 7).
 5. `uv run tools/deploy.py setup hori1`을 다시 돌려 "할 것"이 없는지 본다.
-6. 판 올리기: `uv run tools/deploy.py deploy hori1 --yes`. 컨트롤러를 파이용으로 빌드해 실행 파일, `data/robot.toml`, `data/scripts/`를 올리고, 새 판의 자가 점검을 보인다. 컨트롤러 서비스가 돌고 있으면 꺼짐일 때만 멈췄다가 새 판으로 다시 띄운다. 되돌리기는 `rollback hori1 --yes`, 상태는 `status hori1`이다.
+6. 판 올리기: `uv run tools/deploy.py deploy hori1 --yes`. 컨트롤러를 파이용으로 빌드하고 펜던트 화면을 만들어(`corepack pnpm build`) 실행 파일, `data/robot.toml`, `data/scripts/`, 화면 파일(`pendant/`)을 올리고, 새 판의 자가 점검을 보인다. 컨트롤러 서비스가 돌고 있으면 꺼짐일 때만 멈췄다가 새 판으로 다시 띄운다. 되돌리기는 `rollback hori1 --yes`, 상태는 `status hori1`이다.
 7. 컨트롤러 서비스는 켤 때마다 뜬다. 처음에는 `uv run tools/deploy.py start hori1`로 띄운다. 로그는 `ssh hori1 journalctl -u horilab-controller`다.
+
+펜던트 화면은 폰에서 `https://hori1.home.<도메인>/`으로 연다 (인증서는 10). 처음 설정이 인증서를 받아 오는 타이머를 넣고, 컨트롤러 서비스는 443에서 화면과 API를 HTTPS로 낸다. PC는 `http://hori1.local:5700/`으로도 연다 (화면 켜 두기만 안 된다).
 
 파이에서 서보 포트를 쓰는 명령(`run`, `zero`, `apply`, `check`, `timing`)은 서비스를 멈춘 뒤 돌린다: 팔이 꺼짐(쉬는 자세, 토크 꺼짐)일 때 `uv run tools/deploy.py stop hori1`, 끝나면 `start hori1`이다. 판 폴더에서, 어댑터는 고정 경로로, 기록은 기록 폴더로 준다. Enter로 멈추는 명령은 `ssh -t`로 사용자가 보는 창에서 띄운다:
 
@@ -160,3 +162,19 @@ ssh -t hori1 'cd /opt/horilab/current && ./horibot-controller run --script data/
 - 어댑터 경로는 `./horibot-controller ports`나 `selfcheck`가 보인다.
 - 기록은 파이의 타이머가 NAS로 올린다 (몇 분마다, 2분 넘게 안 바뀐 파일). 서비스로 끄면 끄기 전에 남은 기록을 2분까지 올린다. 바로 올리려면 `ssh hori1 sudo systemctl start horilab-upload.service`, PC에서 받을 때는 `uv run tools/sync.py pull`이다. 30일 지난 기록은 NAS에 같은 파일이 있게 한 뒤 파이에서 지운다. 마지막으로 올린 때는 `status hori1`이 보인다.
 - 커널을 올린 뒤에는 `setup hori1`을 다시 돌려 부팅 인자가 남았는지 본다. 실행 명령도 빠진 것을 "알림"으로 보인다.
+
+## 10. 집 안 이름의 인증서 (NAS)
+
+폰의 펜던트 화면은 HTTPS로 연다 ([0048](decisions/0048-pendant-screen.md)의 8). NAS가 Let's Encrypt에서 `*.home.<도메인>` 인증서를 DNS-01로 받고 갱신해 파이의 NAS 사용자(`horilab-pi`) 홈에 두면, 컨트롤러 파이가 받아 온다 (9의 처음 설정이 넣은 타이머). 도메인은 Route 53에 있고 레포에는 적지 않는다. NAS 쪽은 관리자 계정으로 한 번 한다.
+
+1. Route 53: 파이마다 `<파이>.home.<도메인>` A 레코드에 그 파이의 집 랜 주소를 둔다. IAM 사용자(`horilab-nas-acme`)를 두고, 인라인 정책으로 그 영역의 `_acme-challenge.home.<도메인>` TXT만 바꾸게 하고(`route53:ChangeResourceRecordSets`에 `route53:ChangeResourceRecordSetsNormalizedRecordNames`와 `route53:ChangeResourceRecordSetsRecordTypes` 조건), 그 영역의 레코드 읽기(`ListResourceRecordSets`)와 바뀜 확인(`GetChange`)만 준다. 열쇠는 화면에 띄우지 않고 NAS의 설정 파일에만 둔다.
+2. NAS 관리자 홈에 둔다:
+   - `~/bin/lego`: [lego](https://github.com/go-acme/lego) 공식 배포의 linux_amd64 실행 파일. 지금은 v5.7.0이다 (배포의 checksums 파일과 SHA-256을 맞췄다). 판을 올릴 때는 나온 지 일주일 넘은 판을 쓴다.
+   - `~/bin/tls-renew.sh`: 레포의 `tools/nas/tls-renew.sh` (권한 700).
+   - `~/tls/lego.env` (`~/tls`는 700, 파일은 600): `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION=us-east-1`, `AWS_HOSTED_ZONE_ID`, `TLS_NAME=home.<도메인>`.
+3. 처음 받기: 시험 서버에서 먼저 `TLS_SERVER=letsencrypt-staging sh ~/bin/tls-renew.sh once`, 되면 `sh ~/bin/tls-renew.sh once`. 받은 것은 `/var/services/homes/horilab-pi/tls/home.pem`(열쇠와 인증서 사슬)에 놓인다. ACME 계정은 메일 없이 만든다.
+4. 작업 스케줄러에 부팅 작업 "인증서 갱신"을 관리자 계정으로 둔다: `/bin/sh <관리자 홈>/bin/tls-renew.sh loop`. 하루에 한 번 갱신을 보고, 기록은 `~/tls/renew.log`에 남는다.
+5. 파이에서 받아 왔는지는 `uv run tools/deploy.py status hori1`의 "인증서" 줄(끝나는 날)로 본다.
+
+- lego의 계정과 인증서(`~/tls/lego/`)는 NAS에만 있다. 잃으면 3부터 다시 한다.
+- 갱신이 늦어지거나 만료되면 컨트롤러가 살필 것에 올린다 (0048의 6).

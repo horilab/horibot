@@ -8,6 +8,9 @@
 # 멈추기와 띄우기는 PC의 배포 명령으로 한다: uv run tools/deploy.py stop|start <파이> (꺼짐일 때만 멈춘다).
 # API는 [::]로 IPv6와 IPv4를 같이 듣는다 (리눅스 기본 net.ipv6.bindv6only=0). 파이가 알리는 <이름>.local은 IPv6
 # 링크 주소도 실어서, 윈도우는 IPv6로 먼저 붙는다: IPv4로만 들으면 거절당하고 2초 뒤에야 IPv4로 넘어간다.
+# 같은 API와 펜던트 화면을 443에서 HTTPS로도 낸다 (docs/decisions/0048-pendant-screen.md의 7). 인증서는 타이머
+# (horilab-tls.timer)가 NAS에서 받아 오고 컨트롤러는 바뀌면 다시 읽어서, 받아 오기를 기다려 뜨지 않는다. 1024 아래
+# 포트를 열 권한(CAP_NET_BIND_SERVICE)만 따로 준다.
 [Unit]
 Description=horilab: 컨트롤러 서비스
 After=network.target horilab-cpu.service
@@ -19,7 +22,8 @@ User=horilab-controller
 Group=horilab
 UMask=0002
 WorkingDirectory=/opt/horilab/current
-ExecStart=/opt/horilab/current/horibot-controller serve --listen [::]:5700 --records /var/lib/horilab/records --power-off --upload-status /var/lib/horilab/upload/last-ok --camera-off horilab-poweroff@hori2.local --camera-off-key /var/lib/horilab/keys/camera-pi-poweroff --camera-off-known-hosts /var/lib/horilab/keys/known_hosts
+ExecStart=/opt/horilab/current/horibot-controller serve --listen [::]:5700 --https [::]:443 --tls /var/lib/horilab/tls/home.pem --records /var/lib/horilab/records --power-off --upload-status /var/lib/horilab/upload/last-ok --camera-off horilab-poweroff@hori2.local --camera-off-key /var/lib/horilab/keys/camera-pi-poweroff --camera-off-known-hosts /var/lib/horilab/keys/known_hosts
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 LimitRTPRIO=90
 LimitMEMLOCK=infinity
 WatchdogSec=3

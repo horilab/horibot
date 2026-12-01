@@ -21,6 +21,9 @@
 #   사용자만 읽는다. 올리기를 마친 때는 /var/lib/horilab/upload/last-ok에 두고 컨트롤러가 읽는다.
 # - 컨트롤러 서비스가 끄기 때 카메라 파이를 끄는 열쇠(/var/lib/horilab/keys/camera-pi-poweroff)를 서비스 사용자
 #   몫으로 만든다. 카메라 파이 쪽(그 열쇠로 끄기만 하는 사용자)과 그 호스트 키는 배포 명령의 camera가 넣는다.
+# - 집 안 이름의 인증서 (0048의 7): 업로드 사용자가 켤 때와 6시간마다 NAS에서 받아(horilab-tls.timer)
+#   /var/lib/horilab/tls/에 둔다. 폴더는 업로드 사용자가 쓰고 horilab 그룹(컨트롤러 서비스)만 읽는다 (setgid).
+#   컨트롤러 서비스는 443을 연다 (유닛이 그 권한만 준다).
 # - 설치 설정은 처음 한 번만 깔고 덮지 않는다 (파이에서 고친 값이다).
 # - 이 파이의 이름을 집 네트워크에 알린다 (mDNS, avahi-daemon): PC와 휴대폰이 <이름>.local로 찾는다.
 # - 부팅 인자와 그룹은 다시 켜거나 다시 로그인해야 걸린다.
@@ -36,6 +39,7 @@ SETTINGS=/var/lib/horilab/settings
 UPLOADER=horilab-upload
 UPLOAD_HOME=/var/lib/horilab-upload
 UPLOAD_STATUS=/var/lib/horilab/upload
+TLS_DIR=/var/lib/horilab/tls
 RECORDS=/var/lib/horilab/records
 KEYS=/var/lib/horilab/keys
 CAMERA_KEY=$KEYS/camera-pi-poweroff
@@ -190,9 +194,10 @@ want_dir /opt/horilab/releases 2775 "root:$GROUP"
 want_dir /var/lib/horilab 2775 "root:$GROUP"
 want_dir "$RECORDS" 2775 "root:$GROUP"
 want_dir "$SETTINGS" 2775 "root:$GROUP"
-# 올리기를 마친 때 (업로드 사용자가 쓰고 컨트롤러가 읽는다)
+# 올리기를 마친 때 (업로드 사용자가 쓰고 컨트롤러가 읽는다). 인증서 (업로드 사용자가 받아 두고 horilab 그룹만 읽는다)
 if id "$UPLOADER" >/dev/null 2>&1 || [ "$MODE" = apply ]; then
   want_dir "$UPLOAD_STATUS" 2755 "$UPLOADER:$UPLOADER"
+  want_dir "$TLS_DIR" 2750 "$UPLOADER:$GROUP"
 fi
 
 # 3c. 업로드 사용자가 기록 폴더에서 지울 수 있게 (0026의 5): 기록 폴더와 그 아래 모든 폴더에 ACL로 쓰기를 주고, 새로
@@ -357,6 +362,13 @@ fi
 if want_file "업로드 유닛 (끄기 때)" "$UNITS/horilab-upload-now.service" 644 <"$HERE/horilab-upload-now.service"; then
   RELOAD=1
 fi
+# 11a. 인증서 받아 오기 (0048의 7): 켤 때와 6시간마다 도는 타이머
+if want_file "인증서 유닛" "$UNITS/horilab-tls.service" 644 <"$HERE/horilab-tls.service"; then
+  RELOAD=1
+fi
+if want_file "인증서 타이머" "$UNITS/horilab-tls.timer" 644 <"$HERE/horilab-tls.timer"; then
+  RELOAD=1
+fi
 # 11b. 컨트롤러 서비스 (0047의 8)
 if want_file "컨트롤러 유닛" "$UNITS/horilab-controller.service" 644 <"$HERE/horilab-controller.service"; then
   RELOAD=1
@@ -365,7 +377,7 @@ fi
 if [ "$RELOAD" -eq 1 ]; then
   systemctl daemon-reload
 fi
-for unit in horilab-cpu.service horilab-upload.timer; do
+for unit in horilab-cpu.service horilab-upload.timer horilab-tls.timer; do
   if [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" = enabled ]; then
     ok 유닛 "$unit 켜짐"
   elif [ "$MODE" = check ]; then

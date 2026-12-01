@@ -121,7 +121,7 @@ export type ReasonKind =
  * 살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다.
  */
 export type NoticeKind =
-  "unsent_records" | "upload_stalled" | "low_space" | "clock" | "boot_config";
+  "unsent_records" | "upload_stalled" | "low_space" | "clock" | "boot_config" | "certificate";
 /**
  * 살필 것의 급한 정도.
  */
@@ -1157,4 +1157,4 @@ export interface PowerOffEvent {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.5";
+export const API_VERSION = "0.6";

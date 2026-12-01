@@ -52,6 +52,7 @@ use horibot_controller::service::{
 };
 use horibot_controller::settings::{Direction, GRIPPER_NAME, JOINT_NAMES, Joint, Settings};
 use horibot_controller::system::{self, CameraPi, Environment, LoopStats, LoopThread};
+use horibot_controller::tls;
 use horibot_controller::trial::{self, Trials};
 use horibot_controller::upkeep::{self, Probes};
 use horibot_controller::zero;
@@ -128,6 +129,10 @@ const USAGE: &str = "\
   --auto              자동 모드로 시작한다 (serve --sim에서만: 사람이 없는 판)
   --pendant <폴더>    펜던트 화면 파일을 이 폴더에서 낸다 (serve. 기본은 실행 파일 옆의 pendant/가 있으면 그것.
                       PC에서는 pendant/app/dist: `corepack pnpm build`로 만든다, 0048의 9)
+  --https <주소>      API와 펜던트 화면을 이 주소에서 HTTPS로도 낸다 (serve, --tls와 같이. 컨트롤러 파이의 유닛은
+                      [::]:443). 인증서를 읽지 못하거나 주소를 열지 못하면 HTTPS 없이 뜨고 살필 것에 올린다 (0048의 7)
+  --tls <파일>        HTTPS의 열쇠와 인증서 사슬을 묶은 PEM 파일 (예: /var/lib/horilab/tls/home.pem. 컨트롤러 파이는
+                      켤 때 NAS에서 받아 온다)
   --power-off         끄기를 마치면 남은 기록을 올리고(2분까지) \"꺼도 된다\"를 이벤트와 게임패드 떨림으로 알린 뒤
                       이 컴퓨터를 끈다 (serve, 실물에서만. 컨트롤러 파이의 유닛이 준다. sudo 규칙은 처음 설정)
   --camera-off <사용자@호스트>
@@ -204,6 +209,10 @@ struct Options {
     auto: bool,
     /// 펜던트 화면 파일의 폴더 (serve)
     pendant: Option<PathBuf>,
+    /// HTTPS의 주소 (serve)
+    https: Option<SocketAddr>,
+    /// HTTPS의 열쇠와 인증서 사슬 (serve)
+    tls: Option<PathBuf>,
     /// 끄기를 마치면 남은 기록을 올리고 컴퓨터를 끈다 (serve, 컨트롤러 파이)
     power_off: bool,
     /// 끄기에서 끌 카메라 파이 (`사용자@호스트`, serve --power-off)
@@ -266,6 +275,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         listen: None,
         auto: false,
         pendant: None,
+        https: None,
+        tls: None,
         power_off: false,
         camera_off: None,
         camera_off_key: None,
@@ -370,6 +381,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                     args.next().ok_or("--pendant 뒤에 폴더가 없다")?,
                 ))
             }
+            "--https" => {
+                let text = args.next().ok_or("--https 뒤에 주소가 없다")?;
+                options.https = Some(text.parse().map_err(|_| {
+                    format!("--https는 주소:포트다 (예: [::]:443, 127.0.0.1:5743): {text}")
+                })?);
+            }
+            "--tls" => {
+                options.tls = Some(PathBuf::from(args.next().ok_or("--tls 뒤에 파일이 없다")?))
+            }
             "--power-off" => options.power_off = true,
             "--camera-off" => {
                 options.camera_off = Some(
@@ -453,6 +473,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     }
     if options.pendant.is_some() && options.command != Command::Serve {
         return Err("--pendant는 serve에서만 쓴다".to_owned());
+    }
+    if (options.https.is_some() || options.tls.is_some()) && options.command != Command::Serve {
+        return Err("--https와 --tls는 serve에서만 쓴다".to_owned());
+    }
+    if options.https.is_some() != options.tls.is_some() {
+        return Err("--https(주소)와 --tls(인증서)는 같이 준다".to_owned());
     }
     if options.upload_status.is_some() && options.command != Command::Serve {
         return Err("--upload-status는 serve에서만 쓴다".to_owned());
@@ -1362,6 +1388,28 @@ fn pendant_dir(options: &Options) -> Result<Option<PathBuf>, String> {
     Ok(beside.filter(|dir| dir.join("index.html").is_file()))
 }
 
+/// HTTPS (0048의 7): `--https`의 주소를 묶는다. 인증서(`--tls`)는 API 스레드가 읽고 바뀌면 다시 읽는다. 주소를 열지
+/// 못하면 까닭을 알리고 HTTPS 없이 뜬다 (살필 것에 오른다): 팔과 집 랜의 API는 인증서에 기대지 않는다.
+fn https_setup(options: &Options) -> tls::Setup {
+    let (Some(path), Some(address)) = (&options.tls, options.https) else {
+        return tls::Setup::Off;
+    };
+    match TcpListener::bind(address) {
+        Ok(listener) => {
+            println!("HTTPS: {address} (인증서 {})", path.display());
+            tls::Setup::Serving {
+                listener,
+                path: path.clone(),
+            }
+        }
+        Err(error) => {
+            let why = format!("HTTPS 주소 {address}을 열지 못했다: {error}");
+            println!("알림: {why}");
+            tls::Setup::Failed(why)
+        }
+    }
+}
+
 /// 부딪힘 검사의 형상 폴더: 로봇 설정 옆의 `collision/`.
 fn collision_dir(options: &Options) -> PathBuf {
     options
@@ -1419,6 +1467,7 @@ fn serve(options: &Options) -> Result<(), String> {
         Some(dir) => println!("펜던트 화면: {} (http://{listen}/)", dir.display()),
         None => println!("펜던트 화면 파일이 없어 API만 연다 (--pendant)"),
     }
+    let https = https_setup(options);
     let off = realtime_off_reason(options);
     let environment = Environment::read();
     if off.is_none() {
@@ -1478,6 +1527,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 power_off: None,
                 upkeep: UpkeepSetup::host(options.upload_status.clone(), None),
                 pendant,
+                https,
             })
         }
         None => {
@@ -1518,6 +1568,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 }),
                 upkeep: UpkeepSetup::host(options.upload_status.clone(), boot),
                 pendant,
+                https,
             })
         }
     }

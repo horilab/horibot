@@ -172,7 +172,7 @@ API의 `phase`(꺼짐, 일어나는 중, 준비, 쉬러 가는 중, 끄는 중)�
 - 올린 지 일주일이 안 된 판(sha2 0.11.2, zstd 0.14.5)은 쓰지 않고 그 앞 판으로 묶는다.
 - systemd 신호는 라이브러리 없이 표준 라이브러리로 보낸다 (알림 소켓에 짧은 글 하나다).
 - tokio의 신호 기능은 쓰지 않는다: 위 확인 때 빌드한 묶음 밖의 크레이트(signal-hook-registry, errno)를 끌어온다. 서비스의 멈춤 신호(SIGTERM, Ctrl+C)는 실행 명령과 같은 코드(`rt::catch_stop_signals`, 리눅스)가 받는다. 새로 묶은 크레이트는 모두 위 확인 때의 판이다.
-- TLS는 rustls에 암호를 aws-lc-rs로 얹는다 ([0048](0048-pendant-screen.md)의 만드는 차례 3). rustls와 tokio-rustls의 기본이 aws-lc-rs라 ring을 고르면 기본 기능을 모두 꺼야 하고, ring은 보안 수리만 받는다. aws-lc-sys는 C 컴파일러만 있으면 되고, zig로 빌드되는 것은 0026의 3에서 봤다. 실행 파일이 얼마나 커지는지는 넣을 때 잰다.
+- TLS는 rustls에 암호를 aws-lc-rs로 얹는다 ([0048](0048-pendant-screen.md)의 만드는 차례 3). rustls와 tokio-rustls의 기본이 aws-lc-rs라 ring을 고르면 기본 기능을 모두 꺼야 하고, ring은 보안 수리만 받는다. aws-lc-sys는 C 컴파일러만 있으면 되고, zig로 빌드되는 것은 0026의 3에서 봤다. 넣으니 파이용 실행 파일이 20.2 MB에서 26.8 MB로 커졌다 (소스 줄 정보 포함, 2026-12-01).
   - 받는 쪽(TLS 연결을 받는 listener)은 지금의 axum serve와 끄는 흐름에 맞춰 직접 짠다: 연결 맺기는 연결마다 따로 돌리고 시간 제한을 두며, 상대 주소를 이어 준다 (0048의 7이 쓴다). ALPN은 http/1.1만 둔다. axum-server는 쓰지 않는다: 한 달 사이 판이 셋 나왔고 하나는 회수됐다.
   - 명령 줄 도구가 wss로 붙을 때는 tokio-tungstenite의 rustls 기능을 같은 암호로 쓴다.
 - 확인 (2026-11-30):

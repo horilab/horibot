@@ -156,13 +156,17 @@ def test_the_controller_unit_runs_the_service_of_the_current_release() -> None:
     command = unit["ExecStart"].split()
     assert command[0] == f"{deploy.CURRENT}/{deploy.BINARY}"
     assert unit["WorkingDirectory"] == deploy.CURRENT
-    # 서보 어댑터는 찾는다(--port 없음), API는 집 랜에 IPv6와 IPv4로 연다, 끄기를 마치면 파이를 끈다.
-    # 기록 올리기가 끊겼는지는 업로드 유닛의 last-ok로 보고, 끄기의 끝에 카메라 파이를 끄기만 되는 열쇠로 끈다
-    # (열쇠와 known_hosts는 setup과 camera 명령이 넣는 자리)
+    # 서보 어댑터는 찾는다(--port 없음), API는 집 랜에 IPv6와 IPv4로 열고 443에서 HTTPS로도 연다 (인증서는
+    # 타이머가 받아 오는 자리), 끄기를 마치면 파이를 끈다. 기록 올리기가 끊겼는지는 업로드 유닛의 last-ok로 보고,
+    # 끄기의 끝에 카메라 파이를 끄기만 되는 열쇠로 끈다 (열쇠와 known_hosts는 setup과 camera 명령이 넣는 자리)
     assert command[1:] == [
         "serve",
         "--listen",
         "[::]:5700",
+        "--https",
+        "[::]:443",
+        "--tls",
+        deploy.TLS_FILE,
         "--records",
         deploy.RECORDS,
         "--power-off",
@@ -175,6 +179,8 @@ def test_the_controller_unit_runs_the_service_of_the_current_release() -> None:
         "--camera-off-known-hosts",
         deploy.CAMERA_KNOWN_HOSTS,
     ]
+    # 443을 여는 권한만 따로 준다
+    assert unit["AmbientCapabilities"] == "CAP_NET_BIND_SERVICE"
     # 로그인 세션의 한도(limits.d)는 서비스에 걸리지 않는다: 실행 루프의 우선순위와 메모리 잠금
     assert int(unit["LimitRTPRIO"]) >= int(_rust_const("LOOP_PRIORITY"))
     assert unit["LimitMEMLOCK"] == "infinity"
@@ -184,6 +190,35 @@ def test_the_controller_unit_runs_the_service_of_the_current_release() -> None:
     stop = re.search(r"from_secs\((\d+)\)", _rust_const("STOP_LIMIT", SERVICE_RS))
     assert limit and stop
     assert float(limit.group(1)) < float(stop.group(1)) < _seconds(unit["TimeoutStopSec"])
+
+
+def test_the_certificate_comes_from_the_nas_without_holding_up_the_controller() -> None:
+    template = (PI / "horilab-tls.service.in").read_text(encoding="utf-8")
+    unit = deploy.upload_unit(template, deploy.tls_args())
+    (fetch,) = _exec_lines(unit)
+    # NAS가 파이의 NAS 사용자 홈에 둔 한 파일(tools/nas/tls-renew.sh)을 컨트롤러가 읽는 자리로 받는다
+    folder = deploy.TLS_FILE.rsplit("/", 1)[0]
+    assert fetch.startswith(
+        f"/usr/local/bin/rclone copyto {sync.REMOTE}:home/tls/home.pem {deploy.TLS_FILE} "
+    )
+    assert f"--config {deploy.UPLOAD_CONFIG}" in fetch
+    nas_script = (ROOT / "tools" / "nas" / "tls-renew.sh").read_text(encoding="utf-8")
+    assert "OUT=/var/services/homes/horilab-pi/tls" in nas_script and sync.PI_USER == "horilab-pi"
+    assert '"$OUT/home.pem"' in nas_script
+    # 기록 올리기와 같은 사용자와 열쇠로, 인증서 폴더에만 쓴다. 받은 파일은 horilab 그룹(컨트롤러)만 읽는다
+    values = _values(unit)
+    assert values["User"] == "horilab-upload"
+    assert values["UMask"] == "0027"
+    assert values["ReadWritePaths"].split() == [deploy.UPLOAD_HOME, folder]
+    script = SETUP.read_text(encoding="utf-8")
+    assert f"TLS_DIR={folder}" in script
+    assert 'want_dir "$TLS_DIR" 2750 "$UPLOADER:$GROUP"' in script
+    assert "horilab-tls.timer" in script
+    # 컨트롤러는 받아 오기를 기다려 뜨지 않는다 (파일이 바뀌면 다시 읽는다): 켤 때와 그 뒤로 몇 시간마다 받는다
+    controller = (PI / "horilab-controller.service").read_text(encoding="utf-8")
+    assert not re.search(r"^(After|Wants|Requires)=.*horilab-tls", controller, re.M)
+    timer = _unit("horilab-tls.timer")
+    assert timer["OnBootSec"] and timer["OnUnitActiveSec"]
 
 
 def test_the_sudo_rule_allows_what_the_controller_calls() -> None:

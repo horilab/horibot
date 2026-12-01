@@ -1,0 +1,26 @@
+# horilab: 집 안 이름의 인증서를 NAS에서 받아 온다 (docs/decisions/0048-pendant-screen.md의 7, 9). pi/controller/setup.sh가
+# 넣고 타이머(horilab-tls.timer)가 띄운다. 배포 명령(tools/deploy.py)이 @RCLONE_ARGS@를 채워 만든다.
+# NAS가 갱신해 파이의 NAS 사용자 홈에 둔 파일(열쇠와 인증서 사슬을 묶은 하나, tools/nas/tls-renew.sh)을 기록 올리기와 같은
+# 업로드 사용자와 열쇠로 받는다. 폴더는 setgid(horilab 그룹)라 받은 파일은 horilab 그룹이 읽고(컨트롤러 서비스) 다른
+# 사용자는 못 읽는다 (UMask 027). rclone은 임시 이름으로 받은 뒤 이름을 바꿔, 반쯤 받은 파일이 보이지 않는다. 컨트롤러는
+# 파일이 바뀌면 30초 안에 다시 읽으므로 이 유닛을 기다려 뜨지 않는다. NAS에 닿지 않으면 갖고 있던 것을 그대로 쓴다.
+[Unit]
+Description=horilab: 인증서를 NAS에서 받아 온다
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/horilab-upload/rclone.conf
+
+[Service]
+Type=oneshot
+TimeoutStartSec=2min
+User=horilab-upload
+Group=horilab-upload
+UMask=0027
+Nice=10
+CPUAffinity=0-2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/horilab-upload /var/lib/horilab/tls
+ExecStart=/usr/local/bin/rclone @RCLONE_ARGS@ --config /var/lib/horilab-upload/rclone.conf --cache-dir /var/lib/horilab-upload/cache

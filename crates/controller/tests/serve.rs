@@ -32,6 +32,7 @@ use horibot_controller::service::{
     CAMERA_OFF_LIMIT, Config, PowerOff, RecordsSetup, Service, UPLOAD_LIMIT, UpkeepSetup,
 };
 use horibot_controller::settings::{JOINT_NAMES, Settings};
+use horibot_controller::tls;
 use horibot_controller::upkeep::Probes;
 use horibot_servo::sim::{SimBus, SimServo};
 use serde_json::Value;
@@ -197,6 +198,7 @@ fn the_service_runs_a_day_on_the_simulation() {
             scan_every: Duration::from_millis(200),
         },
         pendant: None,
+        https: tls::Setup::Off,
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let url = service.url();

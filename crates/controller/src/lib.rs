@@ -5,7 +5,7 @@
 //! 순서(runner), 시험 순서에서 서보 게인을 바꿔 보는 시험 값(trial), 경로 계획(kinematics, plan), 부딪힘
 //! 검사(collision), 실행 루프 스레드의 실시간 설정과 실행 환경 점검(rt, system), 게임패드(gamepad)와 게임패드
 //! 조그(jog), 컨트롤러 서비스(service: 동작 층 arm과 이동 계획 motion을 실행 루프 스레드에서 돌리고, API 서버
-//! server로 손님을 받고, recorder가 기록을 MCAP으로 쓰고, upkeep이 상태의 기록 칸과 살필 것을 쥔다, 0047, 0048)가 있다. 서보를 움직이는 명령은 joints만 낸다 (0009의 한곳 안전 검사). prepare와
+//! server로 손님을 받고(tls는 그 HTTPS), recorder가 기록을 MCAP으로 쓰고, upkeep이 상태의 기록 칸과 살필 것을 쥔다, 0047, 0048)가 있다. 서보를 움직이는 명령은 joints만 낸다 (0009의 한곳 안전 검사). prepare와
 //! zero는 EEPROM만 쓰고, bus_timing은 토크가 꺼진 서보에 읽은 값을 다시 쓰고 응답 지연만 잠근 채 바꿔서 서보를
 //! 움직이지 않는다.
 
@@ -31,6 +31,7 @@ pub mod service;
 pub mod settings;
 pub mod system;
 mod timing;
+pub mod tls;
 pub mod trial;
 pub mod upkeep;
 pub mod zero;

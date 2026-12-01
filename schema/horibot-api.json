@@ -1990,6 +1990,12 @@
           "const": "boot_config",
           "description": "부팅 설정이 빠졌다 (코어 3 떼어 두기)",
           "default": "boot_config"
+        },
+        {
+          "type": "string",
+          "const": "certificate",
+          "description": "집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)",
+          "default": "certificate"
         }
       ],
       "description": "살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다."
@@ -2551,5 +2557,5 @@
       "description": "끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7)."
     }
   },
-  "x-api-version": "0.5"
+  "x-api-version": "0.6"
 }
