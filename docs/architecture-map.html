@@ -1,0 +1,1327 @@
+<title>horibot 구조 지도</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<!-- 원본: docs/architecture-map.html. 아티팩트 "horibot 구조 지도"로 올린다. 결정 문서가 바뀌면 같이 고친다. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: 집의 로봇 셀을 배선도처럼 본다. 점 격자 위에 구역(밖, 집, 코드), 기판 같은 기기 틀, 오가는 것마다 색이 다른 선. 왼쪽은 지도, 오른쪽은 읽는 칸 (폰에서는 아래). */
+:root{
+  --bg:#F1F4F6; --dot:#C9D2D8; --zone:#E7ECEF; --zone-ink:#7B8994;
+  --frame:#F7F9FA; --card:#FFFFFF; --card-plan:#F3F6F7;
+  --ink:#14202A; --ink-2:#455460; --muted:#6E7D88;
+  --edge:#8796A1; --edge-soft:#AAB6BE;
+  --accent:#0A6C8C; --accent-soft:rgba(10,108,140,.12); --on-accent:#FFFFFF;
+  --wip:#A36708; --wip-soft:rgba(197,131,20,.17);
+  --c-api:#2C58CF; --c-bus:#7448C2; --c-video:#C95E16; --c-rec:#0D8165; --c-out:#BC3452; --c-web:#56646E; --c-hw:#8590A0;
+  --panel:#FFFFFF; --panel-line:#D8E0E5; --shadow:0 1px 2px rgba(20,32,42,.06),0 8px 28px rgba(20,32,42,.10);
+  --f-sans:"IBM Plex Sans KR","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;
+  --f-mono:"IBM Plex Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0C1216; --dot:#1E2930; --zone:#10181D; --zone-ink:#6A7984;
+    --frame:#121B21; --card:#17212A; --card-plan:#121A20;
+    --ink:#E0E8ED; --ink-2:#A6B4BE; --muted:#7C8B96;
+    --edge:#566774; --edge-soft:#35434E;
+    --accent:#4DB3D8; --accent-soft:rgba(77,179,216,.16); --on-accent:#05222D;
+    --wip:#E0A63A; --wip-soft:rgba(224,166,58,.17);
+    --c-api:#7D9DFF; --c-bus:#B28AF0; --c-video:#EF9A57; --c-rec:#3CC79F; --c-out:#EE7590; --c-web:#9AA8B3; --c-hw:#6F7D88;
+    --panel:#11191E; --panel-line:#23303A; --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 30px rgba(0,0,0,.35);
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0C1216; --dot:#1E2930; --zone:#10181D; --zone-ink:#6A7984;
+  --frame:#121B21; --card:#17212A; --card-plan:#121A20;
+  --ink:#E0E8ED; --ink-2:#A6B4BE; --muted:#7C8B96;
+  --edge:#566774; --edge-soft:#35434E;
+  --accent:#4DB3D8; --accent-soft:rgba(77,179,216,.16); --on-accent:#05222D;
+  --wip:#E0A63A; --wip-soft:rgba(224,166,58,.17);
+  --c-api:#7D9DFF; --c-bus:#B28AF0; --c-video:#EF9A57; --c-rec:#3CC79F; --c-out:#EE7590; --c-web:#9AA8B3; --c-hw:#6F7D88;
+  --panel:#11191E; --panel-line:#23303A; --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 30px rgba(0,0,0,.35);
+  color-scheme:dark;
+}
+html{height:100%;box-sizing:border-box}
+*,*::before,*::after{box-sizing:inherit}
+body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 var(--f-sans);overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit}
+.app{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr);gap:10px;padding-block:12px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-width:0}
+.brand{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;min-width:0}
+.brand h1{margin:0;font-size:18px;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+.asof{font-size:12px;color:var(--muted)}
+.controls{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;min-width:0}
+.grp{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.grp .lbl{font-size:11.5px;color:var(--muted);letter-spacing:.08em;margin-right:2px}
+.btn{border:1px solid var(--panel-line);background:var(--panel);border-radius:999px;padding:4px 11px;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;line-height:1.5}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.stage{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:12px}
+.canvas{position:relative;min-width:0;min-height:0;border:1px solid var(--panel-line);border-radius:14px;overflow:hidden;background:var(--bg)}
+#map{display:block;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+#map.grabbing{cursor:grabbing}
+#map:focus{outline:none}
+#map:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.badge{position:absolute;left:12px;top:12px;background:var(--panel);border:1px solid var(--panel-line);border-radius:10px;padding:5px 10px;font-size:12px;color:var(--ink-2);box-shadow:var(--shadow);pointer-events:none;max-width:calc(100% - 24px)}
+.badge b{color:var(--ink);font-weight:600;margin-right:6px;font-variant-numeric:tabular-nums}
+.zoom{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:6px}
+.zoom button{width:34px;height:34px;border-radius:9px;border:1px solid var(--panel-line);background:var(--panel);box-shadow:var(--shadow);cursor:pointer;display:grid;place-items:center;font-size:18px;line-height:1}
+.zoom button:hover{color:var(--accent);border-color:var(--accent)}
+.zoom button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.hint{position:absolute;left:12px;bottom:12px;font-size:12px;color:var(--muted);background:var(--panel);border:1px solid var(--panel-line);border-radius:10px;padding:4px 10px;transition:opacity .4s;max-width:calc(100% - 80px)}
+.hint.gone{opacity:0;pointer-events:none}
+.panel{min-height:0;min-width:0;overflow:auto;background:var(--panel);border:1px solid var(--panel-line);border-radius:14px;padding:16px 18px 22px;overscroll-behavior:contain}
+.panel-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.crumb{font-size:12px;color:var(--muted);letter-spacing:.02em;min-width:0}
+.panel-tools{display:flex;gap:6px;flex-shrink:0}
+.icon-btn{border:1px solid var(--panel-line);background:var(--panel);border-radius:8px;padding:2px 9px;font-size:12px;cursor:pointer}
+.icon-btn:hover{border-color:var(--accent);color:var(--accent)}
+.icon-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sheet-toggle{display:none}
+.panel h2{margin:4px 0 8px;font-size:19px;line-height:1.35;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+.panel h3{margin:20px 0 8px;font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.1em}
+.panel p{margin:0 0 10px;max-width:62ch}
+.panel ul,.panel ol{margin:0 0 10px;padding-left:18px}
+.panel li{margin:0 0 6px}
+.lede{font-size:14.5px;color:var(--ink)}
+.meta{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:11.5px;font-weight:600;border:1px solid transparent;white-space:nowrap}
+.pill.live{background:var(--zone);color:var(--ink)}
+.pill.part{background:var(--zone);color:var(--ink-2);border-color:var(--edge-soft);border-style:dashed}
+.pill.wip{background:var(--wip-soft);color:var(--wip)}
+.pill.next{background:var(--accent-soft);color:var(--accent)}
+.pill.plan{background:transparent;color:var(--muted);border-color:var(--edge-soft);border-style:dashed}
+.tag{display:inline-block;border-radius:6px;padding:1px 7px;font-size:11.5px;background:var(--zone);color:var(--ink-2)}
+.code{list-style:none;padding:0}
+.code li{margin:0 0 4px}
+.code code,.mono-t{font-family:var(--f-mono);font-size:12.5px}
+.code a,.docs a{color:var(--accent);text-decoration:none;border-bottom:1px solid var(--accent-soft)}
+.code a:hover,.docs a:hover{border-bottom-color:var(--accent)}
+.docs{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:6px 12px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.act{border:1px solid var(--panel-line);background:var(--panel);border-radius:9px;padding:5px 12px;font-size:13px;cursor:pointer}
+.act.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.act:hover{border-color:var(--accent)}
+.act:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.act[disabled]{opacity:.4;cursor:default}
+.levels{list-style:none;padding:0}
+.levels li{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin-bottom:8px}
+.levels .n{font-weight:700;font-variant-numeric:tabular-nums;color:var(--accent)}
+.levels .t{font-weight:600}
+.levels .d{grid-column:2;color:var(--ink-2);font-size:13.5px}
+.progress{list-style:none;padding:0}
+.progress li{display:grid;grid-template-columns:86px 1fr;gap:8px;align-items:start;font-size:13.5px}
+.progress .pill{justify-self:start;margin-top:2px}
+.legend{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:12.5px;color:var(--ink-2)}
+.legend div{display:flex;align-items:center;gap:8px;min-width:0}
+.legend svg{flex:0 0 auto}
+.src{font-size:12.5px;color:var(--muted);margin-top:16px}
+.steps{list-style:none;padding:0;counter-reset:s}
+.steps li{margin:0 0 6px}
+.steps button{display:grid;grid-template-columns:22px 1fr;gap:8px;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:10px;padding:7px 8px;cursor:pointer;font-size:13.5px;line-height:1.55;color:var(--ink-2)}
+.steps button:hover{background:var(--zone)}
+.steps button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.steps .num{font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.steps li.cur button{background:var(--accent-soft);color:var(--ink);border-color:var(--accent-soft)}
+.steps li.cur .num{color:var(--accent)}
+.sum{color:var(--ink-2)}
+.targets{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.targets button{border:1px solid var(--panel-line);background:var(--panel);border-radius:8px;padding:3px 9px;font-size:12.5px;cursor:pointer}
+.targets button:hover{border-color:var(--accent);color:var(--accent)}
+
+/* 지도 안 */
+#map text{font-family:var(--f-sans)}
+.dot{fill:var(--dot)}
+.zr{fill:var(--zone)}
+.zl{fill:var(--zone-ink);font-weight:600;letter-spacing:.06em}
+.bx>rect.b{fill:var(--card);stroke:var(--edge);stroke-width:1.1}
+.k-frame>rect.b{fill:var(--frame);stroke-width:1.3}
+.k-l3>rect.b{stroke-width:.7}
+.k-row>rect.b{fill:transparent;stroke:transparent}
+.k-row.clk:hover>rect.b{fill:var(--accent-soft);stroke:transparent}
+.k-note>rect.b{fill:transparent;stroke:var(--edge-soft);stroke-dasharray:2 3}
+.st-plan>rect.b,.st-next>rect.b{fill:var(--card-plan);stroke-dasharray:5 4}
+.st-plan>rect.b{stroke:var(--edge-soft)}
+.st-next>rect.b{stroke:var(--accent)}
+.k-l3.st-plan>rect.b,.k-l3.st-next>rect.b{stroke-dasharray:3 2.4}
+.st-wip>rect.b{stroke:var(--wip);stroke-width:1.8}
+.k-l3.st-wip>rect.b{stroke-width:1}
+.st-part>rect.b{stroke-dasharray:9 3 2 3}
+.tt{fill:var(--ink);font-weight:600}
+.st-plan .tt{fill:var(--ink-2)}
+.ts{fill:var(--ink-2)}
+.st-plan .ts{fill:var(--muted)}
+.bl{fill:var(--muted);font-weight:600;letter-spacing:.04em}
+.mono{font-family:var(--f-mono)!important;font-weight:500}
+.sub2{opacity:var(--sub2,1)}
+.chip.c-wip{fill:var(--wip-soft)}
+.chip-t.c-wip{fill:var(--wip);font-weight:600}
+.chip.c-next{fill:var(--accent-soft)}
+.chip-t.c-next{fill:var(--accent);font-weight:600}
+.chip.c-part{fill:var(--zone)}
+.chip-t.c-part{fill:var(--ink-2);font-weight:600}
+.bx.clk{cursor:pointer}
+.bx.clk:hover>rect.b{stroke:var(--accent)}
+.bx:focus{outline:none}
+.bx:focus-visible>rect.b{stroke:var(--accent);stroke-width:2.4}
+.bx.sel>rect.b{stroke:var(--accent);stroke-width:2.6;stroke-dasharray:none}
+.l3a{fill:none;stroke:var(--edge);stroke-width:.7}
+.l3ah{fill:var(--edge)}
+.cx .halo{fill:none;stroke:var(--zone);stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
+.cx .ln{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.cx.plan .ln{stroke-dasharray:7 5}
+.k-api .ln{stroke:var(--c-api)} .k-api .cl{fill:var(--c-api)} .f-api{fill:var(--c-api)}
+.k-bus .ln{stroke:var(--c-bus)} .k-bus .cl{fill:var(--c-bus)} .f-bus{fill:var(--c-bus)}
+.k-video .ln{stroke:var(--c-video)} .k-video .cl{fill:var(--c-video)} .f-video{fill:var(--c-video)}
+.k-rec .ln{stroke:var(--c-rec)} .k-rec .cl{fill:var(--c-rec)} .f-rec{fill:var(--c-rec)}
+.k-out .ln{stroke:var(--c-out)} .k-out .cl{fill:var(--c-out)} .f-out{fill:var(--c-out)}
+.k-web .ln{stroke:var(--c-web)} .k-web .cl{fill:var(--c-web)} .f-web{fill:var(--c-web)}
+.k-hw .ln{stroke:var(--c-hw)} .k-hw .cl{fill:var(--c-hw)} .f-hw{fill:var(--c-hw)}
+.f-l1{fill:var(--ink-2)}
+.cl{paint-order:stroke;stroke:var(--zone);stroke-width:3px;stroke-linejoin:round;font-weight:600}
+.l1 .l1r{fill:var(--card);fill-opacity:.86;stroke-width:1.8}
+.l1.tone-out .l1r{stroke:var(--c-out)}
+.l1.tone-rec .l1r{stroke:var(--c-rec)}
+.l1.tone-api .l1r{stroke:var(--c-api)}
+.l1.tone-bus .l1r{stroke:var(--c-bus)}
+.l1.tone-acc .l1r{stroke:var(--accent)}
+.l1.tone-hw .l1r{stroke:var(--edge)}
+.l1.clk{cursor:pointer}
+.l1.clk:hover .l1r{fill-opacity:1}
+.l1t{fill:var(--ink);font-weight:700;letter-spacing:-.01em}
+.l1d{fill:var(--ink-2)}
+.l1a .ln{fill:none;stroke:var(--ink-2);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.l1a.plan .ln{stroke-dasharray:9 7}
+.l1l{fill:var(--ink);paint-order:stroke;stroke:var(--zone);stroke-width:5px;stroke-linejoin:round;font-weight:500}
+#map.dim .bx:not(.hot):not(.k-zone){opacity:.15}
+#map.dim .bx.k-frame:not(.hot):not(.k-zone){opacity:.45}
+#map.dim .cx:not(.hot){opacity:.08}
+#map.dim .l1:not(.hot),#map.dim .l1a{opacity:.3}
+.cx.hot .ln{stroke-width:2.6}
+.cx.flow .ln{stroke-dasharray:3 6;animation:run .9s linear infinite}
+@keyframes run{to{stroke-dashoffset:-18}}
+.bx.focus>rect.b{stroke:var(--accent);stroke-width:3;stroke-dasharray:none;animation:pulse 1.5s ease-in-out infinite}
+@keyframes pulse{50%{stroke-opacity:.35}}
+@media (prefers-reduced-motion: reduce){
+  .cx.flow .ln{animation:none;stroke-dasharray:none}
+  .bx.focus>rect.b{animation:none}
+  .hint{transition:none}
+}
+@media (max-width: 860px){
+  .stage{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+  .panel{max-height:44vh;border-radius:14px;padding:12px 14px 16px}
+  .panel.min{max-height:46px;overflow:hidden}
+  .sheet-toggle{display:inline-block}
+  .controls{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;width:100%;scrollbar-width:thin}
+  .grp{flex-wrap:nowrap}
+  .brand h1{font-size:16.5px}
+  .hint{display:none}
+}
+</style>
+
+<div class="app">
+  <header class="bar">
+    <div class="brand">
+      <h1>horibot 구조 지도</h1>
+      <span class="asof">2026-12-01 기준 · 원본은 결정 문서</span>
+    </div>
+    <nav class="controls" aria-label="지도 조작">
+      <div class="grp" role="group" aria-label="확대 단계">
+        <span class="lbl">보기</span>
+        <button class="btn" type="button" id="v-all" data-view="all">1 전체</button>
+        <button class="btn" type="button" id="v-dev" data-view="dev">2 기기와 프로그램</button>
+        <button class="btn" type="button" id="v-ctl" data-view="ctl">3 컨트롤러 속</button>
+        <button class="btn" type="button" id="v-code" data-view="code">코드</button>
+      </div>
+      <div class="grp" role="group" aria-label="흐름" id="flow-btns">
+        <span class="lbl">흐름</span>
+      </div>
+    </nav>
+  </header>
+  <main class="stage">
+    <div class="canvas" id="canvas">
+      <svg id="map" tabindex="0" role="img" aria-label="horibot의 기기, 프로그램, 코드와 그 사이에 오가는 것을 확대해 보는 지도">
+        <defs id="defs"></defs>
+        <g id="world"></g>
+      </svg>
+      <div class="badge" id="badge" aria-live="polite"></div>
+      <div class="zoom">
+        <button type="button" id="z-in" aria-label="확대">+</button>
+        <button type="button" id="z-out" aria-label="축소">&minus;</button>
+        <button type="button" id="z-fit" aria-label="전체 보기"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+      </div>
+      <div class="hint" id="hint">끌어서 옮기고, 휠이나 두 손가락으로 확대한다. 상자를 누르면 설명이 나온다.</div>
+    </div>
+    <aside class="panel" id="panel" aria-live="polite">
+      <div class="panel-top">
+        <div class="crumb" id="crumb">읽는 법</div>
+        <div class="panel-tools">
+          <button class="icon-btn" type="button" id="p-home" hidden>처음으로</button>
+          <button class="icon-btn sheet-toggle" type="button" id="p-sheet" aria-expanded="true">접기</button>
+        </div>
+      </div>
+      <div id="panel-body"></div>
+    </aside>
+  </main>
+</div>
+
+<script>
+(() => {
+'use strict';
+const NS = 'http://www.w3.org/2000/svg';
+const GH = 'https://github.com/horilab/horibot/';
+const DOCS = {
+  '0013':'0013-wrist-type.md','0018':'0018-camera-mounts.md','0022':'0022-records-and-sync.md',
+  '0023':'0023-robot-controller.md','0024':'0024-servo-bus.md','0025':'0025-controller-on-pi.md',
+  '0026':'0026-pi-runtime-deploy-records.md','0032':'0032-run-loop.md','0033':'0033-planning-and-simulation.md',
+  '0039':'0039-camera-stream.md','0041':'0041-collision-checking.md','0043':'0043-gamepad-jog.md',
+  '0044':'0044-controller-structure.md','0046':'0046-software-foundation.md','0047':'0047-controller-service.md',
+  '0048':'0048-pendant-screen.md'
+};
+const ST = {live:'있음', part:'일부 있음', wip:'만드는 중', next:'다음 차례', plan:'정함 · 아직 없음'};
+const CHIP = {part:'일부 있음', wip:'만드는 중', next:'다음 차례'};
+const KIND = {api:'컨트롤러 API (웹소켓)', bus:'Zenoh 버스', video:'영상', rec:'기록', out:'밖에서 오는 길', web:'화면 ↔ 백엔드', hw:'USB · SSH'};
+
+/* ---------- 지도에 놓는 것 ----------
+   k: zone(구역) frame(기기 틀) box(프로그램) bar(버스) l3(속) row(레포 폴더) note(글)
+   r: [x, y, 너비, 높이] (지도 단위), st: 상태, p: 들어 있는 곳 */
+const E = [
+  {id:'zOut', k:'zone', r:[10,10,190,992], t:'밖'},
+  {id:'zHome', k:'zone', r:[210,10,1004,992], t:'집 · 유선 랜 (폰은 와이파이)'},
+  {id:'zCode', k:'zone', r:[1224,10,206,992], t:'코드 · GitHub'},
+
+  {id:'inet', k:'box', p:'zOut', r:[22,66,166,80], t:'인터넷', s:['LTE · 밖의 와이파이']},
+  {id:'outPhone', k:'frame', p:'zOut', r:[22,186,166,120], t:'밖의 폰'},
+  {id:'opP', k:'box', p:'outPhone', r:[32,214,146,82], t:'펜던트 화면', s:['같은 앱 · 끄기만 없다','처음 칸은 손목 카메라'], st:'next'},
+  {id:'outPc', k:'frame', p:'zOut', r:[22,324,166,164], t:'밖의 PC'},
+  {id:'opcP', k:'box', p:'outPc', r:[32,352,146,58], t:'펜던트 화면', s:['출입구에서 로그인'], st:'next'},
+  {id:'opcW', k:'box', p:'outPc', r:[32,418,146,60], t:'분석 · 학습', s:['NAS에서 받는다']},
+  {id:'outNote', k:'note', p:'zOut', r:[22,506,166,170], t:'밖에 내지 않는 것', s:['DSM 관리 화면','SSH · 파이','QuickConnect','','밖에서 온 연결은','끄기를 받지 않는다']},
+
+  {id:'net', k:'frame', p:'zHome', r:[222,40,226,112], t:'공유기'},
+  {id:'gw', k:'box', p:'net', r:[232,68,100,74], t:'통신사 게이트웨이', s:['공인 IPv4','443만 열 계획']},
+  {id:'ipt', k:'box', p:'net', r:[338,68,100,74], t:'ipTIME', s:['공유기 + 메시 둘','이중 NAT']},
+
+  {id:'nas', k:'frame', p:'zHome', r:[222,166,226,834], t:'NAS · DS220+', s:['늘 켜짐 · Docker · 디스크 하나']},
+  {id:'nasGate', k:'box', p:'nas', r:[232,210,206,86], t:'출입구 (로그인)', s:['웹 서버 + 로그인 (Docker)','밖의 펜던트 연결만 넘긴다'], st:'plan'},
+  {id:'nasTs', k:'box', p:'nas', r:[232,304,206,54], t:'Tailscale', s:['밖의 PC·폰이 NAS에 닿는 길']},
+  {id:'nasWake', k:'box', p:'nas', r:[232,366,206,44], t:'집 PC 켜기 페이지', s:['Tailscale로만 열린다']},
+  {id:'nasDdns', k:'box', p:'nas', r:[232,418,206,44], t:'도메인 주소 알리기', s:['5분마다 공인 IP를']},
+  {id:'nasJg', k:'frame', p:'nas', r:[232,474,206,226], t:'응용 서비스 · jenga', st:'plan', small:true},
+  {id:'nasPg', k:'box', p:'nasJg', r:[242,502,186,56], t:'Postgres', s:['판 · 수 · 결과의 색인'], st:'plan'},
+  {id:'nasMlf', k:'box', p:'nasJg', r:[242,566,186,56], t:'MLflow', s:['학습 기록과 모델'], st:'plan'},
+  {id:'nasRep', k:'box', p:'nasJg', r:[242,630,186,56], t:'지난 판 보기', s:['백엔드의 보관 모드'], st:'plan'},
+  {id:'nasRec', k:'box', p:'nas', r:[232,712,206,210], t:'기록 폴더 (SFTP)', s:['horilab/horibot','records · videos'], deep:true, hint:'속: 폴더 · 열쇠 둘 · SFTP'},
+  {id:'nasSnap', k:'box', p:'nas', r:[232,930,206,60], t:'스냅샷', s:['날마다 04:00 · 30개']},
+
+  {id:'phone', k:'frame', p:'zHome', r:[490,40,190,118], t:'폰 · 집'},
+  {id:'phoneP', k:'box', p:'phone', r:[500,68,170,80], t:'펜던트 화면', s:['주된 조작 기기','허용 버튼 · 정지 · 3D'], st:'next'},
+  {id:'pcb', k:'frame', p:'zHome', r:[700,40,490,118], t:'PC의 브라우저'},
+  {id:'pcbP', k:'box', p:'pcb', r:[710,68,230,80], t:'펜던트 화면 (넓은 배치)', s:['같은 앱 · 키보드로 조그','3D · 카메라 · 관절 값'], st:'next', deep:true},
+  {id:'pcbJ', k:'box', p:'pcb', r:[950,68,230,80], t:'젠가 화면', s:['트윈과 젠가 조작','젠가 백엔드만 안다'], st:'plan'},
+
+  {id:'pc', k:'frame', p:'zHome', r:[490,196,700,390], t:'PC · Windows', s:['쓸 때만 켠다 · GPU로 인식과 학습'], bands:[[504,240,'jenga 레포 · 응용 모듈'],[1174,392,'horibot · PC 모듈과 도구','end']]},
+  {id:'jGame', k:'box', p:'pc', r:[504,244,104,84], t:'게임', s:['규칙 · 차례 · 수','조종권을 쥔다'], st:'plan'},
+  {id:'jPerc', k:'box', p:'pc', r:[617,244,104,84], t:'인식', s:['탑 · 블록 상태','GPU'], st:'plan'},
+  {id:'jPol', k:'box', p:'pc', r:[730,244,104,84], t:'정책 실행기', s:['세 층의 정책','판이 붙는다'], st:'plan'},
+  {id:'jRec', k:'box', p:'pc', r:[843,244,104,84], t:'기록기', s:['판 폴더 → NAS','색인'], st:'plan'},
+  {id:'jRun', k:'box', p:'pc', r:[956,244,104,84], t:'띄우개', s:['모듈 묶음 띄우기','건강 신호'], st:'plan'},
+  {id:'jBack', k:'box', p:'pc', r:[1069,244,104,84], t:'백엔드', s:['FastAPI','화면의 출입구'], st:'plan'},
+  {id:'zenoh', k:'bar', p:'pc', r:[504,340,670,30], t:'Zenoh 버스 · 경계 1', s:['응용은 여기로만 말한다 · PC 안 라우터 하나'], st:'plan'},
+  {id:'rm', k:'box', p:'pc', r:[504,400,176,176], t:'로봇 모듈', s:['Rust · 응용과 컨트롤러 사이','장면과 물체 검사'], st:'plan', deep:true, hint:'속: 다리 · 명령 임대 · 장면 검사'},
+  {id:'cam', k:'box', p:'pc', r:[689,400,124,176], t:'카메라 모듈', s:['영상을 한 번 받아','나눠 준다'], st:'part', deep:true, hint:'속: 받기 · 나눠 주기 · 원천'},
+  {id:'cal', k:'box', p:'pc', r:[822,400,118,176], t:'카메라 캘리브레이션', s:['렌즈 값 · 손-눈','카메라 자리'], st:'plan', deep:true, hint:'속: 렌즈 · 손-눈 · 보드'},
+  {id:'sim', k:'box', p:'pc', r:[949,400,112,176], t:'시뮬레이션 서버', s:['MuJoCo','서보 자리를 대신'], deep:true, hint:'속: 서보 자리 · 보기 창 · 입구'},
+  {id:'tools', k:'box', p:'pc', r:[1070,400,104,176], t:'도구', s:['배포 · 동기화','빌드 · 보기'], deep:true, hint:'속: 명령 여섯'},
+
+  {id:'hori1', k:'frame', p:'zHome', r:[490,636,366,264], t:'컨트롤러 파이 · hori1', s:['Pi 4B · 로봇 옆 · 쓸 때만 켠다']},
+  {id:'ctl', k:'box', p:'hori1', r:[502,678,232,206], t:'컨트롤러 서비스', s:['Rust · 늘 돈다','ws://hori1.local:5700/api'], deep:true, monoSub:1, hint:'속: API 서버 → 조종권 → 동작 층 → 실행 루프'},
+  {id:'h1Rel', k:'box', p:'hori1', r:[744,678,102,62], t:'판 폴더', s:['/opt/horilab','지금 판 · 앞 판']},
+  {id:'h1Off', k:'box', p:'hori1', r:[744,748,102,62], t:'끄기', s:['기록 올리고','카메라 파이도'], st:'wip'},
+  {id:'h1Up', k:'box', p:'hori1', r:[744,818,102,66], t:'기록 올리기', s:['타이머 · rclone','NAS로']},
+  {id:'hori2', k:'frame', p:'zHome', r:[876,636,180,264], t:'카메라 파이 · hori2', s:['Pi 4B · 손목 D405']},
+  {id:'h2Send', k:'box', p:'hori2', r:[886,678,160,66], t:'보내기 (send.py)', s:['원본 그대로 · ZMQ','지금은 손으로 띄운다']},
+  {id:'h2Prev', k:'box', p:'hori2', r:[886,752,160,60], t:'미리보기', s:['JPEG 웹소켓 → 펜던트'], st:'plan'},
+  {id:'h2Off', k:'box', p:'hori2', r:[886,820,160,64], t:'끄기만 되는 사용자', s:['hori1의 열쇠로만']},
+  {id:'hori3', k:'frame', p:'zHome', r:[1072,636,118,264], t:'셀 카메라 파이', s:['hori3 · 지금은 치워 둠'], st:'plan'},
+  {id:'h3Prev', k:'box', p:'hori3', r:[1082,678,98,70], t:'미리보기', s:['JPEG 웹소켓'], st:'plan'},
+
+  {id:'hwServo', k:'box', p:'zHome', r:[490,914,200,86], t:'서보 7개', s:['Feetech · 버스 어댑터 (USB)','팔 여섯 + 그리퍼']},
+  {id:'hwPad', k:'box', p:'zHome', r:[700,914,156,86], t:'게임패드', s:['무선 동글 · 보조','컨트롤러가 직접 읽는다']},
+  {id:'hwD405', k:'box', p:'zHome', r:[876,914,180,86], t:'D405 손목 카메라', s:['컬러 + 뎁스 · USB 2']},
+  {id:'hwCam', k:'box', p:'zHome', r:[1072,914,118,86], t:'USB 카메라', s:['셀 전체','자리 미정'], st:'plan'},
+
+  // 속 (3단계)
+  {id:'ctlApi', k:'l3', p:'ctl', r:[510,708,130,26], t:'API 서버', s:['server.rs · 세션 · 인사'], chain:1},
+  {id:'ctlOwn', k:'l3', p:'ctl', r:[510,740,130,26], t:'조종권과 모드', s:['service.rs · 쥔 손님만'], chain:1},
+  {id:'ctlMot', k:'l3', p:'ctl', r:[510,772,130,40], t:'동작 층', s:['motion · plan · jog','collision · kinematics'], chain:1},
+  {id:'ctlRt', k:'l3', p:'ctl', r:[510,818,130,26], t:'실행 루프 + 안전 검사', s:['rt.rs · 코어 3 실시간'], chain:1},
+  {id:'ctlBus', k:'l3', p:'ctl', r:[510,850,130,28], t:'서보 버스 자리', s:['실물 | 시뮬레이션 (TCP)']},
+  {id:'ctlPad', k:'l3', p:'ctl', r:[646,708,82,26], t:'게임패드 손님', s:['gamepad.rs']},
+  {id:'ctlRec', k:'l3', p:'ctl', r:[646,740,82,26], t:'기록 (MCAP)', s:['recorder.rs']},
+  {id:'ctlIns', k:'l3', p:'ctl', r:[646,772,82,26], t:'설치 설정', s:['installation.rs']},
+  {id:'ctlUpk', k:'l3', p:'ctl', r:[646,804,82,34], t:'살필 것', s:['upkeep.rs','만드는 중'], st:'wip'},
+  {id:'ctlSys', k:'l3', p:'ctl', r:[646,844,82,34], t:'파이와 systemd', s:['system.rs','신호 · 끄기']},
+  {id:'rmBridge', k:'l3', p:'rm', r:[512,434,160,30], t:'다리', s:['컨트롤러 API ↔ Zenoh · 시각 바꿈'], st:'plan'},
+  {id:'rmLease', k:'l3', p:'rm', r:[512,468,160,30], t:'명령 임대', s:['응용의 신호가 끊기면 멈춘다'], st:'plan'},
+  {id:'rmScene', k:'l3', p:'rm', r:[512,502,160,30], t:'장면과 물체 검사', s:['탑 · 블록 = 볼록 물체 · 길 확인'], st:'plan'},
+  {id:'rmShared', k:'l3', p:'rm', r:[512,536,160,32], t:'같이 쓰는 크레이트', s:['kinematics · collision','컨트롤러에서 떼어 낸다'], st:'plan'},
+  {id:'camRecv', k:'l3', p:'cam', r:[697,434,108,40], t:'받기', s:['horibot_camera','receiver']},
+  {id:'camSplit', k:'l3', p:'cam', r:[697,480,108,40], t:'나눠 주기', s:['컬러 · 뎁스 · 미리보기','지금 한 장'], st:'plan'},
+  {id:'camSrc', k:'l3', p:'cam', r:[697,526,108,40], t:'원천 바꾸기', s:['파이 · 시뮬레이션','기록 재생'], st:'plan'},
+  {id:'calLens', k:'l3', p:'cal', r:[830,434,102,30], t:'렌즈 값', s:['컬러 · 뎁스 카메라'], st:'plan'},
+  {id:'calHe', k:'l3', p:'cal', r:[830,470,102,30], t:'손-눈', s:['손목 몸통 → 카메라'], st:'plan'},
+  {id:'calBoard', k:'l3', p:'cal', r:[830,506,102,30], t:'보드 찾기', s:['캘리브레이션 자세'], st:'plan'},
+  {id:'calKeep', k:'l3', p:'cal', r:[830,542,102,26], t:'값은 이 모듈이 갖는다', s:['응용마다 다시 짜지 않는다'], st:'plan'},
+  {id:'simServo', k:'l3', p:'sim', r:[957,434,96,34], t:'서보 자리', s:['TCP · 5600']},
+  {id:'simView', k:'l3', p:'sim', r:[957,474,96,34], t:'보기 창', s:['--viewer']},
+  {id:'simEntry', k:'l3', p:'sim', r:[957,514,96,50], t:'시뮬레이션 입구', s:['장면 · 참값','카메라 그림'], st:'plan'},
+  {id:'tDeploy', k:'l3', p:'tools', r:[1076,432,92,20], t:'deploy.py', s:['파이에 올리기'], tiny:1},
+  {id:'tSync', k:'l3', p:'tools', r:[1076,455,92,20], t:'sync.py', s:['NAS 올리고 받기'], tiny:1},
+  {id:'tBuild', k:'l3', p:'tools', r:[1076,478,92,20], t:'pi_build.py', s:['파이용 빌드'], tiny:1},
+  {id:'tClient', k:'l3', p:'tools', r:[1076,501,92,20], t:'horibot-client', s:['명령 줄 손님'], tiny:1},
+  {id:'tView', k:'l3', p:'tools', r:[1076,524,92,20], t:'d405_view.py', s:['D405 보기 · 저장'], tiny:1},
+  {id:'tMetrics', k:'l3', p:'tools', r:[1076,547,92,20], t:'run_metrics.py', s:['기록 지표'], tiny:1},
+  {id:'recDirs', k:'l3', p:'nasRec', r:[240,768,190,34], t:'horibot/records · videos', s:['레포와 같은 경로로 비춘다']},
+  {id:'recPi', k:'l3', p:'nasRec', r:[240,808,190,32], t:'파이 열쇠', s:['쓰기만 · 지우지 못한다 (ACL)']},
+  {id:'recPc', k:'l3', p:'nasRec', r:[240,846,190,32], t:'PC 열쇠', s:['읽고 쓰기 · 기기마다 SSH 키']},
+  {id:'recSftp', k:'l3', p:'nasRec', r:[240,884,190,32], t:'SFTP만', s:['두 사용자만 · 관리자는 막았다']},
+  {id:'pApp', k:'l3', p:'pcbP', r:[716,100,52,44], t:'앱', s:['연결 · 허용','배치 둘'], st:'next'},
+  {id:'pContract', k:'l3', p:'pcbP', r:[772,100,52,44], t:'contract', s:['API 타입'], st:'next'},
+  {id:'pScene', k:'l3', p:'pcbP', r:[828,100,52,44], t:'scene', s:['3D · R3F'], st:'next'},
+  {id:'pPanels', k:'l3', p:'pcbP', r:[884,100,52,44], t:'panels', s:['상태 · 까닭','카메라'], st:'next'},
+];
+
+/* 레포 폴더: 누르면 그 코드가 도는 자리가 켜진다 */
+const ROWS_HB = [
+  ['r-api','crates/api','API 타입 · 정의의 원본',['ctlApi','tClient','rm','pcbP']],
+  ['r-controller','crates/controller','컨트롤러 서비스',['ctl']],
+  ['r-servo','crates/servo','서보 버스',['ctlBus','hwServo']],
+  ['r-client','crates/client','웹소켓 손님 (명령 줄 · 로봇 모듈)',['tClient','rm']],
+  ['r-rm','crates/robot-module','로봇 모듈',['rm'],'plan'],
+  ['r-sim','packages/sim','시뮬레이션 서버',['sim']],
+  ['r-camera','packages/camera','카메라 받기 · 카메라 모듈',['cam','h2Send','tView']],
+  ['r-bus','packages/bus','horibot_bus (지금은 타입만)',['zenoh'],'part'],
+  ['r-design','packages/design','설계 · 부딪힘 형상 · 3D 모양',['ctlMot','pcbP']],
+  ['r-pyservo','packages/servo','서보 첫 연결 (Python)',['hwServo']],
+  ['r-pendant','pendant/','펜던트 화면',['phoneP','pcbP','opP','opcP'],'next'],
+  ['r-pictl','pi/controller','hori1 처음 설정 · 유닛',['h1Up','h1Off','h1Rel','ctlSys']],
+  ['r-picam','pi/camera','hori2 보내기 · 끄기 사용자',['h2Send','h2Off']],
+  ['r-tools','tools/','PC 도구',['tools']],
+  ['r-schema','schema/','정의 파일 (JSON Schema)',['ctlApi','zenoh','pcbP']],
+  ['r-data','data/','로봇 설정 · 설치 설정 · 형상',['ctlMot','ctlIns']],
+  ['r-docs','docs/','결정 문서 · 이 지도의 원본',[]],
+];
+const ROWS_JG = [
+  ['j-platform','platform/','바탕 horilab_* : 띄우개 · 기록기 · 백엔드 틀 · NAS 설정',['jRun','jRec','jBack','nasJg']],
+  ['j-modules','modules/','젠가 jenga_* : 게임 · 인식 · 정책 · 백엔드',['jGame','jPerc','jPol','jBack']],
+  ['j-web','web/','젠가 화면',['pcbJ']],
+  ['j-design','design/','블록 설계 (horibot에서 옮겨 온다)',[]],
+  ['j-exp','experiments/ · stacks/','학습 설정 · 실물과 시뮬레이션 묶음',['jRun','jPol']],
+];
+E.push({id:'repoHb', k:'frame', p:'zCode', r:[1236,40,182,640], t:'horibot 레포', s:['공개 · 로봇 쪽']});
+ROWS_HB.forEach(([id, t, s, tg, st], i) => E.push({id, k:'row', p:'repoHb', r:[1240,88 + i * 32,174,32], t, s:[s], targets:tg, st: st || 'live'}));
+E.push({id:'repoJg', k:'frame', p:'zCode', r:[1236,696,182,296], t:'jenga 레포', s:['응용 · 틀과 문서만 있다'], st:'part'});
+ROWS_JG.forEach(([id, t, s, tg], i) => E.push({id, k:'row', p:'repoJg', r:[1240,742 + i * 46,174,46], t, s:[s], targets:tg, st:'plan', two:1}));
+
+/* 1단계(전체)의 덩어리 */
+const L1 = [
+  {id:'l1Out', r:[18,36,176,456], tone:'out', t:'밖', ts:34, ty:258, d:['폰 · PC'], dy:[286], go:[10,10,190,500], info:'zOut'},
+  {id:'l1Net', r:[222,40,226,112], tone:'hw', t:'공유기', ts:24, ty:104, d:[], dy:[], go:[214,30,244,132], info:'net'},
+  {id:'l1Nas', r:[222,166,226,834], tone:'rec', t:'NAS', ts:34, ty:560, d:['늘 켜짐','기록 보관','밖의 출입구'], dy:[590,614,638], go:[214,160,244,842], info:'nas'},
+  {id:'l1Screens', r:[490,40,700,118], tone:'acc', t:'사람이 보는 화면', ts:30, ty:96, d:['펜던트 화면 · 젠가 화면'], dy:[126], go:[480,30,720,140], info:'l1Screens'},
+  {id:'l1Jenga', r:[490,196,700,150], tone:'bus', t:'jenga · 응용', ts:32, ty:262, d:['게임 · 인식 · 정책 · 젠가 백엔드 (PC)'], dy:[294], go:[480,186,720,200], info:'l1Jenga'},
+  {id:'l1Hb', r:[490,392,700,608], tone:'api', t:'horibot · 로봇', ts:36, ty:676, d:['PC 모듈 · 컨트롤러 파이 · 카메라 파이 · 서보','로봇은 컨트롤러만 움직인다'], dy:[710,738], go:[480,380,720,630], info:'l1Hb'},
+  {id:'l1Code', r:[1236,40,182,952], tone:'hw', t:'코드', ts:34, ty:500, d:['horibot 레포','jenga 레포'], dy:[530,556], go:[1224,10,206,992], info:'zCode'},
+];
+const L1A = [
+  {p:[[490,110],[472,110],[472,860],[490,860]], plan:1, l:'펜던트 화면은 컨트롤러에 바로 붙는다', lx:500, ly:878, a:'start'},
+  {p:[[1100,158],[1100,196]], plan:1, l:'젠가 화면 → 젠가 백엔드', lx:1090, ly:184, a:'end'},
+  {p:[[840,346],[840,392]], plan:1, l:'Zenoh 버스로만 부탁한다 · 경계 1', lx:852, ly:376, a:'start'},
+  {p:[[490,940],[448,940]], l:'기록을 올린다', lx:440, ly:964, a:'end'},
+  {p:[[448,420],[490,420]], plan:1, l:'밖의 펜던트 연결을 넘긴다', lx:440, ly:410, a:'end'},
+  {p:[[194,104],[222,104]], plan:1, l:'443 (계획)', lx:188, ly:92, a:'end'},
+  {p:[[194,330],[222,330]], l:'Tailscale', lx:188, ly:320, a:'end'},
+  {p:[[335,152],[335,166]], plan:1},
+  {p:[[1236,700],[1190,700]], l:'빌드해서 올린다', lx:1246, ly:728, a:'start'},
+  {p:[[1236,270],[1190,270]], plan:1},
+  {p:[[490,300],[448,300]], plan:1, l:'판 기록 · 모델', lx:440, ly:290, a:'end'},
+];
+
+/* 선: segs의 a는 화살표 자리 (end, start, both) */
+const C = [
+  {id:'cPend', kind:'api', st:'next', segs:[{p:[[540,148],[540,180]], a:'start'}, {p:[[760,148],[760,180],[474,180],[474,716],[502,716]], a:'both'}], lbl:[{x:485,y:450,t:'펜던트 ↔ 컨트롤러 API',rot:-90,a:'middle'}]},
+  {id:'cOutGate', kind:'out', st:'plan', segs:[{p:[[438,253],[462,253],[462,706],[502,706]], a:'end'}], lbl:[{x:459,y:470,t:'밖 → 출입구 → 컨트롤러',rot:-90,a:'middle'}]},
+  {id:'cInet', kind:'out', st:'plan', segs:[{p:[[188,106],[232,106]], a:'end'}], lbl:[{x:210,y:99,t:'443',a:'middle'}]},
+  {id:'cIptGate', kind:'out', st:'plan', segs:[{p:[[420,142],[420,210]], a:'end'}], lbl:[{x:430,y:176,t:'443 → 출입구',rot:-90,a:'middle'}]},
+  {id:'cOpInet', kind:'out', segs:[{p:[[105,186],[105,146]], a:'end'}]},
+  {id:'cOpcInet', kind:'out', segs:[{p:[[188,340],[196,340],[196,120],[188,120]], a:'end'}]},
+  {id:'cTs', kind:'out', segs:[{p:[[178,448],[204,448],[204,331],[232,331]], a:'end'}], lbl:[{x:214,y:392,t:'Tailscale',rot:-90,a:'middle'}]},
+  {id:'cWeb', kind:'web', st:'plan', segs:[{p:[[1121,148],[1121,244]], a:'both'}], lbl:[{x:1127,y:190,t:'REST · 웹소켓',a:'start'}]},
+  {id:'cJBus', kind:'bus', st:'plan', segs:[556,669,782,895,1008,1121].map(x => ({p:[[x,328],[x,340]]}))},
+  {id:'cHbBus', kind:'bus', st:'plan', segs:[592,751,881,1005].map(x => ({p:[[x,370],[x,400]]}))},
+  {id:'cRmCtl', kind:'api', st:'plan', segs:[{p:[[660,576],[660,678]], a:'both'}], lbl:[{x:666,y:632,t:'컨트롤러 API',a:'start'}]},
+  {id:'cZmq', kind:'video', segs:[{p:[[1036,678],[1036,602],[790,602],[790,576]], a:'end'}]},
+  {id:'cSync', kind:'rec', segs:[{p:[[1150,576],[1150,594],[456,594],[456,780],[438,780]], a:'both'}], lbl:[{x:467,y:750,t:'sync.py',rot:-90,a:'middle'}]},
+  {id:'cDeploy', kind:'hw', segs:[{p:[[1110,576],[1110,610],[866,610],[866,709],[846,709]], a:'end'}], lbl:[{x:940,y:624,t:'배포 (SSH)',a:'start'}]},
+  {id:'cPrev', kind:'video', st:'plan', segs:[{p:[[1046,782],[1064,782],[1064,618],[1206,618],[1206,168],[640,168],[640,148]], a:'end'}, {p:[[900,168],[900,148]], a:'end'}, {p:[[1180,713],[1186,713],[1186,618]]}], lbl:[{x:1201,y:400,t:'미리보기 JPEG',rot:-90,a:'middle'}]},
+  {id:'cUp', kind:'rec', segs:[{p:[[795,884],[795,892],[438,892]], a:'end'}], lbl:[{x:471,y:846,t:'기록 → NAS',rot:-90,a:'middle'}]},
+  {id:'cOff', kind:'hw', st:'wip', segs:[{p:[[846,779],[862,779],[862,852],[886,852]], a:'end'}], lbl:[{x:872,y:816,t:'끄기 (SSH)',rot:-90,a:'middle'}]},
+  {id:'cServo', kind:'hw', segs:[{p:[[590,900],[590,914]]}]},
+  {id:'cPad', kind:'hw', segs:[{p:[[778,914],[778,900]]}]},
+  {id:'cD405', kind:'hw', segs:[{p:[[966,914],[966,900]]}]},
+  {id:'cUsbCam', kind:'hw', st:'plan', segs:[{p:[[1131,914],[1131,900]]}]},
+];
+
+/* 상자를 누르면 나오는 설명. tg: 꼬리표, x: 문단, c: 코드 자리, d: 결정 문서 [번호, 절] */
+const INFO = {
+  zOut:{x:['밖의 폰(LTE)과 밖의 PC. 집으로 들어오는 길은 둘뿐이다: 펜던트는 공유기의 443을 거쳐 NAS 출입구로 (계획), 기록 받기와 집 PC 켜기는 Tailscale로 NAS에만.'], d:[['0023','4'],['0023','6']]},
+  zHome:{x:['집 랜. PC, NAS, 파이는 유선 1 Gbps로 서로 1 ms 안에 응답한다. 폰은 와이파이다.','집 안에서는 로그인하지 않는다. 대신 컨트롤러와 카메라 파이는 브라우저가 붙이는 출처를 보고, 자기 화면에서 온 웹소켓만 받는다.'], d:[['0023','4'],['0048','7']]},
+  zCode:{x:['두 레포. horibot은 로봇 쪽(컨트롤러, 파이, PC에 내는 모듈, 펜던트), jenga는 응용 쪽이다.','폴더를 누르면 그 코드가 도는 자리가 지도에서 켜진다.'], d:[['0046','6']]},
+  inet:{tg:['밖'], x:['밖의 폰(LTE, 밖의 와이파이)과 밖의 PC가 지나는 길.']},
+  outPhone:{x:['안드로이드 폰을 밖에서 쓸 때. 앱을 설치하지 않고 브라우저로 연다.']},
+  opP:{tg:['브라우저','펜던트 앱'], x:['집에서 쓰는 것과 같은 앱을 출입구 주소로 연다. 로그인은 출입구가 하고 (패스키, 예비 OTP), 움직이는 규칙은 집과 같다: 허용 버튼을 누르는 동안만 움직이고, 신호가 0.2초 끊기면 선다.','끄기만 받지 않는다: 나가기 전에 켜 두고, 끄기는 집에 와서 한다. 처음 보이는 칸은 손목 카메라이고, 영상이 얼마나 늦었는지 늘 보인다.'], c:['pendant/ (다음 차례)'], d:[['0023','6'],['0048','1'],['0048','7']]},
+  outPc:{x:['밖의 PC. 펜던트 화면으로 실물을 움직이고 (계획), 기록을 받아 분석한다.']},
+  opcP:{tg:['브라우저'], x:['밖의 PC도 폰처럼 출입구를 거쳐 같은 펜던트 화면으로 실물을 움직인다 (계획). 배치는 집 PC와 같다.'], d:[['0023','6']]},
+  opcW:{tg:['Tailscale','sync.py'], x:['밖의 PC는 Tailscale로 NAS에 붙어 기록을 받아 분석한다 (sync.py pull, run_metrics.py).','나중에는 학습 데이터셋과 모델도 NAS로 주고받는다.'], c:['tools/sync.py','tools/run_metrics.py'], d:[['0026','6'],['0046','3']]},
+  outNote:{x:['DSM 관리 화면, SSH, 파이, QuickConnect는 밖에 내지 않는다. DSM 방화벽은 밖에서 443만 받는다 (계획).','밖에서 온 펜던트 연결은 끄기를 받지 않는다. 틀리게 가르면 끄기를 못 하는 쪽으로 틀린다.'], d:[['0023','4'],['0048','7']]},
+  net:{x:['통신사 게이트웨이 → ipTIME. 밖에서 집으로 여는 문은 443 하나만 둔다 (계획).']},
+  gw:{tg:['LG U+'], x:['WAN을 IPv4 Only로 두어 공인 IPv4(유동)를 직접 받는다.','밖의 펜던트를 열 때 443 하나만 ipTIME을 거쳐 NAS로 넘긴다 (포트포워딩, 계획). 공인 IPv4를 못 쓰게 되면 Cloudflare Tunnel로 바꾼다.'], d:[['0023','4']]},
+  ipt:{tg:['ipTIME'], x:['ipTIME 공유기와 메시 둘. 게이트웨이 뒤에 있어 공유기를 두 번 거친다 (이중 NAT).','어느 기기가 어느 공유기와 스위치에 꽂혔는지는 ipTIME 관리 화면에서 본다.']},
+  nas:{tg:['Synology DS220+','DSM 7.2','Docker'], x:['늘 켜져 있는 집의 저장소이자 밖에서 들어오는 문. 기록 폴더, 출입구 (계획), Tailscale, 집 PC 켜기 페이지, 도메인 주소 알리기가 여기 있다.','디스크가 하나라 디스크 고장에는 못 버틴다. 둘째 사본은 지금 두지 않는다 (집 PC는 공간이 모자라다). 정전 뒤 전기가 돌아오면 저절로 켜진다.'], d:[['0026','6'],['0046','2']]},
+  nasGate:{tg:['Docker','웹 서버 + 로그인'], x:['밖에서 온 요청만 받는다. 로그인(패스키가 먼저, 예비 OTP)을 통과한 연결만 컨트롤러(/, /api)와 카메라 파이(/cam/…)로 넘긴다. 웹소켓을 모아 두지 않아서, 로그인이 끝나면 연결이 닫히고 팔은 선다.','가입 화면은 없고 계정은 사용자가 설정에 넣는다. 기기마다 패스키 등록은 집 랜이나 Tailscale에서 만든 한 번만 쓰는 코드로만 된다. 프로그램은 만들 때 견줘 고른다.'], d:[['0023','4'],['0048','7']]},
+  nasTs:{tg:['Tailscale'], x:['밖의 PC와 폰이 NAS에만 닿는 길. 기록 받기(SFTP)와 집 PC 켜기 페이지에 쓴다.','집 랜 전체를 내주지 않고, Tailscale SSH도 끈 채다.'], d:[['0026','6']]},
+  nasWake:{tg:['랜으로 켜기'], x:['밖에서 Tailscale로 열어 누르면 NAS가 집 PC를 깨우는 신호를 보낸다. 집 랜에서는 닿지 않는다.']},
+  nasDdns:{tg:['Route 53'], x:['공인 IP가 바뀌므로 NAS가 5분마다 도메인의 서브도메인에 알린다. 밖의 펜던트 주소와 인증서(Let’s Encrypt, DNS-01)에 쓴다.'], d:[['0023','4']]},
+  nasJg:{x:['젠가가 쓸 NAS 서비스 (계획). 게임이 도는 길에는 NAS가 없다: 판 기록은 PC에 먼저 쓰고, 판이 끝나면 올리고 색인한다. Redis는 쓰지 않는다.'], d:[['0046','2'],['0046','3']]},
+  nasPg:{tg:['Postgres'], x:['판, 수, 구간, 결과, 정책 판, 파일 해시의 색인. 원본은 파일이라 DB는 파일에서 다시 만들 수 있다.'], d:[['0046','3']]},
+  nasMlf:{tg:['MLflow'], x:['학습 실행 기록과 모델. 어느 PC든 NAS에서 데이터셋을 받아 학습하고 여기에 올린다.'], d:[['0046','3']]},
+  nasRep:{x:['지난 판을 다시 본다 (백엔드의 보관 모드). 밖에서는 Tailscale로 이것만 본다: 진행 중인 판을 밖에서 보거나 누르는 길은 없다.'], d:[['0046','']]},
+  nasRec:{tg:['SFTP','rclone'], x:['공유 폴더 horilab의 horibot 아래에 레포와 같은 경로로 records와 videos를 둔다. 컨트롤러 파이와 PC가 기기마다 SSH 키로 붙는다.','파이 열쇠는 쓰기만 되고 지우지 못한다: 파이가 털려도 지난 기록은 안전하다. 그래서 파이는 임시 파일 없이 그 자리에 쓴다.'], c:['tools/sync.py'], d:[['0022',''],['0026','5'],['0026','6']]},
+  nasSnap:{tg:['Snapshot Replication'], x:['날마다 04:00에 horilab 폴더를 찍고 최근 30개를 남긴다. 잘못 지우거나 덮어쓴 기록을 되살리는 길이다.'], d:[['0026','6']]},
+  phone:{x:['안드로이드 폰. 앱을 설치하지 않고 브라우저로 컨트롤러 파이의 웹 화면에 들어간다. 집에서는 와이파이로 바로 붙는다.']},
+  phoneP:{tg:['React + R3F','브라우저'], x:['주된 조작 기기 (게임패드는 보조). 컨트롤러 파이가 내는 웹 앱 하나를 폰과 PC가 같이 쓰고, 창 너비로 배치 둘 가운데 하나를 고른다.','허용 버튼을 누르는 동안만 움직이고, 50 ms마다 보내는 신호가 0.2초 끊기면 선다. 화면이 하는 일은 모두 컨트롤러 API로 한다: 화면만 쓰는 뒷길이 없다.','3D 팔은 컨트롤러가 보낸 링크 자리로 그린다. 화면은 기구학을 계산하지 않는다.'], c:['pendant/ (다음 차례)'], d:[['0048',''],['0023','4']]},
+  pcb:{x:['집 PC의 브라우저. 펜던트 화면과 젠가 화면은 다른 앱이고, 둘 다 같은 PC에서 열 수 있다.']},
+  pcbP:{tg:['React + R3F'], x:['같은 펜던트 앱의 넓은 배치. 3D, 카메라, 관절 값, 기록을 한꺼번에 보고 키보드로 조그한다.','더 확대하면 속이 보인다: 앱(연결, 상태 저장, 허용 버튼, 배치 둘)과 꾸러미 셋, 곧 contract(API 타입), scene(3D 조각), panels(보여 주기 조각). 조각들은 데이터만 받아 그려서, 나중에 젠가 화면이 같이 쓸 수 있게 떼어 둔다.'], c:['pendant/app','pendant/packages/contract','pendant/packages/scene','pendant/packages/panels'], d:[['0048','9']]},
+  pcbJ:{tg:['React + R3F','jenga'], x:['젠가의 트윈과 조작 화면. 젠가 백엔드만 알고, Zenoh나 horibot 코드를 쓰지 않는다 (경계 8).','로봇 링크와 블록을 똑같이 "이 모양을 이 자리에"로 그린다. 펜던트와 화면 코드를 나눠 쓸지는 이걸 만들 때 정한다.'], c:['jenga: web/'], d:[['0046','4']]},
+  pc:{tg:['Windows 11','NVIDIA GPU'], x:['개발, 시뮬레이션, 응용, 영상 처리를 하는 PC. 쓸 때만 켠다.','로봇은 PC 없이도 쓴다: 컨트롤러는 파이에서 돌고, 폰과 게임패드는 컨트롤러에 바로 붙는다. PC가 꺼지면 응용과 장면(바깥 물체)만 없다.'], d:[['0025',''],['0046','2']]},
+  jGame:{tg:['Python','jenga_game · jenga_skills'], x:['규칙, 차례, 수 하나의 진행(보기 → 정책에 묻기 → 솜씨 실행 → 결과 판정). 조종권을 쥐는 모듈이다.','사람 차례에는 팔을 대기 자세로 보내고 사람 확인 잠금을 건다.'], d:[['0046','2'],['0046','3']]},
+  jPerc:{tg:['Python','GPU','jenga_perception'], x:['영상에서 탑과 블록 상태를 낸다. 셋을 받아 쓴다: 카메라 모듈의 영상, 캘리브레이션 모듈의 카메라 자리와 렌즈 값, 로봇 모듈의 그때 팔 자세.','시뮬레이션에서는 참값에 잡음을 얹어 같은 메시지로 낸다.'], d:[['0046','2']]},
+  jPol:{tg:['Python','GPU','horilab_learn · jenga_policy'], x:['세 층(고르기, 솜씨 값, 손놀림)마다 판이 붙은 정책을 불러 결정을 낸다. 실행하지 않고 기록만 하는 그림자 칸도 돌린다.','정책 코드는 통신을 하지 않는다: 받은 값에서 낼 값만 계산한다.'], d:[['0046','1'],['0046','5']]},
+  jRec:{tg:['Python','horilab_record'], x:['버스 메시지와 영상을 판 폴더(PC)에 쓴다. 판이 끝나면 NAS에 올리고 Postgres에 색인한다.'], d:[['0046','3']]},
+  jRun:{tg:['Python','horilab_runtime'], x:['모듈 묶음(실물, 시뮬레이션, 빠른 시뮬레이션, 재생)을 순서대로 띄우고 끈다. 건강 신호를 모은다.'], d:[['0046','2']]},
+  jBack:{tg:['Python','FastAPI','horilab_gateway · jenga_backend'], x:['젠가 화면의 출입구. 트윈(링크 자리, 탑 상태, 게임 상태)을 화면에 민다.','정지와 사람 확인을 버스로 넘기지만 로봇에 이동을 시키지 않는다. 사람 확인을 보낼 수 있는 모듈은 여기뿐이다.'], d:[['0046','2'],['0046','8']]},
+  zenoh:{tg:['Zenoh','라우터 zenohd'], x:['PC 안에 라우터 하나를 띄우고 모듈은 모두 고정 주소로 붙는다 (자동 찾기는 끈다).','경계 1: 응용은 horibot 안쪽(설계, 서보, 컨트롤러)을 부르지 못하고 버스 메시지와 모듈 실행 파일만 쓴다. 구조 검사로 막는다.','키에 로봇 이름과 카메라 이름을 넣는다: 로봇이 늘어도 같은 규칙이다.'], c:['packages/bus (horibot_bus)'], d:[['0046','2'],['0046','4']]},
+  rm:{tg:['Rust','crates/robot-module'], x:['응용과 컨트롤러 사이의 다리. 응용의 모든 명령이 여기를 지난다: 로봇으로 가는 길은 하나다.','장면(탑, 블록 같은 바깥 물체)을 갖고, 컨트롤러에서 계획만 받아 물체와 부딪히는지 본 뒤 실행시킨다. 컨트롤러는 바깥 물체를 모른다 (산업용과 같다).','컨트롤러와 같은 타입 크레이트, 같은 기구학과 부딪힘 검사 코드를 써서 정의와 검사가 두 벌이 되지 않는다.'], c:['crates/robot-module (계획)','crates/client'], d:[['0046','2'],['0046','5'],['0023','1']]},
+  cam:{tg:['Python','packages/camera'], x:['영상을 한 번 받아 Zenoh로 나눠 준다: 컬러, 뎁스, 미리보기, "이 시각 뒤의 한 장". 무엇이 찍혔는지는 보지 않는다.','원천을 바꿔 끼운다: 카메라 파이, 시뮬레이션 그림, 기록 재생.','지금 있는 것은 받는 부분(horibot_camera)과 PC 보기 도구(d405_view.py)다.'], c:['packages/camera','tools/d405_view.py'], d:[['0046','2'],['0039','']]},
+  cal:{tg:['Python','packages/camera-calibration'], x:['렌즈 값, 손-눈 캘리브레이션, 보드 찾기. 보정된 카메라 자리(손목 몸통 → 카메라)를 내고, 값도 이 모듈이 갖는다.','로봇 모델은 컨트롤러가 내준 것을 읽기만 해서 두 벌이 되지 않는다. 손목 D405는 J6 앞 손목 몸통에 붙어서, 카메라 자리에 J6 각이 든다.'], c:['packages/camera-calibration (계획)'], d:[['0023','1'],['0046','5']]},
+  sim:{tg:['Python','MuJoCo','packages/sim'], x:['서보 버스 자리를 대신하는 시뮬레이션 서버. PC에서 같은 컨트롤러를 --sim으로 띄우면 실물 대신 여기에 붙는다 (TCP). 응용은 상대가 실물인지 모른다.','--viewer는 설계 부품 모양의 팔을 창에 그린다. 장면 넣기, 참값, 카메라 그림(시뮬레이션 입구)은 계획이다.'], c:['packages/sim'], d:[['0033',''],['0046','5']]},
+  tools:{tg:['Python','Rust'], x:['PC에서 쓰는 명령들: deploy.py(파이에 올리기, 처음 설정), sync.py(NAS 올리고 받기), pi_build.py(파이용 교차 빌드), horibot-client(명령 줄 손님), d405_view.py(D405 보기와 저장), run_metrics.py(기록 지표).'], c:['tools/','crates/client'], d:[['0026','']]},
+  hori1:{tg:['Raspberry Pi 4B','Ubuntu 26.04'], x:['로봇 옆 컨트롤러 파이. 로봇을 쓸 때만 켜고, 켜지면 컨트롤러 서비스가 뜬다.','서보와 카메라는 USB 컨트롤러를 나누려고 다른 파이에 꽂는다. 게임패드 동글은 여기에 꽂는다.'], d:[['0025',''],['0026','']]},
+  ctl:{tg:['Rust','systemd 유닛'], x:['로봇을 움직이는 유일한 프로그램. 늘 돌며 API 하나(웹소켓, 5700번)를 연다: 펜던트, 로봇 모듈, 명령 줄 도구가 모두 여기에 붙고, 게임패드는 안에서 읽는다.','경로 계획(IK, 시간 매기기), 부딪힘 검사(로봇 자신 · 책상 · 벽), 실행 루프, 정지, 기록이 다 여기 있다. 바깥 물체는 모른다.','더 확대하면 속의 층이 보인다: API 서버 → 조종권 → 동작 층 → 실행 루프 → 서보 버스 자리.'], c:['crates/controller'], d:[['0023','9'],['0047','1'],['0044','']]},
+  ctlApi:{tg:['tokio','JSON'], x:['연결마다 세션이다: 첫 메시지는 인사(판 맞추기)이고, 손님마다 받을 상태와 주기를 고른다. 느린 연결에는 최신 상태 한 칸만 보낸다.','5초 동안 아무것도 오지 않으면 끊긴 것으로 본다. 인증이 들어갈 자리를 비워 두었다.'], c:['crates/controller/src/server.rs','crates/api'], d:[['0047','4']]},
+  ctlOwn:{x:['한 번에 한 손님만 움직인다. 사람 쪽(펜던트, 게임패드, 명령 줄)은 언제든 가져가고, 응용 쪽(로봇 모듈, 순서 파일)은 비었을 때만 받는다.','정지는 누구나 하고, 누르면 조종권이 풀린다. 켤 때와 멈춤 뒤에는 수동 모드다.'], c:['crates/controller/src/service.rs'], d:[['0047','3'],['0023','3']]},
+  ctlMot:{x:['켜고 끄는 흐름(일어나기, 쉬러 가기, 끄기), 이동 줄(계획 → 부딪힘 검사 → 궤적), 그리퍼, 조그.','계획과 부딪힘 검사는 따로 된 스레드가 하고, 실행 루프는 기다리지 않는다. 어느 손님이 조그해도 같은 검사를 지난다.'], c:['crates/controller/src/motion.rs','crates/controller/src/plan.rs','crates/controller/src/jog.rs','crates/controller/src/collision.rs','crates/controller/src/kinematics.rs'], d:[['0023','9'],['0047','2'],['0041','']]},
+  ctlRt:{tg:['SCHED_FIFO'], x:['실시간 스레드(코어 3)가 박자마다 서보에 목표를 보내고 상태를 읽는다.','따라가기 오차, 부하, 온도, 통신을 보고, 이상하면 감속해 토크를 켠 채 버틴다 (서보에 브레이크가 없다).'], c:['crates/controller/src/rt.rs','crates/controller/src/runloop.rs'], d:[['0032',''],['0047','1']]},
+  ctlBus:{x:['실물이면 Feetech 버스(USB 어댑터), 시뮬레이션이면 PC의 시뮬레이션 서버(TCP). 위의 층은 어느 쪽인지 모른다.'], c:['crates/servo'], d:[['0024',''],['0033','']]},
+  ctlPad:{tg:['evdev'], x:['컨트롤러 안에서 박자마다 직접 읽는다. 와이파이를 건너지 않는다.','LT를 쥐는 순간 조종권을 가져가고, 켜고 끄는 흐름의 키(일어나기, 쉬러 가기, 끄기)도 있다.'], c:['crates/controller/src/gamepad.rs'], d:[['0047','5'],['0043','']]},
+  ctlRec:{tg:['MCAP','zstd'], x:['들고 난 API 메시지, 관절 값(박자마다), 이벤트, 구간을 MCAP 하나에 담는다. 1초마다 디스크에 확정한다.','토크가 켜진 동안 시간당 24 MB쯤이다. 서비스가 뜰 때마다 폴더 하나다.'], c:['crates/controller/src/recorder.rs'], d:[['0047','6'],['0044','6']]},
+  ctlIns:{x:['로봇 이름, 셀 안의 베이스 자리, 도구 끝점, 사람이 서는 쪽, 안전 평면(책상, 벽). 파이에서는 /var/lib/horilab/settings에 있어 배포해도 남는다.'], c:['crates/controller/src/installation.rs','data/installation.toml'], d:[['0047','7']]},
+  ctlUpk:{x:['못 올린 기록, 마지막으로 올린 때, 남은 공간, 시계 같은 "살필 것"을 상태에 싣는다. 파이를 켰을 때 펜던트가 한 줄씩 보인다.','지금 만드는 중이다 (파이 정리).'], c:['crates/controller/src/upkeep.rs'], d:[['0048','6']]},
+  ctlSys:{tg:['systemd watchdog'], x:['실행 루프가 돌 때만 systemd에 살아 있다는 신호를 보낸다. 먹통이면 systemd가 다시 띄우고, 다시 뜬 컨트롤러는 지금 자세를 이어받아 버틴다.','끄기의 마지막(남은 기록 올리기, 파이 끄기)도 여기서 부른다.'], c:['crates/controller/src/system.rs','pi/controller/horilab-controller.service'], d:[['0047','8']]},
+  h1Rel:{x:['판마다 폴더가 있고 current가 지금 판을 가리킨다. 배포는 서비스가 꺼짐일 때만 판을 바꾸고, 새 판이 안 뜨면 앞 판으로 되돌린다.','펜던트 화면 파일도 같은 판 폴더에 실어, 화면과 컨트롤러가 늘 같은 판이 되게 한다 (계획).'], c:['tools/deploy.py'], d:[['0026',''],['0048','9']]},
+  h1Off:{x:['끄기를 받으면 쉬러 가기 → 기록 닫기 → 남은 기록 올리기(2분까지) → 카메라 파이 끄기 → "꺼도 된다" → 파이를 끈다.','카메라 파이 끄기와 끄기의 걸음 알림은 지금 만드는 중이다 (파이 정리).'], c:['crates/controller/src/system.rs','pi/controller/setup.sh'], d:[['0047','2'],['0026','7']]},
+  h1Up:{tg:['systemd 타이머','rclone'], x:['타이머가 2분 넘게 안 바뀐 기록을 NAS에 올린다 (SFTP, 초당 2 MB까지). 마지막으로 다 올린 때를 남겨 펜던트의 "살필 것"에 쓴다.','NAS에 같은 파일이 있는 30일 지난 기록만 파이에서 지운다. 끌 때는 남은 기록 올리기 유닛이 막 닫은 파일까지 올린다.'], c:['pi/controller/horilab-upload.service.in','pi/controller/horilab-upload.timer'], d:[['0026','5']]},
+  hori2:{tg:['Raspberry Pi 4B','pyrealsense2'], x:['손목 D405만 맡는 카메라 파이. 컨트롤러 파이와 따로 두어 서보와 USB를 나눈다.'], d:[['0025',''],['0039','']]},
+  h2Send:{tg:['Python','pyzmq'], x:['D405의 컬러와 뎁스를 압축 없이 PC로 보낸다. 장마다 번호와 찍은 때를 싣고, 두 기기의 시계 차이는 왕복으로 잰다.','지금은 사람이 손으로 띄운다. 서비스로 만드는 것은 나중 일이다.'], c:['pi/camera/send.py','packages/camera'], d:[['0039','']]},
+  h2Prev:{x:['펜던트에 보일 작은 JPEG(640 × 480, 초당 10장쯤, 가정)를 웹소켓으로 낸다. 영상은 컨트롤러 파이를 거치지 않는다.','화면이 그렸다고 알린 만큼만 가장 새 장을 보내, 느린 LTE에서도 장이 쌓이지 않는다. 화면은 얼마나 늦었는지 보이고, 늦어도 움직임은 막지 않는다.'], d:[['0048','5'],['0044','5']]},
+  h2Off:{tg:['SSH 강제 명령','sudo 규칙'], x:['hori1의 열쇠로만 붙고, 붙으면 할 수 있는 일은 이 파이를 끄는 것 하나다. 평소 로그인과 배포는 그대로 된다.'], c:['pi/camera/setup.sh','tools/deploy.py'], d:[['0026','7']]},
+  hori3:{x:['셀 전체를 비추는 USB 카메라를 꽂을 파이 (지금은 치워 둠). 보기용이고 움직임의 조건이 아니다. 다는 자리는 아직 정하지 않았다.'], d:[['0018',''],['0023','6']]},
+  h3Prev:{x:['손목 카메라와 같은 길(웹소켓 장)로 펜던트에 낸다 (계획). 펜던트 첫 판에는 칸 자리만 둔다.'], d:[['0048','5']]},
+  hwServo:{tg:['Feetech STS','버스 어댑터'], x:['팔 여섯 관절과 그리퍼의 버스 서보. 버스 어댑터를 USB로 컨트롤러 파이에 꽂는다.','브레이크가 없어서 정지는 감속해 토크를 켠 채 버틴다. 최종 수단은 서보 전원 차단이고, 끌 때는 쉬는 자세에 얹는다.'], c:['crates/servo'], d:[['0024',''],['0023','7']]},
+  hwPad:{tg:['8BitDo','evdev'], x:['무선 동글을 컨트롤러 파이에 꽂아 컨트롤러가 직접 읽는다. 보조 기기라 없어도 펜던트 화면으로 다 한다.','LT가 데드맨이다. 게임패드가 꺼지거나 사라지면 뗀 것으로 보고 멈춘다.'], d:[['0023','8'],['0043','']]},
+  hwD405:{tg:['RealSense D405','USB 2'], x:['손목 몸통(J6 앞)에 달린 깊이 카메라. 원본은 한 대에 약 295 Mbit/s라 랜으로 PC에 보낸다.'], d:[['0013',''],['0039','']]},
+  hwCam:{tg:['innomaker U20CAM'], x:['셀 전체를 볼 USB 카메라 (가진 것). 화각은 아직 확인하지 않았다.'], d:[['0018','']]},
+  rmBridge:{x:['컨트롤러 API(웹소켓)와 Zenoh 버스를 잇는다. 시각을 바꾸고, 상태와 링크 자리를 셀 기준으로 버스에 낸다.'], d:[['0046','5']]},
+  rmLease:{x:['조종권을 받은 응용 모듈은 초당 몇 번 살아 있다는 신호를 낸다. 끊기면 로봇 모듈이 멈추고 조종권을 놓는다.'], d:[['0046','5']]},
+  rmScene:{x:['장면은 이름 붙은 볼록 물체의 목록이다 (블록 하나가 물체 하나). 응용의 이동은 컨트롤러에서 계획만 받아 물체와 견주고, 지나가면 실행시킨다. 막히면 어디서 무엇과 얼마나 가까운지 답한다.'], d:[['0046','5']]},
+  rmShared:{x:['기구학과 부딪힘 검사를 컨트롤러에서 크레이트로 떼어 로봇 모듈이 같이 쓴다. 검사가 두 벌이 되지 않는다.'], c:['crates/kinematics (계획)','crates/collision (계획)'], d:[['0046','6']]},
+  camRecv:{x:['카메라 파이가 보낸 장을 받는 부분. 지금은 d405_view.py가 쓴다.'], c:['packages/camera/src/horibot_camera/receiver.py']},
+  camSplit:{x:['한 번 받은 영상을 컬러, 뎁스, 미리보기, "이 시각 뒤의 한 장"으로 나눠 Zenoh에 낸다 (계획).'], d:[['0046','5']]},
+  camSrc:{x:['원천을 바꿔 끼운다: 카메라 파이, 시뮬레이션 그림, 기록 재생. 위의 모듈은 같은 메시지를 받는다.'], d:[['0046','1']]},
+  calLens:{x:['컬러와 뎁스 카메라의 렌즈 값을 잰다 (계획).']},
+  calHe:{x:['손-눈 캘리브레이션: 손목 몸통에서 카메라까지의 자리. 그리퍼를 단 채로 한다 (계획).'], d:[['0046','10']]},
+  calBoard:{x:['캘리브레이션 자세로 가서 보드를 찾는다. 자세로 가는 이동은 컨트롤러가 한다 (계획).'], d:[['0023','1']]},
+  calKeep:{x:['캘리브레이션 값은 이 모듈이 갖는다. 응용마다 다시 짜지 않게 horibot이 PC에 내는 모듈이다.'], d:[['0023','1']]},
+  simServo:{x:['컨트롤러의 서보 버스 자리에 TCP로 붙는다. 실물과 같은 메시지라 컨트롤러 코드가 같다.'], c:['packages/sim'], d:[['0033','']]},
+  simView:{x:['MuJoCo 창에 설계 부품 모양의 팔을 그린다.']},
+  simEntry:{x:['장면 넣기, 참값, 다시 놓기, 카메라 그림, 사람 흉내 (계획). 젠가 학습과 끝에서 끝까지 시험에 쓴다.'], d:[['0046','5']]},
+  tDeploy:{x:['파이 처음 설정, NAS 연결, 판 올리기와 되돌리기, 서비스 멈추기와 띄우기. 바꾸는 명령은 --yes가 있어야 바꾼다.'], c:['tools/deploy.py'], d:[['0026','']]},
+  tSync:{x:['records와 videos를 NAS와 주고받는다 (push, pull). PC마다 자기 SSH 키로 붙는다.'], c:['tools/sync.py'], d:[['0022','']]},
+  tBuild:{x:['파이용 실행 파일을 PC에서 교차 빌드한다 (aarch64, 정적).'], c:['tools/pi_build.py'], d:[['0026','']]},
+  tClient:{x:['컨트롤러 API에 붙는 명령 줄 손님: state, watch, wake, rest, shutdown, move-joint …'], c:['crates/client'], d:[['0047','9']]},
+  tView:{x:['D405 원본을 받아 창에 띄우고 1초마다 기록 폴더에 저장한다.'], c:['tools/d405_view.py'], d:[['0039','']]},
+  tMetrics:{x:['기록에서 떨림, 뒤처짐, 처짐, 열과 부하 같은 지표를 뽑는다. 서비스의 MCAP도 읽는다.'], c:['tools/run_metrics.py'], d:[['0047','6']]},
+  recDirs:{x:['records(실물 기록)와 videos(폰 영상)를 레포와 같은 경로로 비춘다.'], d:[['0022','']]},
+  recPi:{x:['파이 사용자는 이 폴더를 읽기만 하고, records 아래에는 쓰기만 된다. 지우기와 덮어쓰기가 안 돼서 파이는 그 자리에 쓴다.'], d:[['0026','6']]},
+  recPc:{x:['PC 사용자는 이 폴더를 읽고 쓴다. 기기마다 자기 SSH 키를 쓰고, NAS의 호스트 키는 처음 붙을 때 고정한다.'], d:[['0026','6']]},
+  recSftp:{x:['앱은 SFTP만 쓰고, SFTP는 이 두 사용자만 된다. DSM 화면, 파일 공유(SMB) 같은 다른 길은 막았다.'], d:[['0026','6']]},
+  pApp:{x:['펜던트 앱: 연결(웹소켓), 상태 저장, 허용 버튼, 조그 입력, 배치 둘. 웹소켓은 여기만 안다.'], c:['pendant/app (다음 차례)'], d:[['0048','9']]},
+  pContract:{x:['데이터 약속: 정의 파일에서 뽑은 API 타입, 모양 목록의 타입, 자세를 4×4로 바꾸는 계산.'], c:['pendant/packages/contract (다음 차례)'], d:[['0048','9']]},
+  pScene:{x:['3D 조각 (React Three Fiber). 데이터만 받아 그리고, 연결이나 펜던트 규칙을 모른다.'], c:['pendant/packages/scene (다음 차례)'], d:[['0048','9']]},
+  pPanels:{x:['3D 밖의 보여 주기 조각: 상태, 까닭 카드, 관절 표, 카메라 칸.'], c:['pendant/packages/panels (다음 차례)'], d:[['0048','9']]},
+  l1Screens:{x:['사람이 보는 화면은 둘이다. 펜던트 화면은 로봇 쪽 앱(컨트롤러 파이가 낸다), 젠가 화면은 응용 쪽 앱(젠가 백엔드가 낸다)이다.','두 앱은 따로 만들고, 화면 코드를 나눠 쓸지는 젠가 화면을 만들 때 정한다.'], d:[['0048',''],['0046','4']]},
+  l1Jenga:{x:['젠가 응용은 PC에서 도는 Python 모듈 묶음이다: 게임, 인식, 정책 실행기, 기록기, 띄우개, 백엔드. jenga 레포에 따로 있다.','Zenoh 버스로만 말하고, 로봇을 움직이려면 로봇 모듈에 부탁한다. horibot 안쪽 코드를 부르면 구조 검사가 실패한다.'], d:[['0046','']]},
+  l1Hb:{x:['로봇 쪽 전부: 컨트롤러 파이의 컨트롤러 서비스, 카메라 파이, PC에 내는 모듈(로봇 모듈, 카메라 모듈, 캘리브레이션, 시뮬레이션), 펜던트 화면, 서보와 카메라.','로봇은 컨트롤러만 움직인다. 펜던트, 게임패드, 응용은 모두 컨트롤러의 손님이다.'], d:[['0023',''],['0046','2']]},
+};
+
+/* 흐름: 단계마다 켤 상자(e)와 선(c) */
+const FLOWS = [
+  {id:'jog', t:'펜던트로 조그', sum:'사람이 화면을 누르면 명령이 컨트롤러를 거쳐 서보까지 가고, 상태가 거꾸로 돌아와 화면의 3D 팔이 움직인다.', steps:[
+    {e:['phoneP','pcbP'], t:'허용 버튼을 누른 채 조그 버튼을 누른다. 화면은 50 ms마다 허용 신호와 조그 명령을 보낸다 (JSON 메시지).'},
+    {e:['phoneP','ctl'], c:['cPend'], t:'집 안에서는 집 랜으로 컨트롤러 파이에 바로 붙는다 (웹소켓, 5700번). PC가 꺼져 있어도 된다.'},
+    {e:['opP','inet','gw','ipt','nasGate','ctl'], c:['cOpInet','cInet','cIptGate','cOutGate'], t:'밖에서는 인터넷 → 게이트웨이(443) → ipTIME → NAS 출입구에서 로그인 → 컨트롤러 (계획). 규칙은 집과 같고 끄기만 받지 않는다.'},
+    {e:['ctlApi'], t:'API 서버가 연결을 받는다: 첫 메시지인 인사로 판을 맞추고, 받을 상태와 주기를 고른다. 브라우저가 붙이는 출처도 본다.'},
+    {e:['ctlOwn'], t:'조종권: 펜던트는 사람 쪽이라 누르는 순간 가져간다. 응용이 쥐고 있었으면 그 움직임은 감속해 선다. 정지는 누구나 한다.'},
+    {e:['ctlMot'], t:'동작 층: 조그를 끝점 움직임으로 바꾸고, 부딪힘(로봇 자신 · 책상 · 벽)에 가까워지면 느려지다 선다. 신호가 0.2초 끊기면 선다.'},
+    {e:['ctlRt','ctlBus','hwServo'], c:['cServo'], t:'실행 루프(실시간 스레드)가 박자마다 관절 목표를 서보 버스로 보낸다. 서보 일곱이 움직인다.'},
+    {e:['ctlApi','phoneP','pcbP'], c:['cPend'], t:'상태가 거꾸로 온다: 관절 값, 링크 자리, 까닭을 초당 20 ~ 30번. 화면의 3D 팔은 컨트롤러가 계산한 링크 자리로 그린다.'},
+    {e:['hwPad','ctlPad','ctlMot'], c:['cPad'], t:'게임패드도 같은 길이다. 컨트롤러 안의 손님이라 와이파이를 건너지 않고, 같은 동작 층과 검사를 지난다.'},
+  ]},
+  {id:'app', t:'젠가가 팔을 움직일 때', sum:'(계획) 응용은 로봇에 바로 붙지 않는다. 버스 → 로봇 모듈 → 컨트롤러 API로만 간다.', steps:[
+    {e:['jGame','jPol'], t:'게임이 정책에 묻고 어느 블록을 어떻게 밀지 정한다. 피해 갈 길은 응용이 후보로 만든다.'},
+    {e:['jGame','zenoh','rm'], c:['cJBus','cHbBus'], t:'Zenoh 버스로 로봇 모듈에 부탁한다. 응용은 컨트롤러에 바로 붙지 못한다 (경계 1).'},
+    {e:['rmScene','rmLease'], t:'로봇 모듈이 장면의 탑 · 블록과 길을 견준다. 응용이 보내는 살아 있다는 신호가 끊기면 멈춘다 (명령 임대).'},
+    {e:['rm','ctlApi'], c:['cRmCtl'], t:'컨트롤러에서 계획만 받아 물체 검사를 하고, 지나가면 그 계획을 실행시킨다 (컨트롤러 API, 경계 2).'},
+    {e:['ctlOwn','ctlMot','ctlRt'], t:'컨트롤러는 응용 쪽 명령을 자동 모드에서만, 조종권이 비었을 때만 받는다. 로봇 자신 · 책상 · 벽을 다시 검사하고 움직인다. 사람 확인 잠금이 걸려 있으면 받지 않는다.'},
+    {e:['rmBridge','zenoh','jBack','pcbJ'], c:['cHbBus','cJBus','cWeb'], t:'상태와 링크 자리가 로봇 모듈 → 버스 → 백엔드 → 젠가 화면으로 간다 (트윈, 초당 20번).'},
+    {e:['hwPad','phoneP','ctlOwn'], c:['cPad','cPend'], t:'사람이 게임패드나 펜던트로 끼어들면 응용의 움직임이 끊기고 사람 확인 잠금이 걸린다. 사람이 확인해야 게임이 이어 간다.'},
+  ]},
+  {id:'video', t:'영상', sum:'영상은 두 길이다. 분석용 원본은 PC로, 사람이 보는 작은 장은 펜던트로 간다.', steps:[
+    {e:['hwD405','h2Send'], c:['cD405'], t:'손목 D405가 컬러와 뎁스를 찍는다 (USB 2로 카메라 파이에).'},
+    {e:['h2Send','cam'], c:['cZmq'], t:'카메라 파이가 압축 없이 PC로 보낸다 (ZMQ). 장마다 찍은 때를 싣는다. 원본은 약 295 Mbit/s라 유선 랜으로 간다.'},
+    {e:['camRecv','camSplit','tView'], t:'PC가 받는다. 지금은 d405_view.py가 창에 띄우고 1초마다 저장한다. 카메라 모듈이 되면 한 번 받아 나눠 준다 (컬러, 뎁스, 미리보기, 지금 한 장).'},
+    {e:['cam','zenoh','cal','jPerc'], c:['cHbBus','cJBus'], t:'캘리브레이션 모듈과 젠가 인식이 버스로 받아 쓴다 (계획). 인식은 영상, 카메라 자리, 그때의 팔 자세를 같이 쓴다.'},
+    {e:['h2Prev','phoneP','pcbP'], c:['cPrev'], t:'사람이 보는 길은 따로다 (계획): 카메라 파이가 작은 JPEG를 웹소켓으로 펜던트에 바로 보낸다. 컨트롤러 파이를 거치지 않는다.'},
+    {e:['h2Prev','phoneP'], c:['cPrev'], t:'가장 새 장만 간다: 화면이 그렸다고 알린 만큼만 보낸다. 화면은 "0.3초 전"처럼 얼마나 늦었는지 보이고, 늦어도 움직임은 막지 않는다.'},
+    {e:['h3Prev','hwCam','nasGate'], c:['cUsbCam','cPrev'], t:'셀 카메라도 같은 길이다 (계획). 밖에서는 출입구의 /cam 길로 간다.'},
+  ]},
+  {id:'rec', t:'기록', sum:'기록은 파이에 먼저 쓰고 NAS로 올린다. PC는 NAS에서 받아 분석한다.', steps:[
+    {e:['ctlRec'], t:'컨트롤러가 들고 난 메시지와 관절 값을 MCAP로 쓴다 (hori1의 SD 카드). 1초마다 확정하고, 1시간이나 256 MB마다 새 파일을 연다.'},
+    {e:['h1Up'], t:'타이머가 2분 넘게 안 바뀐 파일만 올린다 (rclone, SFTP, 초당 2 MB까지).'},
+    {e:['h1Up','nasRec','recPi'], c:['cUp'], t:'NAS의 horilab/horibot/records에 그 자리에 쓴다. 파이 열쇠는 쓰기만 되고 지우지 못한다.'},
+    {e:['h1Up','ctlUpk'], t:'NAS에 같은 파일이 있는 30일 지난 기록만 파이에서 지운다. 마지막으로 다 올린 때를 남겨, 펜던트가 "올리기가 끊김"을 알린다 (만드는 중).'},
+    {e:['nasSnap'], t:'날마다 04:00 스냅샷을 찍고 30개를 남긴다.'},
+    {e:['tSync','nasRec','recPc'], c:['cSync'], t:'PC가 받아 분석한다: sync.py pull → run_metrics.py. 폰 영상과 PC에서 생긴 기록은 sync.py push로 올린다.'},
+    {e:['opcW','nasTs'], c:['cTs'], t:'밖의 PC는 Tailscale로 같은 폴더에서 받는다.'},
+    {e:['jRec','nasJg'], t:'젠가의 판 기록 (계획): PC에 먼저 쓰고, 판이 끝나면 NAS로 올리고 Postgres에 색인한다. 게임이 도는 동안 NAS를 부르지 않는다.'},
+  ]},
+  {id:'off', t:'끄기', sum:'끄기 한 번으로 쉬러 가기부터 파이가 꺼질 때까지 컨트롤러가 순서대로 한다.', steps:[
+    {e:['hwPad','ctlPad','phoneP'], c:['cPad'], t:'끄기를 보낸다: 꺼짐에서 게임패드 + 를 3초, 또는 집의 펜던트에서 끄기. 밖에서 온 연결은 끄기를 받지 않는다.'},
+    {e:['ctlMot'], t:'준비 상태에서 받았으면 먼저 쉬러 간다: 쉬는 자세에 얹고 토크를 끈다. 꺼짐에서 받았으면 건너뛴다.'},
+    {e:['ctlRec'], t:'기록을 닫는다.'},
+    {e:['h1Up','nasRec'], c:['cUp'], t:'남은 기록을 올린다 (2분까지 기다린다).'},
+    {e:['h1Off','h2Off'], c:['cOff'], t:'카메라 파이를 끈다: hori1이 끄기만 되는 열쇠로 hori2에 붙는다 (만드는 중).'},
+    {e:['ctlSys','hwPad'], c:['cPad'], t:'"꺼도 된다"를 알린다: 게임패드가 길게 세 번 떨고 이벤트가 간다. 그리고 hori1이 꺼진다.'},
+    {e:['hwServo'], t:'사람이 서보 전원의 + 플러그를 뽑고 멀티탭을 끈다.'},
+  ]},
+  {id:'deploy', t:'새 판 올리기', sum:'PC에서 빌드해 파이의 판 폴더로 올린다. 서비스가 꺼짐일 때만 바꾼다.', steps:[
+    {e:['r-controller','r-pictl'], t:'PC에서 코드를 고치고 시뮬레이션에서 시험한다 (cargo test, serve --sim).'},
+    {e:['tBuild'], t:'pi_build.py가 파이용으로 교차 빌드한다 (aarch64, 정적 실행 파일).'},
+    {e:['tDeploy','h1Rel'], c:['cDeploy'], t:'deploy.py deploy hori1: 서비스가 꺼짐일 때만 SSH로 새 판 폴더를 올린다.'},
+    {e:['h1Rel','ctl'], t:'current를 새 판으로 바꾸고 서비스를 다시 띄운다. 새 판이 안 뜨면 앞 판으로 되돌린다.'},
+    {e:['h1Rel','phoneP','pcbP'], t:'펜던트 화면 파일도 같은 판 폴더에 실어 컨트롤러가 낸다 (계획). 화면과 컨트롤러가 늘 같은 판이다.'},
+  ]},
+];
+
+/* ---------- 그리기 ---------- */
+const byId = {};
+E.forEach(e => { byId[e.id] = e; });
+L1.forEach(e => { byId[e.id] = Object.assign({k:'l1'}, e); });
+const svg = document.getElementById('map');
+const world = document.getElementById('world');
+const defs = document.getElementById('defs');
+function el(tag, attrs, parent) {
+  const n = document.createElementNS(NS, tag);
+  if (attrs) for (const k in attrs) if (attrs[k] !== undefined && attrs[k] !== null) n.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+function text(parent, x, y, str, size, cls, o) {
+  o = o || {};
+  const t = el('text', {x, y, 'font-size': size, class: cls}, parent);
+  t.textContent = str;
+  if (o.anchor) t.setAttribute('text-anchor', o.anchor);
+  if (o.maxw) t.dataset.maxw = o.maxw;
+  if (o.rot) t.setAttribute('transform', 'rotate(' + o.rot + ' ' + x + ' ' + y + ')');
+  return t;
+}
+
+// 화살촉과 점 격자
+['api','bus','video','rec','out','web','hw','l1'].forEach(k => {
+  const m = el('marker', {id:'ah-' + k, viewBox:'0 0 10 10', refX:'8.2', refY:'5', markerWidth: k === 'l1' ? 4.2 : 4.6, markerHeight: k === 'l1' ? 4.2 : 4.6, orient:'auto-start-reverse'}, defs);
+  el('path', {d:'M0,0 L10,5 L0,10 z', class:'f-' + k}, m);
+});
+const pat = el('pattern', {id:'dots', width:20, height:20, patternUnits:'userSpaceOnUse'}, defs);
+el('circle', {cx:1, cy:1, r:0.9, class:'dot'}, pat);
+
+const gGrid = el('g', {}, world);
+el('rect', {x:-3000, y:-3000, width:7440, height:7012, fill:'url(#dots)'}, gGrid);
+const gZone = el('g', {id:'g-zone'}, world);
+const gFrame = el('g', {id:'g-frame'}, world);
+const gConn = el('g', {id:'g-conn'}, world);
+const gBox = el('g', {id:'g-box'}, world);
+const gRow = el('g', {id:'g-row'}, world);
+const gL3 = el('g', {id:'g-l3'}, world);
+const gL1 = el('g', {id:'g-l1'}, world);
+
+const nodes = {};
+function chip(g, e, x, y, w) {
+  const label = CHIP[e.st];
+  if (!label) return 0;
+  const cw = 46;
+  el('rect', {class:'chip c-' + e.st, x: x + w - cw - 6, y: y + 6, width: cw, height: 13, rx: 6.5}, g);
+  text(g, x + w - cw / 2 - 6, y + 15.6, label, 7.4, 'chip-t c-' + e.st, {anchor:'middle'});
+  return cw + 6;
+}
+function drawZone(e) {
+  const [x, y, w, h] = e.r;
+  const g = el('g', {class:'bx k-zone clk', 'data-id': e.id}, gZone);
+  el('rect', {class:'zr', x, y, width:w, height:h, rx:16}, g);
+  text(g, x + 12, y + 18, e.t, 12, 'zl');
+  nodes[e.id] = g;
+}
+function drawFrame(e) {
+  const [x, y, w, h] = e.r;
+  const g = el('g', {class:'bx k-frame clk st-' + (e.st || 'live'), 'data-id': e.id, tabindex:0, role:'button', 'aria-label': e.t}, gFrame);
+  el('rect', {class:'b', x, y, width:w, height:h, rx: e.small ? 8 : 10}, g);
+  const cw = chip(g, e, x, y, w);
+  if (e.small) {
+    text(g, x + 10, y + 16, e.t, 10.5, 'tt', {maxw: w - 20 - cw});
+  } else {
+    text(g, x + 12, y + 18, e.t, 13, 'tt', {maxw: w - 24 - cw});
+    (e.s || []).forEach((s, i) => text(g, x + 12, y + 32 + i * 12, s, 9.5, 'ts', {maxw: w - 24}));
+  }
+  (e.bands || []).forEach(b => text(g, b[0], b[1], b[2], 9.5, 'bl', {anchor: b[3]}));
+  nodes[e.id] = g;
+}
+function drawBox(e) {
+  const [x, y, w, h] = e.r;
+  const g = el('g', {class:'bx k-box clk st-' + (e.st || 'live'), 'data-id': e.id, tabindex:0, role:'button', 'aria-label': e.t}, gBox);
+  el('rect', {class:'b', x, y, width:w, height:h, rx:6}, g);
+  if (e.k === 'bar') {
+    text(g, x + 10, y + 19.5, e.t, 12, 'tt');
+    text(g, x + w - 10, y + 19.5, e.s[0], 9.5, 'ts', {anchor:'end', maxw: w - 200});
+  } else if (e.k === 'note') {
+    text(g, x + 10, y + 20, e.t, 10.5, 'tt', {maxw: w - 20});
+    e.s.forEach((s, i) => { if (s) text(g, x + 10, y + 38 + i * 15, s, 10, 'ts', {maxw: w - 20}); });
+  } else {
+    const cw = chip(g, e, x, y, w);
+    const small = h <= 50;
+    const ts = small ? 11.5 : 12.5;
+    const ty = small ? 15.5 : 17.5;
+    text(g, x + 8, y + ty, e.t, ts, 'tt', {maxw: w - 16 - cw});
+    (e.s || []).forEach((s, i) => {
+      const cls = 'ts' + (e.deep ? ' sub2' : '') + (e.monoSub && i === e.monoSub ? ' mono' : '');
+      text(g, x + 8, y + (small ? 29 : 31) + i * (small ? 11 : 12), s, 9.5, cls, {maxw: w - 16});
+    });
+    if (e.hint) text(g, x + 8, y + h - 9, e.hint, 9, 'ts sub2', {maxw: w - 16});
+  }
+  nodes[e.id] = g;
+}
+function drawL3(e) {
+  const [x, y, w, h] = e.r;
+  const g = el('g', {class:'bx k-l3 clk st-' + (e.st || 'live'), 'data-id': e.id, tabindex:0, role:'button', 'aria-label': e.t}, gL3);
+  el('rect', {class:'b', x, y, width:w, height:h, rx:3}, g);
+  if (e.tiny) {
+    text(g, x + 4, y + 8.4, e.t, 6.4, 'tt mono', {maxw: w - 8});
+    text(g, x + 4, y + 15.8, e.s[0], 4.9, 'ts', {maxw: w - 8});
+  } else {
+    text(g, x + 5, y + 9.6, e.t, 7, 'tt', {maxw: w - 10});
+    (e.s || []).forEach((s, i) => text(g, x + 5, y + 16.8 + i * 6.2, s, 5.2, 'ts', {maxw: w - 10}));
+  }
+  nodes[e.id] = g;
+}
+function drawRow(e) {
+  const [x, y, w, h] = e.r;
+  const g = el('g', {class:'bx k-row clk st-' + (e.st || 'live'), 'data-id': e.id, tabindex:0, role:'button', 'aria-label': e.t}, gRow);
+  el('rect', {class:'b', x, y: y + 1, width:w, height:h - 2, rx:5}, g);
+  text(g, x + 6, y + 13, e.t + (e.st === 'plan' && !e.two ? '  (계획)' : e.st === 'next' ? '  (다음)' : ''), 9.5, 'tt mono', {maxw: w - 12});
+  if (e.two) {
+    const s = e.s[0];
+    const cut = s.indexOf(' : ');
+    if (cut > 0) {
+      text(g, x + 6, y + 26, s.slice(0, cut), 8, 'ts', {maxw: w - 12});
+      text(g, x + 6, y + 37, s.slice(cut + 3), 8, 'ts', {maxw: w - 12});
+    } else {
+      text(g, x + 6, y + 26, s, 8, 'ts', {maxw: w - 12});
+    }
+  } else {
+    text(g, x + 6, y + 25, e.s[0], 8, 'ts', {maxw: w - 12});
+  }
+  nodes[e.id] = g;
+}
+E.forEach(e => {
+  if (e.k === 'zone') drawZone(e);
+  else if (e.k === 'frame') drawFrame(e);
+  else if (e.k === 'l3') drawL3(e);
+  else if (e.k === 'row') drawRow(e);
+  else drawBox(e);
+});
+// 컨트롤러 속 층의 화살표
+(function () {
+  const chain = E.filter(e => e.chain);
+  chain.concat([byId.ctlBus]).forEach((e, i, arr) => {
+    if (i === arr.length - 1) return;
+    const n = arr[i + 1];
+    const cx = e.r[0] + 22;
+    el('path', {class:'l3a', d:'M' + cx + ' ' + (e.r[1] + e.r[3]) + ' L' + cx + ' ' + (n.r[1] - 0.6)}, gL3);
+    el('path', {class:'l3ah', d:'M' + (cx - 1.8) + ' ' + (n.r[1] - 2.6) + ' L' + (cx + 1.8) + ' ' + (n.r[1] - 2.6) + ' L' + cx + ' ' + (n.r[1] - 0.4) + ' z'}, gL3);
+  });
+})();
+
+const conns = {};
+C.forEach(c => {
+  const g = el('g', {class:'cx k-' + c.kind + (c.st === 'plan' || c.st === 'next' ? ' plan' : ''), 'data-conn': c.id}, gConn);
+  c.segs.forEach(s => {
+    const d = 'M' + s.p.map(p => p[0] + ' ' + p[1]).join(' L');
+    el('path', {class:'halo', d}, g);
+    const ln = el('path', {class:'ln', d}, g);
+    if (s.a === 'end' || s.a === 'both') ln.setAttribute('marker-end', 'url(#ah-' + c.kind + ')');
+    if (s.a === 'start' || s.a === 'both') ln.setAttribute('marker-start', 'url(#ah-' + c.kind + ')');
+  });
+  (c.lbl || []).forEach(l => text(g, l.x, l.y, l.t, 8.5, 'cl', {anchor: l.a, rot: l.rot}));
+  conns[c.id] = g;
+});
+
+L1.forEach(e => {
+  const [x, y, w, h] = e.r;
+  const g = el('g', {class:'l1 clk tone-' + e.tone, 'data-id': e.id}, gL1);
+  el('rect', {class:'l1r', x, y, width:w, height:h, rx:18}, g);
+  const cx = x + w / 2;
+  text(g, cx, e.ty, e.t, e.ts, 'l1t', {anchor:'middle', maxw: w - 24});
+  e.d.forEach((d, i) => text(g, cx, e.dy[i], d, 18, 'l1d', {anchor:'middle', maxw: w - 24}));
+  nodes[e.id] = g;
+});
+L1A.forEach(a => {
+  const g = el('g', {class:'l1a' + (a.plan ? ' plan' : '')}, gL1);
+  el('path', {class:'ln', d:'M' + a.p.map(p => p[0] + ' ' + p[1]).join(' L'), 'marker-end':'url(#ah-l1)'}, g);
+  if (a.l) text(g, a.lx, a.ly, a.l, 16, 'l1l', {anchor: a.a});
+});
+
+/* ---------- 보기 (확대와 옮기기) ---------- */
+const canvas = document.getElementById('canvas');
+const badge = document.getElementById('badge');
+const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let view = {x:0, y:0, k:1};
+let KF = 1;
+const ALL = [0, 0, 1440, 1012];
+const CORE = [10, 10, 1204, 992];
+function vsize() { const r = svg.getBoundingClientRect(); return {w: Math.max(r.width, 1), h: Math.max(r.height, 1), l: r.left, t: r.top}; }
+function narrow() { return vsize().w < 640; }
+function fitRect(r, pad, kmax) {
+  const s = vsize();
+  pad = pad === undefined ? 20 : pad;
+  const k = Math.min((s.w - 2 * pad) / r[2], (s.h - 2 * pad) / r[3], kmax || 8);
+  return {k, x: s.w / 2 - (r[0] + r[2] / 2) * k, y: s.h / 2 - (r[1] + r[3] / 2) * k};
+}
+function centerOn(cx, cy, k) { const s = vsize(); return {k, x: s.w / 2 - cx * k, y: s.h / 2 - cy * k}; }
+function homeRect() { return narrow() ? CORE : ALL; }
+function computeKF() { KF = fitRect(homeRect(), 20).k; }
+const T = {};
+function thresholds() {
+  T.a1 = Math.max(1.03 * KF, 0.6); T.b1 = Math.max(1.25 * KF, 0.78);
+  T.a3 = Math.max(2.0 * KF, 1.45); T.b3 = Math.max(2.6 * KF, 1.9);
+}
+function smooth(k, a, b) { if (k <= a) return 0; if (k >= b) return 1; const t = (k - a) / (b - a); return t * t * (3 - 2 * t); }
+const KMAX = 9;
+function kmin() { return KF * 0.6; }
+function setView(v) {
+  view = {x: v.x, y: v.y, k: v.k};
+  world.setAttribute('transform', 'translate(' + view.x.toFixed(2) + ' ' + view.y.toFixed(2) + ') scale(' + view.k.toFixed(5) + ')');
+  semantic();
+}
+let lastLevel = 0;
+function semantic() {
+  const k = view.k;
+  const o2 = smooth(k, T.a1, T.b1);
+  const o3 = smooth(k, T.a3, T.b3);
+  const o1 = 1 - o2;
+  gL1.style.opacity = o1.toFixed(3);
+  gL1.style.visibility = o1 < 0.01 ? 'hidden' : 'visible';
+  gL1.style.pointerEvents = o1 > 0.5 ? 'auto' : 'none';
+  gFrame.style.opacity = Math.max(o2, 0.22).toFixed(3);
+  [gConn, gBox, gRow].forEach(g => { g.style.opacity = o2.toFixed(3); });
+  [gFrame, gBox, gRow, gZone].forEach(g => { g.style.pointerEvents = o2 > 0.5 ? 'auto' : 'none'; });
+  gL3.style.opacity = o3.toFixed(3);
+  gL3.style.visibility = o3 < 0.01 ? 'hidden' : 'visible';
+  gL3.style.pointerEvents = o3 > 0.5 ? 'auto' : 'none';
+  svg.style.setProperty('--sub2', (1 - o3).toFixed(3));
+  const level = o3 > 0.5 ? 3 : (o2 > 0.5 ? 2 : 1);
+  if (level !== lastLevel) {
+    lastLevel = level;
+    const words = {1:['1 · 전체', '확대하면 기기와 프로그램이 보인다'], 2:['2 · 기기와 프로그램', '더 확대하면 속과 파일 이름'], 3:['3 · 속', '프로그램 속 부분과 파일 이름']};
+    badge.innerHTML = '<b>' + words[level][0] + '</b>' + words[level][1];
+  }
+}
+let anim = 0;
+function animateTo(t, ms) {
+  cancelAnimationFrame(anim);
+  if (reduce) { setView(t); return; }
+  ms = ms || 520;
+  const s = vsize();
+  const a = {cx: (s.w / 2 - view.x) / view.k, cy: (s.h / 2 - view.y) / view.k, lk: Math.log(view.k)};
+  const b = {cx: (s.w / 2 - t.x) / t.k, cy: (s.h / 2 - t.y) / t.k, lk: Math.log(t.k)};
+  const t0 = performance.now();
+  const step = now => {
+    let p = Math.min(1, (now - t0) / ms);
+    p = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+    const k = Math.exp(a.lk + (b.lk - a.lk) * p);
+    const cx = a.cx + (b.cx - a.cx) * p, cy = a.cy + (b.cy - a.cy) * p;
+    setView(centerOn(cx, cy, k));
+    if (p < 1) anim = requestAnimationFrame(step);
+  };
+  anim = requestAnimationFrame(step);
+}
+function clampK(k) { return Math.min(KMAX, Math.max(kmin(), k)); }
+function zoomAt(px, py, f) {
+  const k = clampK(view.k * f);
+  const wx = (px - view.x) / view.k, wy = (py - view.y) / view.k;
+  setView({k, x: px - wx * k, y: py - wy * k});
+}
+function viewFor(name) {
+  if (name === 'all') return fitRect(homeRect(), 20);
+  if (name === 'dev') {
+    const f = fitRect([210, 30, 1004, 970], 16);
+    return centerOn(840, narrow() ? 560 : 520, Math.max(f.k, T.b1 * 1.06));
+  }
+  if (name === 'ctl') {
+    const f = fitRect([492, 640, 360, 262], 16);
+    if (f.k >= T.b3 * 1.04) return f;
+    return centerOn(618, 781, T.b3 * 1.06);
+  }
+  if (name === 'code') {
+    const f = fitRect([1224, 10, 206, 992], 16);
+    return f.k >= T.b1 * 1.02 ? f : centerOn(1327, 330, T.b1 * 1.1);
+  }
+  return fitRect(homeRect(), 20);
+}
+function unionRect(ids) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  ids.forEach(id => {
+    const e = byId[id];
+    if (!e) return;
+    const r = e.r;
+    x0 = Math.min(x0, r[0]); y0 = Math.min(y0, r[1]); x1 = Math.max(x1, r[0] + r[2]); y1 = Math.max(y1, r[1] + r[3]);
+  });
+  return [x0, y0, x1 - x0, y1 - y0];
+}
+function viewForIds(ids) {
+  let r = unionRect(ids);
+  const minW = 300, minH = 200;
+  if (r[2] < minW) { r[0] -= (minW - r[2]) / 2; r[2] = minW; }
+  if (r[3] < minH) { r[1] -= (minH - r[3]) / 2; r[3] = minH; }
+  let v = fitRect(r, 36, 3.4);
+  const deep = ids.some(id => byId[id] && byId[id].k === 'l3');
+  const need = deep ? T.b3 * 1.04 : T.b1 * 1.04;
+  if (v.k < need) v = centerOn(r[0] + r[2] / 2, r[1] + r[3] / 2, need);
+  return v;
+}
+
+/* ---------- 읽는 칸 ---------- */
+const body = document.getElementById('panel-body');
+const crumb = document.getElementById('crumb');
+const homeBtn = document.getElementById('p-home');
+const panel = document.getElementById('panel');
+const sheetBtn = document.getElementById('p-sheet');
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;'}[ch]));
+function docLink(d) {
+  const label = d[1] ? d[0] + '의 ' + d[1] : d[0];
+  return '<li><a href="' + GH + 'blob/main/docs/decisions/' + DOCS[d[0]] + '" target="_blank" rel="noopener">' + esc(label) + '</a></li>';
+}
+function codeItem(p) {
+  if (/계획|다음 차례|jenga/.test(p)) return '<li><code>' + esc(p) + '</code></li>';
+  const clean = p.split(' ')[0].replace(/\/$/, '');
+  const last = clean.split('/').pop();
+  const kind = /\.[a-z0-9]+$/i.test(last) ? 'blob' : 'tree';
+  return '<li><a href="' + GH + kind + '/main/' + clean + '" target="_blank" rel="noopener"><code>' + esc(p) + '</code></a></li>';
+}
+function legendHTML() {
+  const st = [['live','있음'],['part','일부 있음'],['wip','만드는 중'],['next','다음 차례'],['plan','정함 · 아직 없음']];
+  const box = s => {
+    const dash = s === 'plan' || s === 'next' ? ' stroke-dasharray="4 3"' : s === 'part' ? ' stroke-dasharray="7 2 2 2"' : '';
+    const col = s === 'wip' ? 'var(--wip)' : s === 'next' ? 'var(--accent)' : s === 'plan' ? 'var(--edge-soft)' : 'var(--edge)';
+    const fill = s === 'plan' || s === 'next' ? 'var(--card-plan)' : 'var(--card)';
+    return '<svg width="28" height="16" aria-hidden="true"><rect x="1" y="1" width="26" height="14" rx="3" fill="' + fill + '" stroke="' + col + '" stroke-width="' + (s === 'wip' ? 1.8 : 1.2) + '"' + dash + '/></svg>';
+  };
+  const ln = k => '<svg width="28" height="10" aria-hidden="true"><line x1="1" y1="5" x2="27" y2="5" stroke="var(--c-' + k + ')" stroke-width="2.4" stroke-linecap="round"/></svg>';
+  let h = '<div class="legend">';
+  st.forEach(s => { h += '<div>' + box(s[0]) + '<span>' + s[1] + '</span></div>'; });
+  h += '</div><div class="legend" style="margin-top:10px">';
+  Object.keys(KIND).forEach(k => { h += '<div>' + ln(k) + '<span>' + KIND[k] + '</span></div>'; });
+  h += '<div><svg width="28" height="10" aria-hidden="true"><line x1="1" y1="5" x2="27" y2="5" stroke="var(--ink-2)" stroke-width="2" stroke-dasharray="5 4"/></svg><span>점선은 아직 없는 길</span></div>';
+  return h + '</div>';
+}
+function showIntro() {
+  crumb.textContent = '읽는 법';
+  homeBtn.hidden = true;
+  body.innerHTML =
+    '<h2>horibot 구조 지도</h2>' +
+    '<p class="lede">horibot 전체를 지도 한 장에 담았다. 멀리서는 큰 덩어리만, 확대하면 기기와 프로그램, 더 확대하면 프로그램 속과 파일 이름이 보인다.</p>' +
+    '<h3>확대 단계</h3>' +
+    '<ol class="levels">' +
+      '<li><span class="n">1</span><span class="t">전체</span><span class="d">다섯 덩어리(사람이 보는 화면, jenga 응용, horibot 로봇, NAS, 밖)와 그 사이에 오가는 것.</span></li>' +
+      '<li><span class="n">2</span><span class="t">기기와 프로그램</span><span class="d">기기(PC, 파이 셋, NAS, 폰) 안에서 도는 프로그램과 잇는 선. 선 색은 오가는 것의 종류다.</span></li>' +
+      '<li><span class="n">3</span><span class="t">속</span><span class="d">프로그램 속 부분과 파일 이름. 컨트롤러 서비스가 가장 자세하다.</span></li>' +
+    '</ol>' +
+    '<p>위의 <b>흐름</b>을 누르면 그 길만 남기고 한 단계씩 따라간다. 상자를 누르면 여기에 설명이 나오고, 오른쪽 끝의 레포 폴더를 누르면 그 코드가 도는 자리가 켜진다.</p>' +
+    '<h3>지금 어디까지</h3>' +
+    '<ul class="progress">' +
+      '<li><span class="pill live">있음</span><span>컨트롤러 서비스(hori1), 시뮬레이션 서버, 명령 줄 도구, 기록 → NAS, D405 보내기와 PC에서 보기, NAS(기록 폴더, 스냅샷, Tailscale)</span></li>' +
+      '<li><span class="pill wip">만드는 중</span><span>파이 정리: 컨트롤러가 기록 올리기 상태와 살필 것을 알리고, 끌 때 카메라 파이도 끈다</span></li>' +
+      '<li><span class="pill next">다음 차례</span><span>펜던트 화면 (0048의 만드는 차례 1 ~ 8, 마지막이 밖의 출입구)</span></li>' +
+      '<li><span class="pill plan">그 뒤</span><span>로봇 모듈과 버스 → 계획만 받기 · 사람 확인 잠금 → 시뮬레이션 입구 → 카메라 모듈 · 캘리브레이션 → 팔 모델 입구 → jenga</span></li>' +
+    '</ul>' +
+    '<h3>젠가가 붙는 자리</h3>' +
+    '<ul>' +
+      '<li>젠가의 모듈은 PC에서 돌고 Zenoh 버스로만 말한다. 로봇은 컨트롤러만 움직이고, 로봇 모듈이 그 사이를 잇는다.</li>' +
+      '<li>탑과 블록 같은 바깥 물체는 로봇 모듈의 장면이 안다. 컨트롤러는 로봇 자신과 책상 · 벽만 본다.</li>' +
+      '<li>젠가 화면은 젠가 백엔드만 안다. 펜던트 화면과는 다른 앱이다.</li>' +
+      '<li>판 기록은 PC에 먼저 쓰고, 판이 끝나면 NAS로 올린다.</li>' +
+    '</ul>' +
+    '<h3>표시</h3>' + legendHTML() +
+    '<p class="src">2026-12-01 기준. 원본은 결정 문서(0023, 0026, 0044, 0046 ~ 0048)이고, 결정이 바뀌면 이 지도도 같이 고친다.</p>';
+}
+function whereOf(e) {
+  const out = [];
+  let p = e.p;
+  while (p && byId[p] && byId[p].k !== 'zone') { out.unshift(byId[p].t); p = byId[p].p; }
+  if (p && byId[p]) out.unshift(byId[p].t);
+  return out.join(' › ');
+}
+let flow = null;
+let flowStep = 0;
+let selected = null;
+let rowSel = null;
+function infoFor(e) {
+  const key = e.info && typeof e.info === 'string' ? e.info : e.id;
+  return INFO[key] || INFO[e.id] || {x:[]};
+}
+function showElement(id) {
+  const e = byId[id];
+  if (!e) return;
+  if (e.k === 'row') { showRow(id); return; }
+  const inf = infoFor(e);
+  crumb.textContent = e.k === 'l1' ? '전체' : (whereOf(e) || '지도');
+  homeBtn.hidden = false;
+  let h = '<h2>' + esc(e.t) + '</h2>';
+  h += '<div class="meta">';
+  if (e.k !== 'zone' && e.k !== 'l1' && e.k !== 'note') h += '<span class="pill ' + (e.st || 'live') + '">' + ST[e.st || 'live'] + '</span>';
+  (inf.tg || []).forEach(t => { h += '<span class="tag">' + esc(t) + '</span>'; });
+  h += '</div>';
+  (inf.x || []).forEach(p => { h += '<p>' + esc(p) + '</p>'; });
+  if (inf.c && inf.c.length) h += '<h3>코드</h3><ul class="code">' + inf.c.map(codeItem).join('') + '</ul>';
+  if (inf.d && inf.d.length) h += '<h3>결정 문서</h3><ul class="docs">' + inf.d.map(docLink).join('') + '</ul>';
+  h += '<div class="actions"><button class="act primary" type="button" data-act="zoom">이 자리로 확대</button>';
+  if (flow) h += '<button class="act" type="button" data-act="back">흐름 "' + esc(flow.t) + '"으로</button>';
+  h += '</div>';
+  body.innerHTML = h;
+  body.querySelector('[data-act="zoom"]').addEventListener('click', () => zoomToElement(id));
+  const back = body.querySelector('[data-act="back"]');
+  if (back) back.addEventListener('click', () => showFlow());
+}
+function showRow(id) {
+  const e = byId[id];
+  crumb.textContent = whereOf(e);
+  homeBtn.hidden = false;
+  let h = '<h2 class="mono-t">' + esc(e.t) + '</h2>';
+  h += '<div class="meta"><span class="pill ' + e.st + '">' + ST[e.st] + '</span></div>';
+  h += '<p>' + esc(e.s[0].replace(' : ', ': ')) + '</p>';
+  if (e.targets.length) {
+    h += '<h3>도는 자리</h3><ul class="targets">' + e.targets.map(t => '<li><button type="button" data-go="' + t + '">' + esc(byId[t].t) + '</button></li>').join('') + '</ul>';
+  } else {
+    h += '<p class="sum">지도 위에 도는 자리가 없다.</p>';
+  }
+  if (e.p === 'repoHb' && e.st !== 'plan' && e.st !== 'next') h += '<ul class="code">' + codeItem(e.t.split(' ')[0]) + '</ul>';
+  body.innerHTML = h;
+  body.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => { select(b.dataset.go); zoomToElement(b.dataset.go); }));
+}
+function zoomToElement(id) {
+  const e = byId[id];
+  if (!e) return;
+  if (e.k === 'l1') { animateTo(fitRect(e.go, 24)); return; }
+  if (e.k === 'zone') { animateTo(fitRect(e.r, 16)); return; }
+  animateTo(viewForIds([id]));
+}
+
+/* 켜고 끄기 */
+function clearMarks() {
+  svg.classList.remove('dim');
+  svg.querySelectorAll('.hot').forEach(n => n.classList.remove('hot'));
+  svg.querySelectorAll('.focus').forEach(n => n.classList.remove('focus'));
+  svg.querySelectorAll('.flow').forEach(n => n.classList.remove('flow'));
+}
+function markHot(id) {
+  let e = byId[id];
+  while (e) {
+    if (nodes[e.id]) nodes[e.id].classList.add('hot');
+    e = e.p ? byId[e.p] : null;
+  }
+}
+function select(id) {
+  if (selected && nodes[selected]) nodes[selected].classList.remove('sel');
+  selected = id;
+  if (id && nodes[id]) nodes[id].classList.add('sel');
+}
+function showRowMarks(id) {
+  clearMarks();
+  rowSel = id;
+  const e = byId[id];
+  svg.classList.add('dim');
+  markHot(id);
+  e.targets.forEach(markHot);
+}
+function startFlow(fid, i) {
+  flow = FLOWS.find(f => f.id === fid);
+  rowSel = null;
+  flowStep = i || 0;
+  document.querySelectorAll('[data-flow]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.flow === fid)));
+  paintFlow();
+  showFlow();
+  animateTo(viewForIds(flow.steps[flowStep].e));
+}
+function paintFlow() {
+  clearMarks();
+  if (!flow) return;
+  svg.classList.add('dim');
+  flow.steps.forEach(s => { s.e.forEach(markHot); (s.c || []).forEach(c => conns[c] && conns[c].classList.add('hot')); });
+  const cur = flow.steps[flowStep];
+  cur.e.forEach(id => nodes[id] && nodes[id].classList.add('focus'));
+  (cur.c || []).forEach(c => conns[c] && conns[c].classList.add('flow'));
+}
+function showFlow() {
+  if (!flow) { showIntro(); return; }
+  crumb.textContent = '흐름 · ' + (FLOWS.indexOf(flow) + 1) + ' / ' + FLOWS.length;
+  homeBtn.hidden = false;
+  let h = '<h2>' + esc(flow.t) + '</h2><p class="sum">' + esc(flow.sum) + '</p><ol class="steps">';
+  flow.steps.forEach((s, i) => {
+    h += '<li' + (i === flowStep ? ' class="cur"' : '') + '><button type="button" data-step="' + i + '"><span class="num">' + (i + 1) + '</span><span>' + esc(s.t) + '</span></button></li>';
+  });
+  h += '</ol><div class="actions">' +
+    '<button class="act" type="button" data-act="prev"' + (flowStep === 0 ? ' disabled' : '') + '>이전</button>' +
+    '<button class="act primary" type="button" data-act="next"' + (flowStep === flow.steps.length - 1 ? ' disabled' : '') + '>다음</button>' +
+    '<button class="act" type="button" data-act="end">흐름 끄기</button></div>';
+  body.innerHTML = h;
+  body.querySelectorAll('[data-step]').forEach(b => b.addEventListener('click', () => goStep(+b.dataset.step)));
+  body.querySelector('[data-act="prev"]').addEventListener('click', () => goStep(flowStep - 1));
+  body.querySelector('[data-act="next"]').addEventListener('click', () => goStep(flowStep + 1));
+  body.querySelector('[data-act="end"]').addEventListener('click', endFlow);
+  const cur = body.querySelector('li.cur');
+  if (cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest'});
+}
+function goStep(i) {
+  if (!flow) return;
+  flowStep = Math.max(0, Math.min(flow.steps.length - 1, i));
+  paintFlow();
+  showFlow();
+  animateTo(viewForIds(flow.steps[flowStep].e));
+}
+function endFlow() {
+  flow = null;
+  document.querySelectorAll('[data-flow]').forEach(b => b.setAttribute('aria-pressed', 'false'));
+  clearMarks();
+  select(null);
+  showIntro();
+}
+function goHome() {
+  if (flow) endFlow();
+  rowSel = null;
+  clearMarks();
+  select(null);
+  showIntro();
+}
+
+/* 누르기 */
+function hit(target) {
+  const n = target && target.closest ? target.closest('[data-id]') : null;
+  return n ? n.getAttribute('data-id') : null;
+}
+function activate(id) {
+  if (!id) {
+    if (!flow) { rowSel = null; clearMarks(); select(null); showIntro(); }
+    return;
+  }
+  const e = byId[id];
+  if (!e) return;
+  if (e.k === 'row') {
+    if (flow) { flow = null; document.querySelectorAll('[data-flow]').forEach(b => b.setAttribute('aria-pressed', 'false')); }
+    select(id);
+    showRowMarks(id);
+    showRow(id);
+    openSheet();
+    return;
+  }
+  if (!flow && rowSel) { rowSel = null; clearMarks(); }
+  select(id);
+  showElement(id);
+  openSheet();
+  if (e.k === 'l1') zoomToElement(id);
+}
+
+/* 끌기, 휠, 두 손가락 */
+const pts = new Map();
+let drag = null, pinch = null, moved = false, downTarget = null;
+const hint = document.getElementById('hint');
+function hideHint() { hint.classList.add('gone'); }
+function local(e) { const s = vsize(); return {x: e.clientX - s.l, y: e.clientY - s.t}; }
+svg.addEventListener('pointerdown', e => {
+  if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+  cancelAnimationFrame(anim);
+  try { svg.setPointerCapture(e.pointerId); } catch (err) { /* 무시 */ }
+  pts.set(e.pointerId, local(e));
+  hideHint();
+  if (pts.size === 1) {
+    moved = false;
+    downTarget = e.target;
+    const p = local(e);
+    drag = {x: p.x, y: p.y, vx: view.x, vy: view.y};
+  } else if (pts.size === 2) {
+    const [a, b] = [...pts.values()];
+    pinch = {d: Math.hypot(a.x - b.x, a.y - b.y) || 1, k: view.k, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, vx: view.x, vy: view.y};
+    moved = true;
+    drag = null;
+  }
+});
+svg.addEventListener('pointermove', e => {
+  if (!pts.has(e.pointerId)) return;
+  pts.set(e.pointerId, local(e));
+  if (pinch && pts.size >= 2) {
+    const [a, b] = [...pts.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const k = clampK(pinch.k * d / pinch.d);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const wx = (pinch.mx - pinch.vx) / pinch.k, wy = (pinch.my - pinch.vy) / pinch.k;
+    setView({k, x: mx - wx * k, y: my - wy * k});
+  } else if (drag) {
+    const p = local(e);
+    const dx = p.x - drag.x, dy = p.y - drag.y;
+    if (!moved && Math.hypot(dx, dy) > 5) { moved = true; svg.classList.add('grabbing'); }
+    if (moved) setView({k: view.k, x: drag.vx + dx, y: drag.vy + dy});
+  }
+});
+function endPointer(e) {
+  if (!pts.has(e.pointerId)) return;
+  pts.delete(e.pointerId);
+  if (pts.size < 2) pinch = null;
+  if (pts.size === 1) {
+    const p = [...pts.values()][0];
+    drag = {x: p.x, y: p.y, vx: view.x, vy: view.y};
+  }
+  if (pts.size === 0) {
+    svg.classList.remove('grabbing');
+    if (!moved && e.type === 'pointerup') activate(hit(downTarget));
+    drag = null;
+  }
+}
+svg.addEventListener('pointerup', endPointer);
+svg.addEventListener('pointercancel', endPointer);
+svg.addEventListener('wheel', e => {
+  e.preventDefault();
+  cancelAnimationFrame(anim);
+  hideHint();
+  const p = local(e);
+  const unit = e.deltaMode === 1 ? 0.05 : 0.0016;
+  zoomAt(p.x, p.y, Math.exp(-e.deltaY * unit));
+}, {passive: false});
+svg.addEventListener('dblclick', e => {
+  const id = hit(e.target);
+  if (id && byId[id] && byId[id].k !== 'zone') zoomToElement(id);
+  else { const p = local(e); zoomAt(p.x, p.y, 1.8); }
+});
+svg.addEventListener('keydown', e => {
+  const s = vsize();
+  if (e.key === '+' || e.key === '=') { zoomAt(s.w / 2, s.h / 2, 1.3); e.preventDefault(); }
+  else if (e.key === '-' || e.key === '_') { zoomAt(s.w / 2, s.h / 2, 1 / 1.3); e.preventDefault(); }
+  else if (e.key === '0') { animateTo(viewFor('all')); e.preventDefault(); }
+  else if (e.key === 'ArrowLeft') { setView({k: view.k, x: view.x + 60, y: view.y}); e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { setView({k: view.k, x: view.x - 60, y: view.y}); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { setView({k: view.k, x: view.x, y: view.y + 60}); e.preventDefault(); }
+  else if (e.key === 'ArrowDown') { setView({k: view.k, x: view.x, y: view.y - 60}); e.preventDefault(); }
+  else if (e.key === 'Escape') { goHome(); }
+  else if ((e.key === 'Enter' || e.key === ' ') && document.activeElement && document.activeElement !== svg) {
+    const id = hit(document.activeElement);
+    if (id) { activate(id); e.preventDefault(); }
+  }
+});
+document.getElementById('z-in').addEventListener('click', () => { const s = vsize(); animateTo(Object.assign({}, (() => { const k = clampK(view.k * 1.5); const wx = (s.w / 2 - view.x) / view.k, wy = (s.h / 2 - view.y) / view.k; return {k, x: s.w / 2 - wx * k, y: s.h / 2 - wy * k}; })()), 260); });
+document.getElementById('z-out').addEventListener('click', () => { const s = vsize(); const k = clampK(view.k / 1.5); const wx = (s.w / 2 - view.x) / view.k, wy = (s.h / 2 - view.y) / view.k; animateTo({k, x: s.w / 2 - wx * k, y: s.h / 2 - wy * k}, 260); });
+document.getElementById('z-fit').addEventListener('click', () => animateTo(viewFor('all')));
+document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => animateTo(viewFor(b.dataset.view))));
+homeBtn.addEventListener('click', () => { goHome(); animateTo(viewFor('all')); });
+
+const flowBtns = document.getElementById('flow-btns');
+FLOWS.forEach(f => {
+  const b = document.createElement('button');
+  b.className = 'btn';
+  b.type = 'button';
+  b.dataset.flow = f.id;
+  b.setAttribute('aria-pressed', 'false');
+  b.textContent = f.t;
+  b.addEventListener('click', () => { if (flow && flow.id === f.id) { endFlow(); } else { startFlow(f.id, 0); openSheet(); } });
+  flowBtns.appendChild(b);
+});
+
+/* 폰: 읽는 칸 접기 */
+function openSheet() { panel.classList.remove('min'); sheetBtn.setAttribute('aria-expanded', 'true'); sheetBtn.textContent = '접기'; }
+sheetBtn.addEventListener('click', () => {
+  const min = panel.classList.toggle('min');
+  sheetBtn.setAttribute('aria-expanded', String(!min));
+  sheetBtn.textContent = min ? '펴기' : '접기';
+});
+
+/* 글자가 상자를 넘지 않게 */
+function fitAll() {
+  svg.querySelectorAll('text[data-maxw]').forEach(t => {
+    const maxw = +t.dataset.maxw;
+    if (!t.dataset.base) t.dataset.base = t.getAttribute('font-size');
+    const base = +t.dataset.base;
+    t.setAttribute('font-size', base);
+    t.removeAttribute('textLength');
+    t.removeAttribute('lengthAdjust');
+    let len = 0;
+    try { len = t.getComputedTextLength(); } catch (err) { return; }
+    if (len > maxw && len > 0) {
+      const s = Math.max(base * 0.74, base * maxw / len);
+      t.setAttribute('font-size', s.toFixed(2));
+      try { len = t.getComputedTextLength(); } catch (err) { return; }
+      if (len > maxw) { t.setAttribute('textLength', maxw); t.setAttribute('lengthAdjust', 'spacingAndGlyphs'); }
+    }
+  });
+}
+
+/* 크기가 바뀌면 같은 곳을 본다 */
+let lastSize = null;
+function onResize() {
+  const s = vsize();
+  const center = lastSize ? {cx: (lastSize.w / 2 - view.x) / view.k, cy: (lastSize.h / 2 - view.y) / view.k} : null;
+  const oldKF = KF;
+  computeKF();
+  thresholds();
+  if (!lastSize) { setView(viewFor('all')); }
+  else { const k = clampK(view.k * (KF / oldKF)); setView(centerOn(center.cx, center.cy, k)); }
+  lastSize = {w: s.w, h: s.h};
+}
+if (window.ResizeObserver) new ResizeObserver(() => onResize()).observe(canvas);
+else window.addEventListener('resize', onResize);
+
+computeKF();
+thresholds();
+setView(viewFor('all'));
+lastSize = {w: vsize().w, h: vsize().h};
+showIntro();
+fitAll();
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitAll);
+})();
+</script>
