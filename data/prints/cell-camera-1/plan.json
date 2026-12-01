@@ -1,0 +1,74 @@
+{
+ "name": "cell-camera-1",
+ "made": "2026-12-02T07:24:44",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-6fd3cc.3mf",
+   "image": "01-white-6fd3cc.png",
+   "color": "white",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 138,
+   "grams": 84.0,
+   "parts": [
+    {
+     "file": "cell_cam_tower.stl",
+     "label": "셀 카메라 게이지 기둥",
+     "module": "cell_camera",
+     "count": 1,
+     "sha": "e7d613a58539",
+     "height_mm": 179.6,
+     "base_mm2": 4080,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "cell_cam_yoke.stl",
+     "label": "셀 카메라 U자 받침",
+     "module": "cell_camera",
+     "count": 1,
+     "sha": "dcd21eccf899",
+     "height_mm": 39.0,
+     "base_mm2": 708,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "cell_cam_frame.stl",
+     "label": "셀 카메라 판",
+     "module": "cell_camera",
+     "count": 1,
+     "sha": "f7fc5f35daf6",
+     "height_mm": 8.8,
+     "base_mm2": 656,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "cell_cam_seat.stl",
+     "label": "셀 카메라 모니터 집게",
+     "module": "cell_camera",
+     "count": 1,
+     "sha": "df412b1bb406",
+     "height_mm": 15.0,
+     "base_mm2": 1000,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "cell_cam_leg.stl",
+     "label": "셀 카메라 집게 뒤 다리",
+     "module": "cell_camera",
+     "count": 1,
+     "sha": "65c9c73ba7d0",
+     "height_mm": 8.0,
+     "base_mm2": 154,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

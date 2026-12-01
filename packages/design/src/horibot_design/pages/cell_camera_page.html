@@ -1,0 +1,491 @@
+<title>셀 카메라 받침</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap">
+<style>
+/* Layout: a drafting sheet like the other horibot pages. The monitor corner with the mount is the drawing with a
+   title strip; the pose controls, assembly order, print list and checks sit in a column beside it (stacked on phones). */
+:root {
+  --paper: #edf0f1;
+  --sheet: #f8f9f9;
+  --stage: #dfe4e7;
+  --ink: #1a2227;
+  --muted: #56636c;
+  --rule: #c8d0d5;
+  --accent: #2356a3;
+  --accent-ink: #ffffff;
+  --tag-bg: rgba(248, 249, 249, 0.93);
+  --warn: #a5650f;
+  --pla-white: #eeeeea;
+  --monitor: #30363c;
+  --screen: #a9bfd4;
+  --pcb: #1f5a3c;
+  --lens: #1d1f22;
+  --steel: #7d878e;
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  --font-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13.5px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
+  --fs-xl: clamp(28px, 4.4vw, 40px);
+  --radius: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #101417;
+    --sheet: #161b1f;
+    --stage: #1a2026;
+    --ink: #e1e6e9;
+    --muted: #97a3ab;
+    --rule: #283137;
+    --accent: #6c9ae0;
+    --accent-ink: #0b1220;
+    --tag-bg: rgba(22, 27, 31, 0.93);
+    --warn: #e0a55a;
+    --monitor: #454d55;
+    --screen: #3e5873;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #101417;
+  --sheet: #161b1f;
+  --stage: #1a2026;
+  --ink: #e1e6e9;
+  --muted: #97a3ab;
+  --rule: #283137;
+  --accent: #6c9ae0;
+  --accent-ink: #0b1220;
+  --tag-bg: rgba(22, 27, 31, 0.93);
+  --warn: #e0a55a;
+  --monitor: #454d55;
+  --screen: #3e5873;
+}
+
+[hidden] { display: none !important; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 1240px; margin-inline: auto; padding-block: 28px 56px; display: grid; gap: 22px; }
+.head { display: grid; gap: 8px; }
+.eyebrow { margin: 0; font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 500; letter-spacing: 0.08em; color: var(--muted); }
+h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; line-height: 1.15; letter-spacing: -0.015em; text-wrap: balance; }
+.lede { margin: 0; max-width: 66ch; color: var(--muted); }
+
+.main { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr); gap: 22px; align-items: start; }
+.view { display: grid; gap: 10px; min-width: 0; position: sticky; top: env(safe-area-inset-top, 0px); }
+.stage { position: relative; height: min(72vh, 680px); min-height: 360px; background: var(--stage); border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; }
+#gl { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#gl:active { cursor: grabbing; }
+
+.tags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.tag { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.tag .dot { position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--stage); }
+.tag .ln { position: absolute; left: 4px; top: 0; width: 12px; height: 1px; background: var(--ink); opacity: 0.55; }
+.tag .txt {
+  position: absolute; left: 16px; top: 0; transform: translateY(-50%); white-space: nowrap;
+  font-family: var(--font-body); font-size: 12px; font-weight: 500; line-height: 1.25; color: var(--ink);
+  background: var(--tag-bg); border: 1px solid var(--rule); border-radius: 3px; padding: 2px 6px;
+}
+.tag.bolt .dot { background: var(--accent); }
+.tag.flip .ln { left: auto; right: 4px; }
+.tag.flip .txt { left: auto; right: 16px; }
+
+.view-seg { position: absolute; top: 10px; right: 10px; }
+.view-seg button { background: var(--tag-bg); font-size: var(--fs-xs); padding: 6px 10px; }
+.titleblock {
+  position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px;
+  padding: 6px 12px; font-size: 12px; line-height: 1.35; color: var(--muted);
+  background: var(--tag-bg); border-top: 1px solid var(--rule); pointer-events: none;
+}
+.titleblock b { font-family: var(--font-display); font-size: 15px; font-weight: 600; letter-spacing: 0.04em; color: var(--ink); }
+.gl-error { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--muted); }
+
+.panel { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--radius); min-width: 0; }
+.block { padding: 16px 18px; display: grid; gap: 12px; }
+.block + .block { border-top: 1px solid var(--rule); }
+.block h2 { margin: 0; font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; }
+.note { margin: 0; font-size: var(--fs-sm); color: var(--muted); }
+
+.row { display: grid; grid-template-columns: 3.6em minmax(0, 1fr) 3.4em; gap: 10px; align-items: center; font-size: var(--fs-sm); }
+.row input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
+.val { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.lab { color: var(--muted); }
+
+.btns { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.seg { display: inline-flex; flex-wrap: wrap; }
+.seg button {
+  appearance: none; margin: 0; border: 1px solid var(--rule); background: var(--paper); color: var(--ink);
+  font: inherit; font-size: var(--fs-sm); font-weight: 500; line-height: 1.2; padding: 9px 13px; border-radius: 0; cursor: pointer;
+}
+.seg button:hover { border-color: var(--muted); }
+.seg button + button { margin-left: -1px; }
+.seg button:first-child { border-radius: 4px 0 0 4px; }
+.seg button:last-child { border-radius: 0 4px 4px 0; }
+.seg button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); position: relative; }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--ink); cursor: pointer; }
+.check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+
+.steps { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; font-size: var(--fs-sm); }
+.steps li::marker { font-family: var(--font-display); font-weight: 600; color: var(--muted); }
+.steps b { font-weight: 600; }
+
+.tbl-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+th, td { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); font-size: var(--fs-xs); letter-spacing: 0.04em; }
+td.num { font-family: var(--font-mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td code, .spec code { font-family: var(--font-mono); font-size: var(--fs-xs); }
+tr.opt td { color: var(--muted); }
+
+.spec { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 14px; font-size: var(--fs-sm); }
+.spec dt { color: var(--muted); }
+.spec dd { margin: 0; }
+.spec dd.num { font-family: var(--font-mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; align-self: center; }
+.pill { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 999px; border: 1px solid currentColor; color: var(--warn); margin-right: 4px; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 900px) {
+  .main { grid-template-columns: minmax(0, 1fr); }
+  .view { position: static; }
+  .stage { height: min(62vh, 480px); min-height: 320px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
+</style>
+
+<div class="wrap">
+  <header class="head">
+    <p class="eyebrow">HORIBOT · 셀 카메라 · 결정 0018</p>
+    <h1>셀 카메라 받침</h1>
+    <p class="lede">컴퓨터 책상 모니터의 윗변 오른쪽 끝에 인형처럼 얹어 끼우는 받침이에요. 앞 턱은 화면 위 검은 테두리에만 걸치고, 뒤 다리는 경첩이라 모니터 뒷면에 닿게 내린 뒤 볼트로 잠가요. 카메라는 볼트를 살짝 풀고 좌우와 위아래를 손으로 맞춘 뒤 다시 조이면 그 자리에 서요. 벽에는 아무것도 붙이지 않고, 기둥 없이 윗변 높이에 둬요.</p>
+  </header>
+
+  <div class="main">
+    <section class="view" aria-label="받침 3D 그림">
+      <div class="stage" id="stage">
+        <canvas id="gl" aria-label="모니터 윗변 오른쪽 끝에 얹은 카메라 받침 3D 그림. 끌어서 돌려 볼 수 있어요"></canvas>
+        <div class="tags" id="tags" aria-hidden="true"></div>
+        <div class="seg view-seg" role="group" aria-label="보는 자리" id="view-seg">
+          <button type="button" id="view-iso" data-view="iso" aria-pressed="true">비스듬히</button>
+          <button type="button" id="view-front" data-view="front" aria-pressed="false">앞에서</button>
+          <button type="button" id="view-side" data-view="side" aria-pressed="false">옆에서</button>
+          <button type="button" id="view-top" data-view="top" aria-pressed="false">위에서</button>
+        </div>
+        <div class="titleblock"><span>모니터 윗변 · 회색은 너트</span><span>단위 mm · <b>U20CAM-720P</b></span></div>
+        <p class="gl-error" id="gl-error" hidden>이 브라우저에서 3D를 그리지 못했어요. 다른 브라우저로 열거나 하드웨어 가속을 켜 보세요.</p>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <section class="block" aria-labelledby="h-pose">
+        <h2 id="h-pose">돌려 보기</h2>
+        <div class="row">
+          <label class="lab" for="pan">좌우</label>
+          <input type="range" id="pan" min="-180" max="180" step="1" value="70">
+          <span class="val" id="pan-val">70°</span>
+        </div>
+        <div class="row">
+          <label class="lab" for="tilt">위아래</label>
+          <input type="range" id="tilt" min="-60" max="60" step="1" value="10">
+          <span class="val" id="tilt-val">10°</span>
+        </div>
+        <p class="note" id="lens-note">렌즈 높이: 모니터 윗변에서 약 — mm</p>
+        <div class="btns">
+          <label class="check" for="explode"><input type="checkbox" id="explode">펼쳐 보기</label>
+          <label class="check" for="show-tags"><input type="checkbox" id="show-tags" checked>이름표 보기</label>
+        </div>
+        <p class="note">위아래는 +가 숙이는 쪽이에요. 파란 점선이 카메라가 보는 쪽이에요. 펼쳐 보기에서는 너트가 들어가는 쪽으로 빠져 나와요.</p>
+      </section>
+
+      <section class="block" aria-labelledby="h-steps">
+        <h2 id="h-steps">다는 순서</h2>
+        <ol class="steps">
+          <li>카메라 기판을 카메라 판 앞의 기둥 넷에 얹어요. 선 단자가 판의 트인 아래쪽에 와요. 판 뒷면의 육각 자리에 <b>M2 너트</b>를 넣어 손가락으로 받치고, 앞에서 <b>M2 × 10</b>으로 조여요. 넷 다 같아요. 자리가 육각이라 너트는 같이 돌지 않아요.</li>
+          <li>렌즈가 위를 보게 판을 들고, 옆 돋움 둘의 홈에 <b>M3 너트</b>를 하나씩 떨어뜨려 넣어요. 그대로 판을 U자 받침 두 팔 사이에 넣고, 팔 바깥에서 <b>M3 × 8</b>을 넣어 조여요. 위아래로 도는 축이에요.</li>
+          <li>집게 왼쪽 옆면의 홈에 <b>M3 너트</b>를 밀어 넣고, U자 받침을 얹어 <b>M3 × 8</b>로 조여요. 좌우로 도는 축이에요. 볼트 머리 위가 비어 있어 L자 렌치가 들어가요.</li>
+          <li>집게를 뒤집어 들고, 오른쪽 경첩 귀 끝의 홈에 <b>M3 너트</b>를 떨어뜨려 넣어요. 뒤 다리를 두 귀 사이에 끼우고, 왼쪽에서 <b>M3 × 20</b>을 넣어 너트에 걸릴 만큼만 돌려요.</li>
+          <li>집게를 모니터 윗변 오른쪽 끝에서 1 cm 안쪽에 얹고, 뒤 다리를 모니터 뒷면에 닿게 내린 뒤 M3 × 20을 조여요.</li>
+          <li>폰의 셀 화면을 보면서 좌우와 위아래를 맞추고 두 축의 볼트를 조여요. 살짝만 조여 두면 손으로 밀 때 움직이고 놓으면 서 있어요. 마지막에 렌즈를 돌려 초점을 맞춰요.</li>
+        </ol>
+      </section>
+
+      <section class="block" aria-labelledby="h-print">
+        <h2 id="h-print">뽑을 것</h2>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>부품</th><th>파일</th><th>무게</th></tr></thead>
+            <tbody id="print-rows"></tbody>
+          </table>
+        </div>
+        <p class="note">모두 흰색 PLA, 0.20mm Strength예요. 젠가 블록과 같은 흰색이라 실은 그대로이고, 프리셋이 달라 블록과 다른 판으로 나와요.</p>
+        <p class="note">게이지 기둥은 정밀도를 재는 날에만 써요. 그날은 받침을 모니터에서 들어 기둥 위에 끼우고, 카메라로 다이얼 게이지 눈금판을 찍어요. 자리는 "젠가 탑과 자세" 페이지의 게이지 장면에 있어요.</p>
+      </section>
+
+      <section class="block" aria-labelledby="h-screws">
+        <h2 id="h-screws">나사와 너트</h2>
+        <dl class="spec">
+          <dt>M2 × 10</dt><dd>4 · 카메라 기판</dd>
+          <dt>M2 너트</dt><dd>4 · 카메라 판 뒷면 (가진 것이 넷이에요)</dd>
+          <dt>M3 × 8</dt><dd>3 · 좌우 축 1, 위아래 축 2</dd>
+          <dt>M3 × 20</dt><dd>1 · 뒤 다리 경첩</dd>
+          <dt>M3 너트</dt><dd>4 · 좌우 축 1, 위아래 축 2, 뒤 다리 1</dd>
+        </dl>
+        <p class="note">모두 가진 것이에요. 볼트가 플라스틱에 바로 조여 들어가는 구멍은 없어요. M3 너트 홈은 흰색 시험편으로 고른 모양(옆에서 밀어 넣는 홈, 위에서 떨어뜨리는 홈)이고, M2 너트 자리는 손으로 넣는 헐거운 육각이라 너트가 돌지만 않으면 돼요.</p>
+      </section>
+
+      <section class="block" aria-labelledby="h-checks">
+        <h2 id="h-checks">확인한 것과 가정</h2>
+        <dl class="spec">
+          <dt>앞 턱과 화면</dt><dd>턱 아래 끝이 화면보다 <span id="lip-gap">—</span> mm 위 (테두리 12.92 잰 값)</dd>
+          <dt>집게 안쪽</dt><dd>모니터 맨 위 두께 20.34(잰 값)에 앞뒤 0.4씩 틈</dd>
+          <dt>뒤 다리</dt><dd>경첩이라 뒷면 기울기에 맞춰 내려요. 가정한 기울기에서는 <span id="leg-angle">—</span>°에서 닿아요</dd>
+          <dt>겹침</dt><dd>없음 (너트까지 넣고 봤어요)</dd>
+          <dt>위아래로 도는 범위</dt><dd>±90°까지 아무것에도 닿지 않아요</dd>
+          <dt>선 단자</dt><dd>기판 뒷면 사진과 OMX 부품의 카메라 모형으로 자리와 높이(5 mm)를 맞췄어요. 카메라 판과 <span id="conn-gap">—</span> mm 떨어져요</dd>
+          <dt>볼트 길이</dt><dd>모든 볼트 끝이 너트를 끝까지 지나요</dd>
+          <dt>출력 검사</dt><dd>공중에 뜨는 벽 선 없음, 층 가운데 걸친 면 없음</dd>
+        </dl>
+        <p class="note"><span class="pill">가정</span>렌즈 크기(사진 어림), 모니터 뒷면 기울기(뒤 다리가 경첩이라 달라도 맞아요).</p>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const DATA = __DATA__;
+(() => {
+  const D = DATA.dims;
+  const rad = (d) => (d * Math.PI) / 180;
+  const root = document.documentElement;
+  const tok = (n) => getComputedStyle(root).getPropertyValue(n).trim();
+
+  // ---- 표 ----
+  const rows = document.getElementById("print-rows");
+  for (const [key, label] of Object.entries(DATA.labels)) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${label}</td><td><code>${key}.stl</code></td><td class="num">${DATA.masses[key].toFixed(1)} g</td>`;
+    rows.appendChild(tr);
+  }
+  document.getElementById("lip-gap").textContent = (D.bezel - D.lipDown).toFixed(1);
+  document.getElementById("leg-angle").textContent = D.legAngle.toFixed(1);
+  document.getElementById("conn-gap").textContent = D.connGap.toFixed(1);
+
+  // ---- 3D ----
+  const canvas = document.getElementById("gl");
+  const stage = document.getElementById("stage");
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  } catch (e) {
+    document.getElementById("gl-error").hidden = false;
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(32, 1, 2, 6000);
+  cam.up.set(0, 0, 1);
+  const controls = new THREE.OrbitControls(cam, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.12;
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x7d868d, 0.72));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.7);
+  sun.position.set(-260, -420, 600);
+  scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.28);
+  fill.position.set(420, 260, 180);
+  scene.add(fill);
+
+  const mats = {};
+  function paintMaterials() {
+    const set = (k, c, extra = {}) => {
+      if (!mats[k]) mats[k] = new THREE.MeshStandardMaterial({ roughness: 0.78, metalness: 0.0, ...extra });
+      mats[k].color.set(c);
+    };
+    set("pla", tok("--pla-white"));
+    set("monitor", tok("--monitor"), { roughness: 0.5 });
+    set("screen", tok("--screen"), { roughness: 0.35 });
+    set("pcb", tok("--pcb"), { roughness: 0.6 });
+    set("lens", tok("--lens"), { roughness: 0.4 });
+    set("steel", tok("--steel"), { roughness: 0.35, metalness: 0.4 });
+    if (!mats.axis) mats.axis = new THREE.LineDashedMaterial({ dashSize: 7, gapSize: 5 });
+    mats.axis.color.set(tok("--accent"));
+    scene.background = new THREE.Color(tok("--stage"));
+  }
+  paintMaterials();
+
+  function geom(m) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(m.v, 3));
+    g.setIndex(m.i);
+    g.computeVertexNormals();
+    return g;
+  }
+  const mesh = (key, mat) => new THREE.Mesh(geom(DATA.meshes[key]), mat);
+
+  const world = new THREE.Group();
+  scene.add(world);
+  world.add(mesh("monitor", mats.monitor));
+  const screenH = 80 - D.bezel;
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(196, screenH), mats.screen);
+  screen.rotation.x = Math.PI / 2;
+  screen.position.set(D.x + 25 - 100, -0.2, -D.bezel - screenH / 2);
+  world.add(screen);
+  const seat = mesh("seat", mats.pla);
+  world.add(seat);
+  const leg = mesh("leg", mats.pla);
+  world.add(leg);
+  const nutPan = mesh("nut_pan", mats.steel);
+  world.add(nutPan);
+  const nutHinge = mesh("nut_hinge", mats.steel);
+  world.add(nutHinge);
+  const pan = new THREE.Group();
+  world.add(pan);
+  pan.add(mesh("yoke", mats.pla));
+  const tilt = new THREE.Group();
+  pan.add(tilt);
+  const inner = new THREE.Group();
+  inner.position.z = -D.tiltZf;
+  tilt.add(inner);
+  inner.add(mesh("frame", mats.pla));
+  inner.add(mesh("pcb", mats.pcb));
+  inner.add(mesh("lens", mats.lens));
+  inner.add(mesh("conn", mats.lens));
+  const nutTilt = mesh("nut_tilt", mats.steel);
+  inner.add(nutTilt);
+  const nutM2 = mesh("nut_m2", mats.steel);
+  inner.add(nutM2);
+  const axisGeom = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, D.lensTip),
+    new THREE.Vector3(0, 0, D.lensTip + 260),
+  ]);
+  const axisLine = new THREE.Line(axisGeom, mats.axis);
+  axisLine.computeLineDistances();
+  inner.add(axisLine);
+  const lensAnchor = new THREE.Object3D();
+  lensAnchor.position.set(0, 0, D.lensTip - 8);
+  inner.add(lensAnchor);
+
+  // ---- 이름표 ----
+  const tagsEl = document.getElementById("tags");
+  const tags = [];
+  function tag(parent, pos, text, cls = "", flip = false) {
+    const a = new THREE.Object3D();
+    a.position.set(...pos);
+    parent.add(a);
+    const el = document.createElement("div");
+    el.className = `tag ${cls}${flip ? " flip" : ""}`;
+    el.innerHTML = `<span class="dot"></span><span class="ln"></span><span class="txt"></span>`;
+    el.querySelector(".txt").textContent = text;
+    tagsEl.appendChild(el);
+    const t = { a, el, parent };
+    tags.push(t);
+    return t;
+  }
+  tag(seat, [D.x - 15, 4, D.plateT], "모니터 집게", "", true);
+  tag(seat, [D.x - 12, -2.9, -D.lipDown], "앞 턱 · 화면 테두리에만 걸쳐요", "", true);
+  tag(leg, [D.x + 4, D.axY - 2, D.axZ - 30], "뒤 다리 · 경첩 M3 × 20", "bolt");
+  tag(pan, [0, 0, 4], "좌우 축 · M3 × 8", "bolt", true);
+  tag(tilt, [25, 0, 0], "위아래 축 · M3 × 8 양옆", "bolt");
+  tag(inner, [14, 14, 11], "기판 · M2 × 10 넷, 뒤에 너트");
+  tag(inner, [0, 0, D.lensTip + 260], "보는 쪽");
+
+  // ---- 상태 ----
+  const state = { pan: DATA.pose.pan, tilt: DATA.pose.tilt, explode: false, view: "iso" };
+  const v3 = new THREE.Vector3();
+  function apply() {
+    const ex = state.explode;
+    pan.position.set(D.x, D.panY, D.plateT + (ex ? 42 : 0));
+    pan.rotation.set(0, 0, rad(state.pan));
+    tilt.position.set(0, -D.camOff, D.tiltZ + (ex ? 34 : 0));
+    tilt.rotation.set(rad(90 + state.tilt), 0, 0);
+    leg.position.set(0, ex ? 14 : 0, ex ? -16 : 0);
+    // 펼치면 너트가 들어가는 쪽으로 빠진다: 좌우 축은 옆(-x), 경첩은 귀 끝(아래), 위아래 축은 렌즈 쪽, 기판은 판 뒤
+    nutPan.position.set(ex ? -16 : 0, 0, 0);
+    nutHinge.position.set(0, 0, ex ? -12 : 0);
+    nutTilt.position.set(0, 0, ex ? 10 : 0);
+    nutM2.position.set(0, 0, ex ? -8 : 0);
+    document.getElementById("pan-val").textContent = `${state.pan}°`;
+    document.getElementById("tilt-val").textContent = `${state.tilt}°`;
+    world.updateMatrixWorld(true);
+    lensAnchor.getWorldPosition(v3);
+    document.getElementById("lens-note").textContent = ex
+      ? "렌즈 높이는 펼쳐 보기를 끄면 보여요"
+      : `렌즈 높이: 모니터 윗변에서 약 ${Math.round(v3.z)} mm`;
+  }
+
+  const VIEWS = { iso: [-0.75, -1.05, 0.62], front: [0.02, -1, 0.12], side: [1, -0.12, 0.16], top: [0.02, -0.25, 1] };
+  function frameView(name) {
+    state.view = name;
+    const target = new THREE.Vector3(D.x, D.panY - 6, 18);
+    const dist = 330;
+    const d = new THREE.Vector3(...VIEWS[name]).normalize();
+    cam.position.copy(target).addScaledVector(d, dist);
+    controls.target.copy(target);
+    controls.update();
+    for (const b of document.querySelectorAll("#view-seg button")) b.setAttribute("aria-pressed", String(b.dataset.view === name));
+  }
+
+  function placeTags() {
+    const show = document.getElementById("show-tags").checked;
+    const w = stage.clientWidth, h = stage.clientHeight;
+    for (const t of tags) {
+      t.el.hidden = !show;
+      if (!show) continue;
+      t.a.getWorldPosition(v3);
+      v3.project(cam);
+      const off = v3.z > 1 || v3.x < -1.1 || v3.x > 1.1 || v3.y < -1.1 || v3.y > 1.1;
+      t.el.style.visibility = off ? "hidden" : "visible";
+      t.el.style.transform = `translate(${((v3.x + 1) / 2) * w}px, ${((1 - v3.y) / 2) * h}px)`;
+    }
+  }
+
+  function resize() {
+    const w = stage.clientWidth, h = stage.clientHeight;
+    renderer.setSize(w, h, false);
+    cam.aspect = w / Math.max(h, 1);
+    cam.updateProjectionMatrix();
+  }
+  new ResizeObserver(resize).observe(stage);
+  resize();
+
+  function loop() {
+    controls.update();
+    renderer.render(scene, cam);
+    placeTags();
+    requestAnimationFrame(loop);
+  }
+
+  // ---- 조작 ----
+  document.getElementById("pan").addEventListener("input", (e) => { state.pan = Number(e.target.value); apply(); });
+  document.getElementById("tilt").addEventListener("input", (e) => { state.tilt = Number(e.target.value); apply(); });
+  document.getElementById("explode").addEventListener("change", (e) => { state.explode = e.target.checked; apply(); });
+  document.getElementById("show-tags").addEventListener("change", apply);
+  for (const b of document.querySelectorAll("#view-seg button")) b.addEventListener("click", () => frameView(b.dataset.view));
+  const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+  const repaint = () => paintMaterials();
+  if (scheme.addEventListener) scheme.addEventListener("change", repaint);
+  new MutationObserver(repaint).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+
+  apply();
+  frameView("iso");
+  loop();
+})();
+</script>
