@@ -1,11 +1,11 @@
-# horilab: 끄기 때 남은 기록을 드라이브로 올린다 (docs/decisions/0047의 2, 0026의 5). pi/controller/setup.sh가 넣는다.
+# horilab: 끄기 때 남은 기록을 NAS로 올린다 (docs/decisions/0047의 2, 0026의 5). pi/controller/setup.sh가 넣는다.
 # 배포 명령(tools/deploy.py)이 @RCLONE_ARGS@를 tools/sync.py의 인자로 채워 만든다. 컨트롤러 서비스가 끄기 때 기록을
 # 닫은 뒤 띄운다 (sudo 규칙). 타이머의 업로드(horilab-upload.service)와 같은 사용자와 우선순위로 돌지만, 막 닫은
 # 파일도 올리고(2분 넘게 안 바뀐 파일만 고르지 않는다) 2분이 넘으면 멈춘다. 못 올린 기록은 다음에 켤 때 타이머가
-# 올린다. 타이머의 업로드가 돌고 있으면 그것을 멈추고 돈다: 드라이브는 같은 이름의 파일을 여럿 둘 수 있어서, 두
-# 업로드가 같은 파일을 같이 올리면 둘이 생길 수 있다.
+# 올린다. 타이머의 업로드가 돌고 있으면 그것을 멈추고 돈다: 두 업로드가 같은 파일에 같이 쓰지 않게 한다 (파이는 받는
+# 파일에 바로 쓴다, tools/sync.py의 PI_INPLACE). 다 올리면 타이머처럼 시작한 때를 last-ok에 둔다.
 [Unit]
-Description=horilab: 끄기 때 남은 기록을 드라이브로 올린다
+Description=horilab: 끄기 때 남은 기록을 NAS로 올린다
 After=network-online.target horilab-upload.service
 Wants=network-online.target
 Conflicts=horilab-upload.service
@@ -23,5 +23,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/horilab-upload
+ReadWritePaths=/var/lib/horilab-upload /var/lib/horilab/upload
+ExecStartPre=/bin/sh -c 'date +%%s > /var/lib/horilab/upload/started-now'
 ExecStart=/usr/local/bin/rclone @RCLONE_ARGS@ --config /var/lib/horilab-upload/rclone.conf --cache-dir /var/lib/horilab-upload/cache
+ExecStart=/bin/mv /var/lib/horilab/upload/started-now /var/lib/horilab/upload/last-ok

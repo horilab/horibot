@@ -1,8 +1,13 @@
-# horilab: 기록을 드라이브로 올린다 (docs/decisions/0026의 5). pi/controller/setup.sh가 넣는다.
-# 배포 명령(tools/deploy.py)이 @RCLONE_ARGS@를 tools/sync.py의 인자로 채워 만든다 (두 곳에 따로 적지 않는다).
-# 업로드 사용자는 서보 장치와 판 폴더를 쓰지 못한다. 가장 낮은 CPU·디스크 우선순위로, 코어 3을 피해 돈다.
+# horilab: 기록을 NAS로 올리고, 30일 지난 기록은 NAS에 같은 파일이 있게 한 뒤 파이에서 지운다 (docs/decisions/0026의 5).
+# pi/controller/setup.sh가 넣는다. 배포 명령(tools/deploy.py)이 @RCLONE_ARGS@(올리기)와 @RCLONE_CLEANUP_ARGS@(지우기)를
+# tools/sync.py의 인자로 채워 만든다 (두 곳에 따로 적지 않는다).
+# 업로드 사용자는 서보 장치와 판 폴더를 쓰지 못한다. 기록 폴더에서는 지우기만 한다 (setup.sh가 ACL로 준다). 가장 낮은
+# CPU·디스크 우선순위로, 코어 3을 피해 돈다.
+# 올리기가 끝나면 그 올리기를 시작한 때(UNIX 초)를 /var/lib/horilab/upload/last-ok에 둔다. 컨트롤러가 읽어 못 올린
+# 기록과 끊긴 올리기를 알린다 (--upload-status). 올리기가 실패하면 지우기도 하지 않는다 (앞 줄이 실패하면 멈춘다).
+# 빈 세션 폴더는 10분 넘게 빈 것만 지운다: 컨트롤러가 막 만든 폴더를 지우지 않게.
 [Unit]
-Description=horilab: 기록을 드라이브로 올린다
+Description=horilab: 기록을 NAS로 올린다
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/var/lib/horilab-upload/rclone.conf
@@ -18,5 +23,9 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/horilab-upload
+ReadWritePaths=/var/lib/horilab-upload /var/lib/horilab/upload /var/lib/horilab/records
+ExecStartPre=/bin/sh -c 'date +%%s > /var/lib/horilab/upload/started'
 ExecStart=/usr/local/bin/rclone @RCLONE_ARGS@ --config /var/lib/horilab-upload/rclone.conf --cache-dir /var/lib/horilab-upload/cache
+ExecStart=/bin/mv /var/lib/horilab/upload/started /var/lib/horilab/upload/last-ok
+ExecStart=/usr/local/bin/rclone @RCLONE_CLEANUP_ARGS@ --config /var/lib/horilab-upload/rclone.conf --cache-dir /var/lib/horilab-upload/cache
+ExecStart=/usr/bin/find /var/lib/horilab/records -mindepth 1 -type d -empty -mmin +10 -delete

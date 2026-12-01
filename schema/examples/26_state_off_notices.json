@@ -1,0 +1,99 @@
+{
+  "type": "state",
+  "seq": 3,
+  "t": 1796010095000,
+  "body": {
+    "phase": "off",
+    "safety": "normal",
+    "motion": "still",
+    "mode": "manual",
+    "speed_percent": 100.0,
+    "queued": 0,
+    "q_deg": [
+      0.2,
+      84.9,
+      -149.8,
+      180.1,
+      0.0,
+      0.1
+    ],
+    "load_percent": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "temp_c": [
+      27,
+      28,
+      28,
+      27,
+      27,
+      27
+    ],
+    "voltage_v": [
+      12.1,
+      12.1,
+      12.1,
+      12.1,
+      12.1,
+      12.1
+    ],
+    "servo_errors": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "jog": {
+      "kind": "joint",
+      "frame": "base",
+      "mode": "move",
+      "speed": "slow",
+      "step": "small"
+    },
+    "tool": "평행 그리퍼",
+    "kinematics_hash": "3f9a1c07",
+    "records": {
+      "recording": false,
+      "note": "남은 공간 4.2 GB: 기록을 열지 않았다 (5 GB 아래, 1분마다 다시 본다)",
+      "free_gb": 4.29,
+      "clock_synced": false,
+      "upload": {
+        "last_ms": 1795491600000,
+        "unsent": 2,
+        "oldest_unsent_ms": 1795750000000
+      }
+    },
+    "notices": [
+      {
+        "kind": "low_space",
+        "urgency": "critical",
+        "detail": "남은 공간 4.2 GB: 기록을 열지 않았다",
+        "since_ms": 1796010001000
+      },
+      {
+        "kind": "upload_stalled",
+        "urgency": "warning",
+        "detail": "기록 2개가 30분 넘게 올라가지 않았다: 마지막으로 올린 것이 6일 전이다. NAS에 닿는지 본다",
+        "since_ms": 1796010001000
+      },
+      {
+        "kind": "clock",
+        "urgency": "warning",
+        "detail": "시계가 시각 서버에 맞지 않는다",
+        "since_ms": 1796010091000
+      },
+      {
+        "kind": "boot_config",
+        "urgency": "warning",
+        "detail": "코어 3 떼어 두기가 빠졌다: 부팅 인자에 irqaffinity=0-2가 없다 (setup을 다시 돌린다)",
+        "since_ms": 1796010000100
+      }
+    ]
+  }
+}

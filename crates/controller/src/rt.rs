@@ -1,6 +1,6 @@
 //! 실행 루프가 쓰는 운영체제 기능 (docs/decisions/0026-pi-runtime-deploy-records.md의 2): 단조 시계, 정한
-//! 시각까지 자기, 실시간 우선순위, 코어 고정, 메모리 잠금, 낮은 우선순위, 멈춤 신호, 시각이 맞았는지.
-//! 컨트롤러의 실행 명령과 bench의 부하 시험이 같이 쓴다.
+//! 시각까지 자기, 실시간 우선순위, 코어 고정, 메모리 잠금, 낮은 우선순위, 멈춤 신호, 시각이 맞았는지, 남은 디스크
+//! 공간. 컨트롤러의 실행 명령과 bench의 부하 시험이 같이 쓴다.
 //!
 //! 리눅스(파이)에서만 진짜로 한다. 다른 OS(개발 PC)에서는 시험이 돌 만큼만 흉내 내고, 실시간 기능은
 //! 오류를 낸다.
@@ -25,8 +25,8 @@ pub fn stop_requested() -> bool {
 }
 
 pub use imp::{
-    affinity, catch_stop_signals, clock_synchronized, current_sched, lock_memory, lower_priority,
-    now_ns, pin_to_cpus, set_fifo, sleep_until_ns,
+    affinity, catch_stop_signals, clock_synchronized, current_sched, free_space, lock_memory,
+    lower_priority, now_ns, pin_to_cpus, set_fifo, sleep_until_ns,
 };
 
 /// 실시간 스레드의 스택을 미리 쓰는 크기. 스레드 스택은 이보다 커야 한다.
@@ -203,6 +203,23 @@ mod imp {
         Some(state != libc::TIME_ERROR && timex.status & libc::STA_UNSYNC == 0)
     }
 
+    /// `path`가 있는 파일 시스템에서 보통 사용자가 쓸 수 있는 남은 공간 [바이트] (`df`의 Avail과 같다).
+    pub fn free_space(path: &std::path::Path) -> io::Result<u64> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "경로에 NUL이 있다"))?;
+        // SAFETY: statvfs는 정수 칸뿐이라 0으로 채운 값도 올바르다.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: path는 NUL로 끝나는 글이고, stat은 이 함수의 지역 변수라 statvfs가 쓰기만 한다.
+        let rc = unsafe { libc::statvfs(path.as_ptr(), &mut stat) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // 대상마다 블록 수(fsblkcnt_t)와 블록 크기(c_ulong)의 폭이 달라서 u64로 바꾼다
+        #[allow(clippy::unnecessary_cast)]
+        Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    }
+
     extern "C" fn on_stop_signal(_signal: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
     }
@@ -277,6 +294,11 @@ mod imp {
 
     pub fn clock_synchronized() -> Option<bool> {
         None
+    }
+
+    /// 개발 PC에서는 재지 않는다 (남은 공간은 컨트롤러 파이의 SD 카드를 지키려고 본다).
+    pub fn free_space(_path: &std::path::Path) -> io::Result<u64> {
+        Err(unsupported())
     }
 
     /// 개발 PC에서는 신호를 잡지 않는다. Ctrl+C로 끄면 기록의 끝 표시가 남지 않는다.

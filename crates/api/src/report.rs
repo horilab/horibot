@@ -151,6 +151,92 @@ pub struct State {
     pub note: Option<String>,
     /// 링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)
     pub kinematics_hash: String,
+    /// 기록: 남기는지, 남은 공간, 올리기 (0048의 8)
+    pub records: RecordsStatus,
+    /// 살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
+    pub notices: Vec<Notice>,
+}
+
+/// 기록 칸 (0048의 8, 0026의 5): 서비스의 기록을 쓰고 있는지와 기록 폴더의 남은 공간, 기록 올리기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordsStatus {
+    /// 기록 파일을 쓰고 있다
+    pub recording: bool,
+    /// 쓰지 않는 까닭 (시계를 기다린다, 남은 공간이 모자라다, 쓰지 못했다). 쓰고 있으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// 이 서비스의 기록 폴더: 기록의 뿌리(`records/`) 아래 경로 (예: `controller/2026-12-01_093012_serve-hori1`).
+    /// 아직 열지 않았으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// 기록 폴더가 있는 파일 시스템의 남은 공간 [GB] (10^9 바이트). 가끔 다시 잰다. 재지 못하면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_gb: Option<f64>,
+    /// 시계가 시각 서버에 맞았다. 모르면 없다 (리눅스가 아니다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_synced: Option<bool>,
+    /// 기록 올리기. 올리기를 보지 않으면 없다 (PC 시뮬레이션)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<UploadStatus>,
+}
+
+/// 기록 올리기 (0026의 5): 업로드 유닛이 남긴 마지막 성공과, 아직 올리지 못한 기록.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UploadStatus {
+    /// 마지막으로 올린 때: 성공한 올리기를 시작한 때, 유닉스 시각 [ms]. 아직 한 번도 올리지 못했으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ms: Option<u64>,
+    /// 아직 올리지 못한 기록(`records/<종류>/<세션>/`) 수. 지금 쓰는 기록은 세지 않는다
+    pub unsent: u32,
+    /// 못 올린 기록 가운데 가장 오래된 파일의 때, 유닉스 시각 [ms]. 못 올린 기록이 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_unsent_ms: Option<u64>,
+}
+
+/// 살필 것 하나 (0048의 6): 손볼 일이나 알아 둘 일. 그 일이 풀리면 목록에서 빠진다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub urgency: Urgency,
+    /// 사람이 읽는 글: 무슨 일인지와 할 일
+    pub detail: String,
+    /// 생긴 때: 유닉스 시각 [ms] (컨트롤러가 도는 컴퓨터의 벽시계)
+    pub since_ms: u64,
+}
+
+/// 살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    /// 아직 올리지 못한 기록이 있다 (올리는 중)
+    UnsentRecords,
+    /// 올리기가 끊겼다: 못 올린 기록이 30분 넘게 그대로다
+    UploadStalled,
+    /// 기록 폴더의 남은 공간이 모자라다 (5 GB 아래면 기록을 열지 않는다)
+    LowSpace,
+    /// 시계가 시각 서버에 맞지 않았다 (기록 폴더 이름에 표시했다)
+    Clock,
+    /// 부팅 설정이 빠졌다 (코어 3 떼어 두기)
+    BootConfig,
+}
+
+/// 살필 것의 급한 정도.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    /// 알아 두기: 지금 손댈 것이 없다 (올리는 중 등)
+    Info,
+    /// 손볼 일: 그대로 두면 기록이나 실행 루프가 조용히 틀어진다
+    Warning,
+    /// 바로 손볼 일: 기록을 남기지 못하고 있다
+    Critical,
 }
 
 /// 켜고 끄는 흐름 (0044의 1).
@@ -338,9 +424,27 @@ pub enum Event {
     PowerOff {
         /// 남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다
         uploaded: bool,
+        /// 아직 올리지 못한 기록 수 (다 올렸으면 0). 올리기를 보지 않으면 없다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unsent: Option<u32>,
+        /// 카메라 파이를 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 없다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraOff>,
         /// 사람이 읽는 글
         detail: String,
     },
+}
+
+/// 끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraOff {
+    /// 끄라고 한 뒤 꺼진 것을 봤다 (SSH 포트가 몇 초 동안 답하지 않았다)
+    Seen,
+    /// 꺼진 것을 상한 안에 보지 못했다 (끄라는 명령이 들어가지 않았거나 늦게 꺼진다)
+    NotSeen,
+    /// 처음부터 닿지 않았다 (이름을 찾지 못했거나 SSH 포트가 답하지 않았다): 이미 꺼져 있었을 수 있다
+    Unreachable,
 }
 
 /// 보호 정지의 까닭.

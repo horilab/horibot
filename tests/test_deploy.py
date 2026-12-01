@@ -1,13 +1,12 @@
-"""tools/deploy.py와 pi/controller/ 검사 (docs/decisions/0026-pi-runtime-deploy-records.md의 2, 4, 5, 0047의 8).
+"""tools/deploy.py와 pi/controller/, pi/camera/setup.sh 검사 (docs/decisions/0026-pi-runtime-deploy-records.md의 2,
+4, 5, 7, 0047의 8).
 
 파이에 닿는 일(ssh, scp)은 실물이 있는 PC에서 hori1에 올려 본다. 여기서는 판 이름과 지울 판 고르기, 업로드
-유닛, 드라이브 토큰 꺼내기, 처음 설정 스크립트와 컨트롤러 자가 점검이 같은 값을 쓰는지, 컨트롤러 유닛과 sudo
-규칙이 컨트롤러가 부르는 것과 같은지, 서비스가 꺼짐일 때만 판을 바꾸는지를 본다.
+유닛(올리기, 올린 때, 오래된 기록 지우기), 파이의 NAS 설정, 처음 설정 스크립트와 컨트롤러 자가 점검이 같은 값을
+쓰는지, 컨트롤러 유닛과 sudo 규칙이 컨트롤러가 부르는 것과 같은지, 서비스가 꺼짐일 때만 판을 바꾸는지를 본다.
 """
 
-import base64
 import datetime as dt
-import json
 import re
 import shutil
 import subprocess
@@ -20,6 +19,7 @@ from tools import deploy, sync
 ROOT = Path(__file__).resolve().parents[1]
 PI = ROOT / "pi" / "controller"
 SETUP = PI / "setup.sh"
+CAMERA_SETUP = ROOT / "pi" / "camera" / "setup.sh"
 SYSTEM_RS = ROOT / "crates" / "controller" / "src" / "system.rs"
 SERVICE_RS = ROOT / "crates" / "controller" / "src" / "service.rs"
 
@@ -49,53 +49,49 @@ def test_rollback_goes_to_the_release_just_before_the_current_one() -> None:
     assert deploy.previous_release([], None) is None
 
 
+def _exec_lines(unit: str, key: str = "ExecStart") -> list[str]:
+    return [line.split("=", 1)[1] for line in unit.splitlines() if line.startswith(key + "=")]
+
+
 def test_upload_unit_takes_its_rclone_flags_from_the_sync_tool() -> None:
-    template = (ROOT / "pi" / "controller" / "horilab-upload.service.in").read_text(
-        encoding="utf-8"
-    )
-    unit = deploy.upload_unit(template, sync.pi_upload_args())
-    exec_line = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
-    assert "@RCLONE_ARGS@" not in unit
-    assert f"copy {sync.PI_RECORDS} {sync.REMOTE_ROOT}/records --update" in exec_line
-    assert f"--min-age {sync.PI_UPLOAD_MIN_AGE}" in exec_line
-    assert f"--bwlimit {sync.PI_UPLOAD_BWLIMIT}" in exec_line
-    assert f"--config {deploy.UPLOAD_CONFIG}" in exec_line
-    # 업로드 사용자는 서보 장치와 판 폴더를 쓰지 못한다 (setup.sh가 그룹을 뺀다)
-    assert "User=horilab-upload" in unit
-    assert f"ReadWritePaths={deploy.UPLOAD_HOME}" in unit
+    template = (PI / "horilab-upload.service.in").read_text(encoding="utf-8")
+    unit = deploy.upload_unit(template, sync.pi_upload_args(), sync.pi_cleanup_args())
+    copy, stamp, cleanup, empty = _exec_lines(unit)
+    assert "@RCLONE_ARGS@" not in unit and "@RCLONE_CLEANUP_ARGS@" not in unit
+    assert f"copy {sync.PI_RECORDS} {sync.REMOTE_ROOT}/records --update" in copy
+    assert f"--min-age {sync.PI_UPLOAD_MIN_AGE}" in copy
+    assert f"--bwlimit {sync.PI_UPLOAD_BWLIMIT}" in copy
+    assert f"--config {deploy.UPLOAD_CONFIG}" in copy
+    # 올리기가 끝나면 시작한 때를 컨트롤러가 읽는 자리에 둔다. 올리기가 실패하면 그 뒤 줄은 돌지 않는다
+    (pre,) = _exec_lines(unit, "ExecStartPre")
+    started = re.search(r"> (\S+)'$", pre)
+    assert started and "date +%%s" in pre
+    assert stamp == f"/bin/mv {started.group(1)} {deploy.LAST_OK}"
+    # 오래된 기록 지우기는 올리기 뒤에, 비는 폴더는 10분 넘게 빈 것만 지운다
+    assert f"move {sync.PI_RECORDS} {sync.REMOTE_ROOT}/records --min-age {sync.PI_KEEP}" in cleanup
+    assert f"--config {deploy.UPLOAD_CONFIG}" in cleanup
+    assert empty.startswith(f"/usr/bin/find {sync.PI_RECORDS} -mindepth 1 -type d -empty -mmin +")
+    # 업로드 사용자는 서보 장치와 판 폴더를 쓰지 못한다 (setup.sh가 그룹을 뺀다). 기록 폴더와 올린 때만 쓴다
+    values = _values(unit)
+    assert values["User"] == "horilab-upload"
+    assert values["ReadWritePaths"].split() == [
+        deploy.UPLOAD_HOME,
+        deploy.LAST_OK.rsplit("/", 1)[0],
+        deploy.RECORDS,
+    ]
     with pytest.raises(SystemExit):
         deploy.upload_unit("[Service]\n", ["copy"])
-
-
-def _authorize_output(blob: str) -> str:
-    return (
-        "If your browser doesn't open automatically go to the following link: http://127.0.0.1:53682/auth\n"
-        "Log in and authorize rclone for access\nWaiting for code...\nGot code\n"
-        f"{deploy.PASTE_START}\n{blob}\n{deploy.PASTE_END}\n"
-    )
-
-
-def test_drive_token_is_read_from_old_and_new_authorize_output() -> None:
-    token = {
-        "access_token": "a",
-        "token_type": "Bearer",
-        "refresh_token": "r",
-        "expiry": "2026-11-26",
-    }
-    raw = json.dumps(token)
-    assert json.loads(deploy.parse_authorize(_authorize_output(raw))) == token
-    wrapped = base64.b64encode(json.dumps({"token": raw}).encode()).decode().rstrip("=")
-    assert json.loads(deploy.parse_authorize(_authorize_output(wrapped))) == token
-    with pytest.raises(SystemExit):
-        deploy.parse_authorize("Waiting for code...\n")
-    with pytest.raises(SystemExit):
-        deploy.parse_authorize(_authorize_output('{"something": 1}'))
+    with pytest.raises(SystemExit):  # 지우기 자리가 있는데 인자가 없다
+        deploy.upload_unit(template, sync.pi_upload_args())
 
 
 def test_pi_config_names_the_same_remote_as_the_sync_tool() -> None:
-    text = deploy.pi_config("id", "secret", '{"access_token":"a"}')
-    assert text.startswith(f"[{sync.REMOTE}]\ntype = drive\n")
-    assert 'token = {"access_token":"a"}' in text
+    text = deploy.pi_config("nas.example", "ssh-ed25519 AAAA")
+    assert text.startswith(f"[{sync.REMOTE}]\ntype = sftp\n")
+    assert f"user = {sync.PI_USER}\n" in text
+    assert f"key_file = {deploy.UPLOAD_KEY}\n" in text
+    assert "host_keys = ssh-ed25519 AAAA\n" in text
+    assert deploy.UPLOAD_KEY.startswith(deploy.UPLOAD_HOME + "/")  # 업로드 사용자만 읽는다
 
 
 def _rust_const(name: str, source: Path = SYSTEM_RS) -> str:
@@ -132,14 +128,16 @@ def _seconds(text: str) -> float:
 def test_upload_at_shutdown_takes_just_closed_files_for_two_minutes_at_most() -> None:
     template = (PI / "horilab-upload-now.service.in").read_text(encoding="utf-8")
     unit = deploy.upload_unit(template, sync.pi_upload_now_args())
-    exec_line = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
-    assert f"copy {sync.PI_RECORDS} {sync.REMOTE_ROOT}/records --update" in exec_line
-    # 컨트롤러가 기록을 닫은 뒤라 막 닫은 파일도 올린다. 속도 상한은 타이머와 같다
-    assert "--min-age" not in exec_line
-    assert f"--bwlimit {sync.PI_UPLOAD_BWLIMIT}" in exec_line
+    copy, stamp = _exec_lines(unit)
+    assert f"copy {sync.PI_RECORDS} {sync.REMOTE_ROOT}/records --update" in copy
+    # 컨트롤러가 기록을 닫은 뒤라 막 닫은 파일도 올린다. 속도 상한은 타이머와 같다. 지우지는 않는다
+    assert "--min-age" not in copy
+    assert f"--bwlimit {sync.PI_UPLOAD_BWLIMIT}" in copy
+    assert stamp.endswith(f" {deploy.LAST_OK}")
     values = _values(unit)
     assert values["User"] == "horilab-upload"
-    # 타이머의 업로드와 같이 돌지 않는다 (같은 파일이 드라이브에 둘 생기지 않게)
+    assert sync.PI_RECORDS not in values["ReadWritePaths"]
+    # 타이머의 업로드와 같이 돌지 않는다 (두 업로드가 같은 파일에 같이 쓰지 않게)
     assert values["Conflicts"] == "horilab-upload.service"
     # 컨트롤러가 기다리는 상한(2분)과 같다
     limit = re.search(r"from_secs\((\d+)\)", _rust_const("UPLOAD_LIMIT", SERVICE_RS))
@@ -158,7 +156,9 @@ def test_the_controller_unit_runs_the_service_of_the_current_release() -> None:
     command = unit["ExecStart"].split()
     assert command[0] == f"{deploy.CURRENT}/{deploy.BINARY}"
     assert unit["WorkingDirectory"] == deploy.CURRENT
-    # 서보 어댑터는 찾는다(--port 없음), API는 집 랜에 IPv6와 IPv4로 연다, 끄기를 마치면 파이를 끈다
+    # 서보 어댑터는 찾는다(--port 없음), API는 집 랜에 IPv6와 IPv4로 연다, 끄기를 마치면 파이를 끈다.
+    # 기록 올리기가 끊겼는지는 업로드 유닛의 last-ok로 보고, 끄기의 끝에 카메라 파이를 끄기만 되는 열쇠로 끈다
+    # (열쇠와 known_hosts는 setup과 camera 명령이 넣는 자리)
     assert command[1:] == [
         "serve",
         "--listen",
@@ -166,13 +166,24 @@ def test_the_controller_unit_runs_the_service_of_the_current_release() -> None:
         "--records",
         deploy.RECORDS,
         "--power-off",
+        "--upload-status",
+        deploy.LAST_OK,
+        "--camera-off",
+        f"{deploy.CAMERA_USER}@hori2.local",
+        "--camera-off-key",
+        deploy.CAMERA_KEY,
+        "--camera-off-known-hosts",
+        deploy.CAMERA_KNOWN_HOSTS,
     ]
     # 로그인 세션의 한도(limits.d)는 서비스에 걸리지 않는다: 실행 루프의 우선순위와 메모리 잠금
     assert int(unit["LimitRTPRIO"]) >= int(_rust_const("LOOP_PRIORITY"))
     assert unit["LimitMEMLOCK"] == "infinity"
-    # 끄기의 기록 올리기(2분)를 마칠 틈이 있다
+    # 끄기의 기록 올리기(2분)와 카메라 파이 끄기를 마칠 틈이 있다: 컨트롤러가 둘을 STOP_LIMIT 안에서 끝내야
+    # systemd가 끝내는 중의 서비스를 죽이지 않는다 (죽이면 다시 떠서 파이가 꺼지지 않는다)
     limit = re.search(r"from_secs\((\d+)\)", _rust_const("UPLOAD_LIMIT", SERVICE_RS))
-    assert limit and _seconds(unit["TimeoutStopSec"]) > float(limit.group(1))
+    stop = re.search(r"from_secs\((\d+)\)", _rust_const("STOP_LIMIT", SERVICE_RS))
+    assert limit and stop
+    assert float(limit.group(1)) < float(stop.group(1)) < _seconds(unit["TimeoutStopSec"])
 
 
 def test_the_sudo_rule_allows_what_the_controller_calls() -> None:
@@ -234,15 +245,29 @@ def test_setup_and_the_controller_self_check_agree() -> None:
     for path in (deploy.UPLOAD_HOME, "/opt/horilab/releases", deploy.RECORDS):
         assert path in script, path
     assert deploy.RECORDS == "/var/lib/horilab/records"
+    assert f"UPLOAD_STATUS={deploy.LAST_OK.rsplit('/', 1)[0]}" in script
+    assert f"KEYS={deploy.KEYS}" in script and "CAMERA_KEY=$KEYS/camera-pi-poweroff" in script
+    assert deploy.CAMERA_KEY == f"{deploy.KEYS}/camera-pi-poweroff"
+
+
+def test_the_camera_pi_lets_the_controller_key_only_power_off() -> None:
+    script = CAMERA_SETUP.read_text(encoding="utf-8")
+    assert f"USER_NAME={deploy.CAMERA_USER}" in script
+    assert "COMMAND='sudo -n /usr/bin/systemctl poweroff'" in script
+    assert 'restrict,command="%s"' in script
+    assert "NOPASSWD: /usr/bin/systemctl poweroff\n" in script
+    line = deploy.camera_line("hori2.local", "ssh-ed25519 AAAA root@hori2")
+    assert line == "hori2.local ssh-ed25519 AAAA\n"
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="sh가 없다")
-def test_setup_script_parses() -> None:
+@pytest.mark.parametrize("script", [SETUP, CAMERA_SETUP], ids=["controller", "camera"])
+def test_setup_script_parses(script: Path) -> None:
     sh = shutil.which("sh")
     assert sh
-    assert subprocess.run([sh, "-n", str(SETUP)], check=False).returncode == 0
+    assert subprocess.run([sh, "-n", str(script)], check=False).returncode == 0
 
 
 def test_pi_files_use_lf_line_endings() -> None:
-    for path in (ROOT / "pi" / "controller").iterdir():
+    for path in [*(ROOT / "pi" / "controller").iterdir(), CAMERA_SETUP]:
         assert b"\r\n" not in path.read_bytes(), path.name

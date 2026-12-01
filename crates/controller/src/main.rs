@@ -42,14 +42,18 @@ use horibot_controller::jog::JogKit;
 use horibot_controller::joints::{BENCH_CAPS, Caps, Joints, Servo, Snapshot};
 use horibot_controller::prepare::{self, Change};
 use horibot_controller::record::{self, Log};
+use horibot_controller::recorder;
 use horibot_controller::rt;
 use horibot_controller::runloop::{Mode, RunLoop};
 use horibot_controller::runner::{Runner, Script, Status, Step};
 use horibot_controller::server;
-use horibot_controller::service::{Config, PowerOff, RecordsSetup, Service};
+use horibot_controller::service::{
+    CameraPowerOff, Config, PowerOff, RecordsSetup, Service, UpkeepSetup,
+};
 use horibot_controller::settings::{Direction, GRIPPER_NAME, JOINT_NAMES, Joint, Settings};
-use horibot_controller::system::{self, Environment, LoopStats, LoopThread};
+use horibot_controller::system::{self, CameraPi, Environment, LoopStats, LoopThread};
 use horibot_controller::trial::{self, Trials};
+use horibot_controller::upkeep::{self, Probes};
 use horibot_controller::zero;
 use horibot_servo::feetech::registers::{self as reg, BAUD_RATES, Register};
 use horibot_servo::feetech::{Bus, Error, SerialLink, ServoBus};
@@ -79,7 +83,8 @@ const USAGE: &str = "\
                       않는다. 리눅스에서 실물 서보로 돌리면 실행 루프를 실시간으로 돌린다 (코어 3, SCHED_FIFO 80).
                       리눅스에서 --yes로 돌리면 게임패드가 있어야 한다. 버튼은 둘이다: A는 다음(A를 눌러야 토크를
                       켜고 시작하고, 멈춤에서 넘어간다), B는 멈춤(언제든 그 자리에 서서 끝낸다). 키보드 Enter는
-                      멈춤에서 다음, 움직이거나 버티는 동안은 서기다 (리눅스가 아니면 Enter만 쓴다)
+                      멈춤에서 다음, 움직이거나 버티는 동안은 서기다 (리눅스가 아니면 Enter만 쓴다). 기록 폴더의
+                      남은 공간이 5 GB 아래면 시작하지 않는다
   timing              서보 통신 시간 재기: 로봇 설정의 서보(그리퍼 포함)를 다 이은 채 짧은 읽기, 상태 읽기,
                       동기 읽기, 한 박자(동기 쓰기 + 동기 읽기)를 실행 루프처럼 10 ms마다 잰다.
                       --yes가 없으면 서보의 토크와 응답 지연만 읽어 보인다. 토크가 꺼져 있어야 하고
@@ -94,6 +99,8 @@ const USAGE: &str = "\
                       둘 다 없으면 /dev/serial/by-id/의 서보 어댑터 하나에 붙는다. 끄기를 마치면 끝난다
                       (--power-off면 남은 기록을 올리고 \"꺼도 된다\"를 알린 뒤 컴퓨터를 끈다). 리눅스에서 Ctrl+C나
                       SIGTERM을 받으면 움직임을 감속해 세우고 토크를 켠 채 끝낸다 (다시 띄우면 이어받는다).
+                      기록 폴더 이름은 시계가 맞은 뒤에 짓는다 (90초까지 기다리고, 못 맞으면 이름에 unsynced를
+                      단다. 그동안에도 API와 제어는 돈다). 남은 공간이 5 GB 아래면 기록을 열지 않는다 (제어는 돈다).
                       컨트롤러 파이에서는 systemd 유닛 horilab-controller로 늘 돈다
 
   컨트롤러 파이에서 서비스가 돌고 있으면 서보 포트를 쓰는 명령(apply, check, check-state, zero, run, timing,
@@ -121,6 +128,18 @@ const USAGE: &str = "\
   --auto              자동 모드로 시작한다 (serve --sim에서만: 사람이 없는 판)
   --power-off         끄기를 마치면 남은 기록을 올리고(2분까지) \"꺼도 된다\"를 이벤트와 게임패드 떨림으로 알린 뒤
                       이 컴퓨터를 끈다 (serve, 실물에서만. 컨트롤러 파이의 유닛이 준다. sudo 규칙은 처음 설정)
+  --camera-off <사용자@호스트>
+                      끄기에서 남은 기록을 올린 뒤 이 카메라 파이에 SSH로 붙어(명령 없이: 카메라 파이의 강제 명령이
+                      끈다) 끄고, 꺼지는 것을 1분까지 지켜본다 (serve --power-off. 예: horilab-poweroff@hori2.local).
+                      \"꺼도 된다\"에 봤는지를 싣는다. --camera-off-key, --camera-off-known-hosts가 같이 있어야 한다
+  --camera-off-key <파일>
+                      카메라 파이를 끄기만 할 수 있는 SSH 열쇠 (예: /var/lib/horilab/keys/camera-pi-poweroff)
+  --camera-off-known-hosts <파일>
+                      카메라 파이의 호스트 키 (예: /var/lib/horilab/keys/known_hosts). 다른 키면 붙지 않는다
+  --upload-status <파일>
+                      업로드 유닛이 성공할 때마다 그 올리기를 시작한 유닉스 시각 [s]을 한 줄로 쓰는 파일 (serve. 예:
+                      /var/lib/horilab/upload/last-ok). 상태의 기록 칸에 마지막으로 올린 때와 못 올린 기록을 싣고,
+                      올리기가 끊기면 살필 것에 올린다. 없으면 올리기를 보지 않는다
   --no-collision      부딪힘 검사를 끈다 (run. 팔을 다 조립하지 않은 시험대처럼 형상이 실물과 다를 때만.
                       기록에 남는다)
   --hold-max <초>     순서의 버티기를 이 시간까지로 줄인다 (run --sim에서만. 시뮬레이션은 온도를 흉내 내지
@@ -183,9 +202,26 @@ struct Options {
     auto: bool,
     /// 끄기를 마치면 남은 기록을 올리고 컴퓨터를 끈다 (serve, 컨트롤러 파이)
     power_off: bool,
+    /// 끄기에서 끌 카메라 파이 (`사용자@호스트`, serve --power-off)
+    camera_off: Option<String>,
+    /// 카메라 파이를 끄기만 할 수 있는 열쇠
+    camera_off_key: Option<PathBuf>,
+    /// 카메라 파이의 호스트 키
+    camera_off_known_hosts: Option<PathBuf>,
+    /// 업로드 유닛이 성공할 때마다 쓰는 파일 (serve)
+    upload_status: Option<PathBuf>,
 }
 
 impl Options {
+    /// 끄기에서 끌 카메라 파이 (`--camera-off`와 그 열쇠, known_hosts가 다 있을 때).
+    fn camera_pi(&self) -> Option<CameraPi> {
+        Some(CameraPi {
+            target: self.camera_off.clone()?,
+            key: self.camera_off_key.clone()?,
+            known_hosts: self.camera_off_known_hosts.clone()?,
+        })
+    }
+
     /// 읽을 설치 설정 파일: --installation, 없으면 컨트롤러 파이에 깔린 것, 그것도 없으면 로봇 설정 옆의 처음 값.
     fn installation_path(&self) -> PathBuf {
         self.installation
@@ -226,6 +262,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         listen: None,
         auto: false,
         power_off: false,
+        camera_off: None,
+        camera_off_key: None,
+        camera_off_known_hosts: None,
+        upload_status: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -321,6 +361,28 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             }
             "--auto" => options.auto = true,
             "--power-off" => options.power_off = true,
+            "--camera-off" => {
+                options.camera_off = Some(
+                    args.next()
+                        .ok_or("--camera-off 뒤에 사용자@호스트가 없다")?,
+                )
+            }
+            "--camera-off-key" => {
+                options.camera_off_key = Some(PathBuf::from(
+                    args.next().ok_or("--camera-off-key 뒤에 파일이 없다")?,
+                ))
+            }
+            "--camera-off-known-hosts" => {
+                options.camera_off_known_hosts = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--camera-off-known-hosts 뒤에 파일이 없다")?,
+                ))
+            }
+            "--upload-status" => {
+                options.upload_status = Some(PathBuf::from(
+                    args.next().ok_or("--upload-status 뒤에 파일이 없다")?,
+                ))
+            }
             "-h" | "--help" => return Err(String::new()),
             name if command.is_none() && !name.starts_with('-') => {
                 command = Some(match name {
@@ -379,6 +441,28 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     if options.listen.is_some() && options.command != Command::Serve {
         return Err("--listen은 serve에서만 쓴다".to_owned());
     }
+    if options.upload_status.is_some() && options.command != Command::Serve {
+        return Err("--upload-status는 serve에서만 쓴다".to_owned());
+    }
+    let camera = [
+        options.camera_off.is_some(),
+        options.camera_off_key.is_some(),
+        options.camera_off_known_hosts.is_some(),
+    ];
+    if camera.contains(&true) {
+        if !options.power_off {
+            return Err(
+                "--camera-off는 serve --power-off와 같이 쓴다 (끄기의 끝에 카메라 파이를 끈다)"
+                    .to_owned(),
+            );
+        }
+        if camera.contains(&false) {
+            return Err(
+                "--camera-off, --camera-off-key, --camera-off-known-hosts는 셋이 같이 있어야 한다"
+                    .to_owned(),
+            );
+        }
+    }
     if options.auto && (options.command != Command::Serve || options.sim.is_none()) {
         return Err(
             "--auto는 serve --sim에서만 쓴다 (실물은 수동 모드로 켜고 사람이 바꾼다, 0047의 3)"
@@ -400,6 +484,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
 }
 
 fn main() -> ExitCode {
+    // 죽으면(패닉) 그 자리와 역추적을 표준 오류에 남긴다: 컨트롤러 파이에서는 systemd 기록에 간다 (0026의 3)
+    system::install_panic_hook();
     let options = match parse_args(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(error) => {
@@ -1100,6 +1186,10 @@ fn run_script(options: &Options) -> Result<(), String> {
     if options.sim.is_none() {
         system::refuse_if_service_runs()?;
     }
+    // 남은 공간이 모자라면 기록을 열지 않으므로 재기 판을 시작하지 않는다 (0026의 5): 서보에 붙기 전에 본다
+    if let Some(why) = upkeep::space_problem((Probes::host().free_space)(&options.records)) {
+        return Err(format!("{why}. 순서를 시작하지 않는다"));
+    }
     let (settings, installation, installation_path) = options.installed_settings()?;
     println!(
         "설치 설정: {} (지문 {}, 도구 {})",
@@ -1350,6 +1440,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 liveness: server::LIVENESS,
                 records: Some(records(format!("시뮬레이션 {address}"))),
                 power_off: None,
+                upkeep: UpkeepSetup::host(options.upload_status.clone(), None),
             })
         }
         None => {
@@ -1362,6 +1453,14 @@ fn serve(options: &Options) -> Result<(), String> {
             };
             let bus = Bus::open(&port, BAUD_RATES[0].1, LOOP_LATENCY).map_err(|e| e.to_string())?;
             println!("서보 어댑터: {port}");
+            // 부팅 인자가 빠졌으면 살필 것에 올린다 (0048의 6, selfcheck와 같은 검사). 리눅스가 아니면 보지 않는다
+            let boot = environment
+                .cores_finding()
+                .filter(|finding| !finding.ok)
+                .map(|finding| finding.detail);
+            let camera = options.camera_pi().map(|camera| {
+                Box::new(move |limit| system::power_off_camera(&camera, limit)) as CameraPowerOff
+            });
             run_service(Config {
                 bus,
                 settings,
@@ -1378,7 +1477,9 @@ fn serve(options: &Options) -> Result<(), String> {
                 records: Some(records(format!("{port} ({} bps)", BAUD_RATES[0].1))),
                 power_off: options.power_off.then(|| PowerOff {
                     upload: Box::new(system::upload_records),
+                    camera,
                 }),
+                upkeep: UpkeepSetup::host(options.upload_status.clone(), boot),
             })
         }
     }
@@ -1386,6 +1487,12 @@ fn serve(options: &Options) -> Result<(), String> {
 
 fn run_service<B: ServoBus + Send + 'static>(config: Config<B>) -> Result<(), String> {
     let sim = config.sim;
+    if let Some(setup) = &config.records {
+        println!(
+            "기록: {} 아래 (폴더는 시계가 맞은 뒤 연다)",
+            setup.root.join(recorder::KIND).display()
+        );
+    }
     let service = Service::start(config)?;
     match service.loop_thread() {
         Some(t) => println!(
@@ -1399,9 +1506,6 @@ fn run_service<B: ServoBus + Send + 'static>(config: Config<B>) -> Result<(), St
         service.url(),
         server::reach_url(service.address())
     );
-    if let Some(folder) = service.records() {
-        println!("기록: {}", folder.display());
-    }
     let ended = service.wait()?;
     let lost = if ended.lost_reports > 0 {
         format!(", 넣지 못한 보고 {}", ended.lost_reports)
@@ -1419,11 +1523,14 @@ fn run_service<B: ServoBus + Send + 'static>(config: Config<B>) -> Result<(), St
         } else {
             String::new()
         };
-        println!(
-            "기록: {} (파일 {}개{dropped})",
-            records.folder.display(),
-            records.files
-        );
+        match &records.folder {
+            Some(folder) => println!(
+                "기록: {} (파일 {}개{dropped})",
+                folder.display(),
+                records.files
+            ),
+            None => println!("기록: 열지 않았다{dropped}"),
+        }
         if let Some(error) = &records.error {
             println!("알림: 기록을 끝까지 쓰지 못했다: {error}");
         }
@@ -2683,6 +2790,47 @@ mod tests {
         // 컴퓨터를 끄는 것은 실물의 서비스만이다
         assert!(parse_args(args("serve --sim x:1 --power-off")).is_err());
         assert!(parse_args(args("run --script a.toml --port COM5 --power-off")).is_err());
+    }
+
+    #[test]
+    fn the_pi_unit_can_power_off_the_camera_pi_and_watch_uploads() {
+        let options = parse_args(args(
+            "serve --listen [::]:5700 --records /var/lib/horilab/records --power-off \
+             --camera-off horilab-poweroff@hori2.local \
+             --camera-off-key /var/lib/horilab/keys/camera-pi-poweroff \
+             --camera-off-known-hosts /var/lib/horilab/keys/known_hosts \
+             --upload-status /var/lib/horilab/upload/last-ok",
+        ))
+        .unwrap();
+        let camera = options.camera_pi().unwrap();
+        assert_eq!(camera.target, "horilab-poweroff@hori2.local");
+        assert_eq!(
+            camera.known_hosts,
+            PathBuf::from("/var/lib/horilab/keys/known_hosts")
+        );
+        assert_eq!(
+            options.upload_status,
+            Some(PathBuf::from("/var/lib/horilab/upload/last-ok"))
+        );
+        // 카메라 파이는 끄기의 끝에만 끄고, 열쇠와 호스트 키가 같이 있어야 한다
+        let without_power_off =
+            "serve --camera-off a@b --camera-off-key k --camera-off-known-hosts h";
+        assert!(parse_args(args(without_power_off)).is_err());
+        assert!(
+            parse_args(args(
+                "serve --power-off --camera-off a@b --camera-off-key k"
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_args(args("serve --power-off"))
+                .unwrap()
+                .camera_pi()
+                .is_none()
+        );
+        // 올리기를 보는 것은 서비스다 (PC 시뮬레이션은 주지 않는다)
+        assert!(parse_args(args("serve --sim x:1 --upload-status f")).is_ok());
+        assert!(parse_args(args("run --script a.toml --port COM5 --upload-status f")).is_err());
     }
 
     /// 실행 루프 쪽 콘솔과 누름 표시들.

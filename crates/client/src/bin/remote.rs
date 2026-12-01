@@ -10,12 +10,12 @@
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use horibot_api::{
     Backend, ClientKind, CommandRef, Event, FaultCause, Frame, Grip, GripperGrasp, GripperOpen,
-    JogStatus, Mode, Motion, MoveJoint, MoveLine, Phase, ReplyCode, Safety, SetMode, SetSpeed,
-    State, StopCause, Target, ToController,
+    JogStatus, Mode, Motion, MoveJoint, MoveLine, Phase, RecordsStatus, ReplyCode, Safety, SetMode,
+    SetSpeed, State, StopCause, Target, ToController, Urgency,
 };
 use horibot_client::{DEFAULT_URL, Finished, Robot, StateAt, code_name, end_of};
 
@@ -30,8 +30,9 @@ const USAGE: &str = "\
 
   wake                          일어나기: 점검하고 토크를 켜서 홈 자세로 간다. 준비가 될 때까지 기다린다
   rest                          쉬러 가기: 쉬는 자세에 앉아 토크를 끈다
-  shutdown                      끄기: 쉬러 가서 토크를 끈다. 컨트롤러 파이는 남은 기록을 올리고(2분까지)
-                                \"꺼도 된다\"를 보인 뒤 파이를 끈다 (시뮬레이션은 서비스만 끝난다)
+  shutdown                      끄기: 쉬러 가서 토크를 끈다. 컨트롤러 파이는 남은 기록을 올리고(2분까지) 카메라
+                                파이를 끈 뒤(1분까지) \"꺼도 된다\"를 보이고 파이를 끈다 (시뮬레이션은 서비스만
+                                끝난다)
   recover                       확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다
   mode <manual|auto>            모드를 바꾼다 (응용은 자동 모드에서만 움직인다)
   move-joint <자세 | J1 … J6>    관절 이동: 이름 붙은 자세(home 등)나 관절 각 여섯 [°]
@@ -53,8 +54,9 @@ const DEFAULT_JOINT_SPEED: f64 = 50.0;
 /// 한 번 보는 상태를 기다리는 시간
 const STATE_WAIT: Duration = Duration::from_secs(3);
 /// 끄기 뒤 컨트롤러가 "꺼도 된다"를 보내거나 연결을 닫기를 기다리는 시간: 컨트롤러 파이는 그 사이 남은 기록을
-/// 2분까지 올린다 (0047의 2)
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(150);
+/// 2분까지 올리고 카메라 파이를 1분까지 끈다. 둘을 합쳐 170초 안이다 (0047의 2, 0026의 7, 컨트롤러의
+/// `service::STOP_LIMIT`)
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(200);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
@@ -459,8 +461,9 @@ async fn shutdown(robot: &mut Robot) -> Result<(), Failure> {
         other => tripped(other),
     })
     .await?;
-    // 컨트롤러 파이는 기록을 닫고 남은 기록을 올린 뒤 "꺼도 된다"를 보내고 연결을 닫는다. 시뮬레이션은 바로 닫는다
-    println!("기록을 닫는 중 (컨트롤러 파이는 남은 기록을 올린다, 2분까지)");
+    // 컨트롤러 파이는 기록을 닫고 남은 기록을 올리고 카메라 파이를 끈 뒤 "꺼도 된다"를 보내고 연결을 닫는다.
+    // 시뮬레이션은 바로 닫는다
+    println!("기록을 닫는 중 (컨트롤러 파이는 남은 기록을 올리고 카메라 파이를 끈다, 3분 안)");
     let notice = tokio::time::timeout(SHUTDOWN_WAIT, async {
         loop {
             match robot.next_event().await {
@@ -664,7 +667,65 @@ fn summary(state: &State) -> String {
     if let Some(note) = &state.note {
         line.push_str(&format!(" · {note}"));
     }
+    if !state.notices.is_empty() {
+        line.push_str(&format!(" · 살필 것 {}", state.notices.len()));
+    }
     line
+}
+
+fn urgency_name(urgency: Urgency) -> &'static str {
+    match urgency {
+        Urgency::Info => "알아 두기",
+        Urgency::Warning => "손볼 일",
+        Urgency::Critical => "바로 손볼 일",
+    }
+}
+
+/// 지금 유닉스 시각 [ms] (이 컴퓨터의 시계).
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// 언제를 사람이 읽는 말로 ("3분 전", "2시간 전", "6일 전").
+fn ago(now_ms: u64, then_ms: u64) -> String {
+    let s = now_ms.saturating_sub(then_ms) / 1000;
+    if s < 3600 {
+        format!("{}분 전", s / 60)
+    } else if s < 2 * 86_400 {
+        format!("{}시간 전", s / 3600)
+    } else {
+        format!("{}일 전", s / 86_400)
+    }
+}
+
+/// 기록 칸 한 줄: 쓰는지(안 쓰면 까닭), 남은 공간, 시계, 올리기.
+fn records_text(records: &RecordsStatus, now_ms: u64) -> String {
+    let mut parts = vec![if records.recording {
+        format!("쓰는 중 {}", records.folder.as_deref().unwrap_or("?"))
+    } else {
+        records
+            .note
+            .clone()
+            .unwrap_or_else(|| "쓰지 않는다".to_owned())
+    }];
+    if let Some(gb) = records.free_gb {
+        parts.push(format!("남은 공간 {gb:.1} GB"));
+    }
+    match records.clock_synced {
+        Some(true) => parts.push("시계 맞음".to_owned()),
+        Some(false) => parts.push("시계 안 맞음".to_owned()),
+        None => {}
+    }
+    if let Some(upload) = &records.upload {
+        parts.push(match upload.last_ms {
+            Some(ms) => format!("마지막으로 올린 때 {}", ago(now_ms, ms)),
+            None => "올린 적 없음".to_owned(),
+        });
+        parts.push(format!("못 올린 기록 {}", upload.unsent));
+    }
+    parts.join(" · ")
 }
 
 fn jog_text(jog: &JogStatus) -> String {
@@ -730,15 +791,66 @@ fn state_text(at: &StateAt) -> String {
     if let Some(note) = &state.note {
         out.push_str(&format!("까닭       {note}\n"));
     }
+    out.push_str(&format!(
+        "기록       {}\n",
+        records_text(&state.records, now_ms())
+    ));
+    if state.notices.is_empty() {
+        out.push_str("살필 것    없음\n");
+    }
+    for notice in &state.notices {
+        out.push_str(&format!(
+            "살필 것    [{}] {}\n",
+            urgency_name(notice.urgency),
+            notice.detail
+        ));
+    }
     out
 }
 
 #[cfg(test)]
 mod tests {
+    use horibot_api::UploadStatus;
+
     use super::*;
 
     fn args(text: &str) -> Result<Args, String> {
         parse(text.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn the_records_line_shows_where_and_how_uploads_go() {
+        let now = 10 * 86_400_000;
+        let writing = RecordsStatus {
+            recording: true,
+            note: None,
+            folder: Some("controller/2026-12-01_093012_serve-hori1".to_owned()),
+            free_gb: Some(41.83),
+            clock_synced: Some(true),
+            upload: Some(UploadStatus {
+                last_ms: Some(now - 3 * 60_000),
+                unsent: 0,
+                oldest_unsent_ms: None,
+            }),
+        };
+        assert_eq!(
+            records_text(&writing, now),
+            "쓰는 중 controller/2026-12-01_093012_serve-hori1 · 남은 공간 41.8 GB · 시계 맞음 · \
+             마지막으로 올린 때 3분 전 · 못 올린 기록 0"
+        );
+        let refused = RecordsStatus {
+            recording: false,
+            note: Some("남은 공간 4.2 GB: 기록을 열지 않았다".to_owned()),
+            folder: None,
+            free_gb: None,
+            clock_synced: None,
+            upload: None,
+        };
+        assert_eq!(
+            records_text(&refused, now),
+            "남은 공간 4.2 GB: 기록을 열지 않았다"
+        );
+        assert_eq!(ago(now, now - 6 * 86_400_000), "6일 전");
     }
 
     #[test]

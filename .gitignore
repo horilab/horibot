@@ -10,7 +10,7 @@ build/
 # PC마다 받는 도구와 구글 로그인 설정 (tools/sync.py)
 tools/local/
 
-# 시험 기록과 영상. 구글 드라이브로 넘긴다 (tools/sync.py, docs/decisions/0022)
+# 시험 기록과 영상. 집 NAS로 넘긴다 (tools/sync.py, docs/decisions/0022)
 records/
 videos/
 

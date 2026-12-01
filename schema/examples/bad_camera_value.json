@@ -1,0 +1,11 @@
+{
+  "type": "event",
+  "seq": 1203,
+  "t": 1796013640250,
+  "body": {
+    "kind": "power_off",
+    "uploaded": true,
+    "camera": "maybe",
+    "detail": "꺼도 된다: 파이를 끈다. 서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
+  }
+}

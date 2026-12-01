@@ -9,27 +9,28 @@
 //! - 게임패드 스레드 (리눅스): 게임패드를 찾고, 끊기면 다시 찾고, 떨림을 튼다. 입력은 읽기 스레드가 고치는 공유
 //!   상태를 실행 루프가 박자마다 읽는다 (0023의 8).
 //! - 기록 스레드 ([`crate::recorder`], 0047의 6): 실행 루프는 박자마다 관절 값(꺼짐이면 1초마다)과 끝난 구간을,
-//!   API 스레드는 오간 메시지를 넣기만 한다. 서비스가 뜰 때마다 기록 폴더 하나다.
+//!   API 스레드는 오간 메시지를 넣기만 한다. 서비스가 뜰 때마다 기록 폴더 하나이고, 폴더는 시계가 맞은 뒤에 연다.
+//! - 살림 스레드 ([`crate::upkeep`], 0048의 6, 8): 남은 공간, 시계, 못 올린 기록을 1분마다 다시 잰다. API 스레드가
+//!   상태에 기록 칸과 살필 것을 싣는다.
 //! - 끝: 실행 루프가 끝나면 끝내는 스레드가 API 서버, 게임패드, 기록을 차례로 닫는다. 끄기를 마치면(쉬러 가서
-//!   토크를 껐다) 끝나고, 컨트롤러 파이([`PowerOff`])에서는 그 사이에 기록을 먼저 닫아 남은 기록을 올리고 "꺼도
-//!   된다"를 이벤트와 게임패드 떨림으로 알린 뒤 끝난다: 부르는 쪽이 파이를 끈다 (0047의 2). 멈춤 신호(리눅스의
-//!   SIGTERM과 Ctrl+C)나 [`Service::stop`]이면 하던 움직임을 감속해 세우고 토크를 켠 채 끝난다: 다시 뜬 서비스가
-//!   이어받는다.
+//!   토크를 껐다) 끝나고, 컨트롤러 파이([`PowerOff`])에서는 그 사이에 기록을 먼저 닫아 남은 기록을 올리고, 카메라
+//!   파이를 끈 뒤 "꺼도 된다"를 이벤트와 게임패드 떨림으로 알리고 끝난다: 부르는 쪽이 파이를 끈다 (0047의 2,
+//!   0026의 7). 멈춤 신호(리눅스의 SIGTERM과 Ctrl+C)나 [`Service::stop`]이면 하던 움직임을 감속해 세우고 토크를 켠
+//!   채 끝난다: 다시 뜬 서비스가 이어받는다.
 //! - systemd (컨트롤러 파이의 유닛, 0047의 8): 떴다, 지금 흐름(상태 글), 끝내는 중을 알리고, 실행 루프의 박자가
 //!   나아갈 때만 살아 있다는 신호를 보낸다. 실행 루프는 박자 수와 흐름을 원자 값에 쓰기만 하고, 알리는 일은 따로
 //!   된 스레드가 한다. 유닛 밖에서는 알리지 않는다.
 
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::Local;
-use horibot_api::{Backend, Event, Phase, Safety};
+use horibot_api::{Backend, CameraOff, Event, Phase, Safety};
 
 use horibot_servo::feetech::ServoBus;
 
@@ -46,6 +47,7 @@ use crate::rt;
 use crate::server::{self, Inbound, Info, LoopSide, Report, Sample};
 use crate::settings::{GRIPPER_NAME, JOINT_NAMES, Settings};
 use crate::system::{self, LoopStats, LoopThread};
+use crate::upkeep::{self, Probes, Upkeep};
 
 /// 조그의 홈 버튼이 홈 자세로 가는 빠르기 (실행 루프의 한계에 곱한다. 일어나기, 쉬러 가기와 같다)
 const HOME_SPEED: f64 = 0.5;
@@ -62,6 +64,13 @@ const BUZZES: usize = 16;
 /// 끄기를 마친 뒤 남은 기록을 올리는 시간의 상한 (0047의 2). 컨트롤러 유닛의 멈추는 시간 상한(TimeoutStopSec)은
 /// 이보다 길다
 pub const UPLOAD_LIMIT: Duration = Duration::from_secs(120);
+/// 남은 기록을 올린 뒤 카메라 파이가 꺼지기를 기다리는 시간의 상한 (0026의 7). 올리기가 오래 걸렸으면
+/// [`STOP_LIMIT`] 안에 들게 줄인다
+pub const CAMERA_OFF_LIMIT: Duration = Duration::from_secs(60);
+/// 실행 루프가 끝나 systemd에 끝내는 중이라 알린 뒤 "꺼도 된다"까지의 상한: 컨트롤러 유닛의 멈추는 시간
+/// 상한(TimeoutStopSec 180초)을 넘기면 systemd가 서비스를 죽이고 다시 띄워 파이가 꺼지지 않는다. 연결을 닫고
+/// 파이를 끄라고 하는 몫(몇 초)을 남긴다
+pub const STOP_LIMIT: Duration = Duration::from_secs(170);
 /// systemd에 알릴 것이 바뀌었는지 들여다보는 간격
 const NOTIFY_POLL: Duration = Duration::from_millis(200);
 
@@ -95,13 +104,48 @@ pub struct Config<B> {
     /// 끄기를 마친 뒤 남은 기록을 올리고 "꺼도 된다"를 알린다 (컨트롤러 파이, `serve --power-off`). 없으면 끄기를
     /// 마치고 바로 끝난다 (시뮬레이션)
     pub power_off: Option<PowerOff>,
+    /// 상태의 기록 칸과 살필 것 (0048의 6, 8)
+    pub upkeep: UpkeepSetup,
 }
 
-/// 끄기를 마친 뒤 컨트롤러 파이가 할 일 (0047의 2): 기록을 닫은 뒤 남은 기록을 올린다. 그 뒤 "꺼도 된다"를 알리고
-/// 서비스가 끝나면 부르는 쪽이 컴퓨터를 끈다 ([`Ended::power_off`]).
+/// 카메라 파이를 끄고 꺼지기를 지켜본다 (상한을 받는다): 결과와 사람이 읽는 글 ([`system::power_off_camera`]).
+pub type CameraPowerOff = Box<dyn FnOnce(Duration) -> (CameraOff, String) + Send>;
+
+/// 끄기를 마친 뒤 컨트롤러 파이가 할 일 (0047의 2, 0026의 7): 기록을 닫은 뒤 남은 기록을 올리고 카메라 파이를 끈다.
+/// 그 뒤 "꺼도 된다"를 알리고 서비스가 끝나면 부르는 쪽이 컴퓨터를 끈다 ([`Ended::power_off`]).
 pub struct PowerOff {
     /// 남은 기록을 올린다 (상한을 받는다): 다 올렸으면 Ok
     pub upload: Box<dyn FnOnce(Duration) -> Result<(), String> + Send>,
+    /// 카메라 파이를 끈다. 없으면 끄지 않는다 (`serve --camera-off`가 없다)
+    pub camera: Option<CameraPowerOff>,
+}
+
+/// 기록 칸과 살필 것에 넘기는 것 (0048의 6, 8, [`crate::upkeep`]).
+pub struct UpkeepSetup {
+    /// 업로드 유닛이 성공할 때마다 그 올리기를 시작한 유닉스 시각 [s]을 쓰는 파일 (`serve --upload-status`). 없으면
+    /// 올리기를 보지 않는다 (PC 시뮬레이션)
+    pub upload_status: Option<PathBuf>,
+    /// 부팅 설정에 빠진 것 (실물 리눅스에서 본 코어 3 떼어 두기의 까닭). 있으면 살필 것에 올린다
+    pub boot: Option<String>,
+    /// 시계와 남은 공간을 잰다
+    pub probes: Probes,
+    /// 기록 폴더 이름을 짓기 전에 시계가 맞기를 기다리는 상한 ([`recorder::CLOCK_WAIT`], 시험에서 줄인다)
+    pub clock_wait: Duration,
+    /// 남은 공간, 시계, 못 올린 기록을 다시 재는 간격 ([`upkeep::SCAN_EVERY`], 시험에서 줄인다)
+    pub scan_every: Duration,
+}
+
+impl UpkeepSetup {
+    /// 이 컴퓨터를 재고 정한 간격을 쓴다.
+    pub fn host(upload_status: Option<PathBuf>, boot: Option<String>) -> Self {
+        Self {
+            upload_status,
+            boot,
+            probes: Probes::host(),
+            clock_wait: recorder::CLOCK_WAIT,
+            scan_every: upkeep::SCAN_EVERY,
+        }
+    }
 }
 
 /// 서비스의 기록에 넘기는 것.
@@ -140,7 +184,6 @@ pub struct Service {
     address: SocketAddr,
     quit: Arc<AtomicBool>,
     thread: Option<LoopThread>,
-    records_folder: Option<PathBuf>,
     /// 끝내는 스레드: 실행 루프가 끝나기를 기다렸다가 서비스를 닫고 끝난 모양을 낸다 ([`Finish`])
     finish: Option<JoinHandle<Result<Ended, String>>>,
 }
@@ -164,12 +207,13 @@ impl Service {
             liveness,
             records: records_setup,
             power_off,
+            upkeep: upkeep_setup,
         } = config;
         let address = listener
             .local_addr()
             .map_err(|e| format!("API 서버의 주소를 읽지 못했다: {e}"))?;
         let period_s = period.as_secs_f64();
-        let started = Local::now();
+        let started = Instant::now();
         if realtime {
             // 다른 스레드를 띄우기 전에 잠가서 모든 스레드의 스택이 잠긴다
             rt::lock_memory().map_err(|e| {
@@ -192,26 +236,47 @@ impl Service {
             period: period_s,
             liveness,
         };
-        // 기록 폴더와 첫 파일은 서보에 붙기 전에 연다: 못 열면 띄우지 않는다
+        let UpkeepSetup {
+            upload_status,
+            boot,
+            probes,
+            clock_wait,
+            scan_every,
+        } = upkeep_setup;
+        let upkeep = Arc::new(Upkeep::new(
+            records_setup.as_ref().map(|setup| setup.root.clone()),
+            upload_status,
+            boot,
+            probes.clone(),
+        ));
+        // 기록: 폴더는 기록 스레드가 시계를 기다린 뒤 연다 (0026의 5). 그동안에도 API와 제어는 돈다. 남은 공간이
+        // 모자라 열지 못해도 서비스는 띄운다 (제어는 그대로 돈다)
         let (records, recorder) = match &records_setup {
             Some(setup) => {
                 let metadata = vec![
                     (
                         "service".to_owned(),
-                        service_metadata(setup, &info, &started, address, auto),
+                        service_metadata(setup, &info, address, auto),
                     ),
                     (
                         "settings".to_owned(),
                         settings_metadata(setup, &installation, &info),
                     ),
                 ];
-                let (records, recorder) =
-                    recorder::open(&setup.root, &started, record_names(&settings), metadata)?;
+                let (records, recorder) = recorder::prepare(recorder::Setup {
+                    root: setup.root.clone(),
+                    started,
+                    names: record_names(&settings),
+                    metadata,
+                    clock_wait,
+                    retry_every: scan_every,
+                    probes,
+                    upkeep: Arc::clone(&upkeep),
+                });
                 (Some(records), Some(recorder))
             }
             None => (None, None),
         };
-        let records_folder = recorder.as_ref().map(|r| r.folder().to_path_buf());
         // 계획, 길 검사, 조그의 지킴이와 궤적 계산은 여기서 띄운다: 실행 루프 스레드에서 띄우면 그 실시간 설정(코어
         // 3, SCHED_FIFO)을 물려받는다
         let context = Context::from_settings(&settings, Some(model.clone()), period_s)?;
@@ -286,13 +351,14 @@ impl Service {
             None => None,
         };
         let api_quit = Arc::clone(&quit);
+        let api_upkeep = Arc::clone(&upkeep);
         let api = thread::Builder::new()
             .name("api".to_owned())
             .spawn(move || {
                 // API 서버가 멈추면(오류나 패닉도) 서비스도 끝낸다: 손님이 붙을 길도, 끊김을 알릴 길도 없다
                 let _quit = QuitOnDrop(api_quit);
                 system::avoid_loop_cpu();
-                server::run(listener, info, api_side, records)
+                server::run(listener, info, api_side, records, Some(api_upkeep))
             });
         let api = match api {
             Ok(api) => api,
@@ -329,13 +395,18 @@ impl Service {
         } else {
             None
         };
+        // 살림 스레드: 못 띄우면 기록 칸과 살필 것이 처음 모양에 머문다 (제어는 그대로 돈다)
+        let upkeep_stop = Arc::new(AtomicBool::new(false));
+        let upkeep_thread = upkeep
+            .spawn(scan_every, Arc::clone(&upkeep_stop))
+            .map_err(|error| server::log(&error))
+            .ok();
         let finish = Finish {
             runloop,
             api,
             pad,
             recorder,
             records_stop,
-            records_folder: records_folder.clone(),
             reports: end_reports,
             shared,
             pad_buzz,
@@ -343,6 +414,9 @@ impl Service {
             pulse,
             notifier,
             power_off,
+            upkeep,
+            upkeep_stop,
+            upkeep_thread,
         };
         let finish = thread::Builder::new()
             .name("service-end".to_owned())
@@ -358,14 +432,8 @@ impl Service {
             address,
             quit,
             thread: thread_info,
-            records_folder,
             finish: Some(finish),
         })
-    }
-
-    /// 기록 폴더 (남기면).
-    pub fn records(&self) -> Option<&Path> {
-        self.records_folder.as_deref()
     }
 
     /// API 서버의 주소.
@@ -421,7 +489,6 @@ struct Finish {
     recorder: Option<JoinHandle<RecordsEnd>>,
     /// 기록 스레드를 세운다
     records_stop: Arc<AtomicBool>,
-    records_folder: Option<PathBuf>,
     /// "꺼도 된다"를 넣을 보고 줄. 이것을 버려야 API 서버가 남은 것을 보내고 연결을 닫는다
     reports: SyncSender<Report>,
     shared: Arc<server::Shared>,
@@ -430,11 +497,16 @@ struct Finish {
     pulse: Arc<Pulse>,
     notifier: Option<JoinHandle<()>>,
     power_off: Option<PowerOff>,
+    /// 기록 칸과 살필 것 ("꺼도 된다"에 못 올린 기록 수를 싣는다)
+    upkeep: Arc<Upkeep>,
+    /// 살림 스레드를 세운다
+    upkeep_stop: Arc<AtomicBool>,
+    upkeep_thread: Option<JoinHandle<()>>,
 }
 
 impl Finish {
     /// 실행 루프가 끝나기를 기다렸다가 서비스를 닫는다. 끄기를 마쳤고 [`PowerOff`]가 있으면 기록을 먼저 닫아 남은
-    /// 기록을 올리고 "꺼도 된다"를 알린 뒤 닫는다.
+    /// 기록을 올리고 카메라 파이를 끈 뒤 "꺼도 된다"를 알리고 닫는다.
     fn run(self) -> Result<Ended, String> {
         system::avoid_loop_cpu();
         let Finish {
@@ -443,7 +515,6 @@ impl Finish {
             pad,
             mut recorder,
             records_stop,
-            records_folder,
             reports,
             shared,
             pad_buzz,
@@ -451,12 +522,16 @@ impl Finish {
             pulse,
             notifier,
             power_off,
+            upkeep,
+            upkeep_stop,
+            upkeep_thread,
         } = self;
         let ended = runloop
             .join()
             .unwrap_or_else(|_| Err("실행 루프 스레드가 죽었다".to_owned()));
-        // 실행 루프가 섰다: systemd에 끝내는 중이라고 알린다. 끝내는 동안(기록 올리기)은 박자 없이 살아 있다는
-        // 신호를 보낸다
+        // 실행 루프가 섰다: systemd에 끝내는 중이라고 알린다. 끝내는 동안(기록 올리기, 카메라 파이 끄기)은 박자 없이
+        // 살아 있다는 신호를 보낸다. 이때부터 유닛의 멈추는 시간 상한이 흐른다 ([`STOP_LIMIT`])
+        let stopping = Instant::now();
         pulse.ending.store(true, Ordering::Relaxed);
         system::notify("STOPPING=1");
         let mut records = None;
@@ -465,7 +540,7 @@ impl Finish {
             && done.shutdown
         {
             // 끄기 (0047의 2): 기록을 닫아야 올린다. API 서버와 게임패드는 "꺼도 된다"를 알릴 때까지 둔다
-            records = close_records(&records_stop, recorder.take(), records_folder.as_ref());
+            records = close_records(&records_stop, recorder.take());
             system::notify("STATUS=shutting_down: 끄는 중 (남은 기록을 올린다)");
             let uploaded = match (plan.upload)(UPLOAD_LIMIT) {
                 Ok(()) => true,
@@ -476,12 +551,26 @@ impl Finish {
                     false
                 }
             };
-            let detail = power_off_detail(uploaded);
+            // 카메라 파이를 끈다 (0026의 7): 올리기가 오래 걸렸으면 유닛의 상한 안에 들게 줄인다
+            let camera = plan.camera.map(|power_off_camera| {
+                let limit = CAMERA_OFF_LIMIT.min(STOP_LIMIT.saturating_sub(stopping.elapsed()));
+                system::notify("STATUS=shutting_down: 끄는 중 (카메라 파이를 끈다)");
+                let (seen, detail) = power_off_camera(limit);
+                server::log(&detail);
+                seen
+            });
+            let unsent = upkeep.unsent_after_upload(uploaded);
+            let detail = power_off_detail(uploaded, camera);
             server::log(&detail);
             let report = Report {
                 t_ms: shared.clock_ms.load(Ordering::Relaxed),
                 replies: Vec::new(),
-                events: vec![Event::PowerOff { uploaded, detail }],
+                events: vec![Event::PowerOff {
+                    uploaded,
+                    unsent,
+                    camera,
+                    detail,
+                }],
                 notes: Vec::new(),
             };
             if reports.try_send(report).is_err() {
@@ -502,7 +591,11 @@ impl Finish {
         }
         // 넣는 쪽이 다 끝났다: 기록은 남은 것을 쓰고 닫는다
         if records.is_none() {
-            records = close_records(&records_stop, recorder.take(), records_folder.as_ref());
+            records = close_records(&records_stop, recorder.take());
+        }
+        upkeep_stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = upkeep_thread {
+            let _ = thread.join();
         }
         pulse.done.store(true, Ordering::Relaxed);
         if let Some(notifier) = notifier {
@@ -522,12 +615,11 @@ impl Finish {
 fn close_records(
     stop: &AtomicBool,
     recorder: Option<JoinHandle<RecordsEnd>>,
-    folder: Option<&PathBuf>,
 ) -> Option<RecordsEnd> {
     stop.store(true, Ordering::Relaxed);
     recorder.map(|recorder| {
         recorder.join().unwrap_or_else(|_| RecordsEnd {
-            folder: folder.cloned().unwrap_or_default(),
+            folder: None,
             files: 0,
             dropped: 0,
             error: Some("기록 스레드가 죽었다".to_owned()),
@@ -535,14 +627,28 @@ fn close_records(
     })
 }
 
-/// "꺼도 된다"의 글 (이벤트, 서비스의 로그).
-fn power_off_detail(uploaded: bool) -> String {
-    let records = if uploaded {
-        ""
+/// "꺼도 된다"의 글 (이벤트, 서비스의 로그): 남은 기록을 다 올렸는지와 카메라 파이를 끈 결과 (끄지 않으면 없다).
+fn power_off_detail(uploaded: bool, camera: Option<CameraOff>) -> String {
+    let mut notes = Vec::new();
+    if !uploaded {
+        notes.push("남은 기록은 다음에 켤 때 올린다");
+    }
+    match camera {
+        Some(CameraOff::Seen) | None => {}
+        Some(CameraOff::NotSeen) => notes.push("카메라 파이가 꺼지는 것은 보지 못했다"),
+        Some(CameraOff::Unreachable) => notes.push("카메라 파이에는 닿지 않았다"),
+    }
+    let what = if camera == Some(CameraOff::Seen) {
+        "카메라 파이를 껐고 컨트롤러 파이를 끈다"
     } else {
-        " (남은 기록은 다음에 켤 때 올린다)"
+        "파이를 끈다"
     };
-    format!("꺼도 된다: 파이를 끈다{records}. 서보 전원의 + 플러그를 빼고 멀티탭을 끈다")
+    let notes = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join(", "))
+    };
+    format!("꺼도 된다: {what}{notes}. 서보 전원의 + 플러그를 빼고 멀티탭을 끈다")
 }
 
 /// 실행 루프가 박자마다 쓰고 systemd에 알리는 스레드가 읽는 것 (0047의 8). 실행 루프는 원자 값에 쓰기만 한다.
@@ -676,10 +782,10 @@ fn values(pairs: Vec<(&str, String)>) -> BTreeMap<String, String> {
 }
 
 /// 기록의 메타데이터 `service`: 어디서 어떤 코드로 무엇에 붙어 돌렸나 (기록만 보고 다른 PC에서 분석한다, 0022).
+/// 뜬 때(`started`)와 그때 시계가 맞았는지(`clock`)는 기록 스레드가 폴더를 지을 때 더한다.
 fn service_metadata(
     setup: &RecordsSetup,
     info: &Info,
-    started: &chrono::DateTime<Local>,
     address: SocketAddr,
     auto: bool,
 ) -> BTreeMap<String, String> {
@@ -701,7 +807,6 @@ fn service_metadata(
         ("link", setup.link.clone()),
         ("api", server::url(address)),
         ("period_s", info.period.to_string()),
-        ("started", record::time_text(started)),
         ("auto", auto.to_string()),
     ]);
     if let Some(environment) = &setup.environment {
@@ -1177,7 +1282,33 @@ mod tests {
 
     #[test]
     fn the_power_off_notice_says_whether_the_records_went_up() {
-        assert!(power_off_detail(true).starts_with("꺼도 된다: 파이를 끈다."));
-        assert!(power_off_detail(false).contains("다음에 켤 때 올린다"));
+        assert!(power_off_detail(true, None).starts_with("꺼도 된다: 파이를 끈다."));
+        assert!(power_off_detail(false, None).contains("다음에 켤 때 올린다"));
+    }
+
+    #[test]
+    fn the_power_off_notice_says_what_happened_to_the_camera_pi() {
+        assert_eq!(
+            power_off_detail(true, Some(CameraOff::Seen)),
+            "꺼도 된다: 카메라 파이를 껐고 컨트롤러 파이를 끈다. 서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
+        );
+        assert_eq!(
+            power_off_detail(false, Some(CameraOff::NotSeen)),
+            "꺼도 된다: 파이를 끈다 (남은 기록은 다음에 켤 때 올린다, 카메라 파이가 꺼지는 것은 보지 못했다). \
+             서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
+        );
+        assert!(
+            power_off_detail(true, Some(CameraOff::Unreachable))
+                .contains("카메라 파이에는 닿지 않았다")
+        );
+    }
+
+    /// 카메라 파이를 끄는 몫은 유닛의 멈추는 시간 상한(TimeoutStopSec 180초) 안에 든다: 올리기가 상한까지 걸려도.
+    #[test]
+    fn uploading_and_the_camera_pi_fit_in_the_stop_limit() {
+        let worst = UPLOAD_LIMIT + CAMERA_OFF_LIMIT.min(STOP_LIMIT.saturating_sub(UPLOAD_LIMIT));
+        assert!(worst <= STOP_LIMIT);
+        assert!(STOP_LIMIT < Duration::from_secs(180));
+        assert!(STOP_LIMIT.saturating_sub(UPLOAD_LIMIT) >= Duration::from_secs(30));
     }
 }

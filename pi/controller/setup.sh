@@ -17,7 +17,10 @@
 #   사용자도 horilab, dialout, input 그룹이다. 실행 루프의 한도는 유닛이 준다. 켤 때마다 뜨게만 두고, 지금 띄우거나
 #   멈추는 것은 배포 명령(start, stop)이 한다.
 # - 업로드 사용자(horilab-upload)는 서보 장치를 쓰지 못하고(dialout에 넣지 않는다) 판 폴더도 쓰지 못한다
-#   (horilab에 넣지 않는다). 드라이브 토큰은 이 사용자만 읽는다.
+#   (horilab에 넣지 않는다). 기록 폴더에는 ACL로 쓰기를 받아 NAS에 있는 30일 지난 기록을 지운다. NAS 열쇠는 이
+#   사용자만 읽는다. 올리기를 마친 때는 /var/lib/horilab/upload/last-ok에 두고 컨트롤러가 읽는다.
+# - 컨트롤러 서비스가 끄기 때 카메라 파이를 끄는 열쇠(/var/lib/horilab/keys/camera-pi-poweroff)를 서비스 사용자
+#   몫으로 만든다. 카메라 파이 쪽(그 열쇠로 끄기만 하는 사용자)과 그 호스트 키는 배포 명령의 camera가 넣는다.
 # - 설치 설정은 처음 한 번만 깔고 덮지 않는다 (파이에서 고친 값이다).
 # - 이 파이의 이름을 집 네트워크에 알린다 (mDNS, avahi-daemon): PC와 휴대폰이 <이름>.local로 찾는다.
 # - 부팅 인자와 그룹은 다시 켜거나 다시 로그인해야 걸린다.
@@ -32,6 +35,10 @@ CONTROLLER=horilab-controller
 SETTINGS=/var/lib/horilab/settings
 UPLOADER=horilab-upload
 UPLOAD_HOME=/var/lib/horilab-upload
+UPLOAD_STATUS=/var/lib/horilab/upload
+RECORDS=/var/lib/horilab/records
+KEYS=/var/lib/horilab/keys
+CAMERA_KEY=$KEYS/camera-pi-poweroff
 LIMITS=/etc/security/limits.d/90-horilab.conf
 SUDOERS=/etc/sudoers.d/horilab
 JOURNALD_DIR=/etc/systemd/journald.conf.d
@@ -181,8 +188,49 @@ fi
 want_dir /opt/horilab 2775 "root:$GROUP"
 want_dir /opt/horilab/releases 2775 "root:$GROUP"
 want_dir /var/lib/horilab 2775 "root:$GROUP"
-want_dir /var/lib/horilab/records 2775 "root:$GROUP"
+want_dir "$RECORDS" 2775 "root:$GROUP"
 want_dir "$SETTINGS" 2775 "root:$GROUP"
+# 올리기를 마친 때 (업로드 사용자가 쓰고 컨트롤러가 읽는다)
+if id "$UPLOADER" >/dev/null 2>&1 || [ "$MODE" = apply ]; then
+  want_dir "$UPLOAD_STATUS" 2755 "$UPLOADER:$UPLOADER"
+fi
+
+# 3c. 업로드 사용자가 기록 폴더에서 지울 수 있게 (0026의 5): 기록 폴더와 그 아래 모든 폴더에 ACL로 쓰기를 주고, 새로
+#     생기는 폴더도 물려받게 한다. 파일을 지우는 데는 그 폴더의 쓰기만 든다. 판 폴더는 여전히 쓰지 못한다
+if ! command -v setfacl >/dev/null 2>&1; then
+  if [ "$MODE" = check ]; then
+    need ACL "setfacl이 없다 (acl 꾸러미)"
+  else
+    apt-get -q -o DPkg::Lock::Timeout=300 update >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 install acl >/dev/null
+    did ACL "acl 꾸러미를 깔았다"
+  fi
+fi
+if command -v getfacl >/dev/null 2>&1 && id "$UPLOADER" >/dev/null 2>&1 && [ -d "$RECORDS" ]; then
+  acl_ok() { getfacl -cp "$1" 2>/dev/null | grep -qx "user:$UPLOADER:rwx" && getfacl -cp "$1" 2>/dev/null | grep -qx "default:user:$UPLOADER:rwx"; }
+  missing=$(find "$RECORDS" -type d | while read -r d; do acl_ok "$d" || echo "$d"; done | head -n 1)
+  if [ -z "$missing" ]; then
+    ok ACL "$UPLOADER가 $RECORDS에서 지울 수 있다"
+  elif [ "$MODE" = check ]; then
+    need ACL "$UPLOADER가 $RECORDS에서 지울 수 있게 한다 (처음 빠진 곳: $missing)"
+  else
+    find "$RECORDS" -type d -exec setfacl -m "u:$UPLOADER:rwx,d:u:$UPLOADER:rwx" {} +
+    did ACL "$UPLOADER가 $RECORDS에서 지울 수 있다"
+  fi
+fi
+
+# 3d. 끄기 때 카메라 파이를 끄는 열쇠 (0026의 7): 컨트롤러 서비스 사용자만 읽는다. 카메라 파이 쪽은 배포 명령의 camera
+if id "$CONTROLLER" >/dev/null 2>&1 || [ "$MODE" = apply ]; then
+  want_dir "$KEYS" 2700 "$CONTROLLER:$GROUP"
+fi
+if [ -f "$CAMERA_KEY" ] && [ -f "$CAMERA_KEY.pub" ]; then
+  ok "카메라 파이 열쇠" "$CAMERA_KEY"
+elif [ "$MODE" = check ]; then
+  need "카메라 파이 열쇠" "$CAMERA_KEY를 만든다"
+else
+  runuser -u "$CONTROLLER" -- ssh-keygen -q -t ed25519 -N '' -C "horibot-$(hostname)-poweroff" -f "$CAMERA_KEY"
+  did "카메라 파이 열쇠" "$CAMERA_KEY (카메라 파이에 넣기: uv run tools/deploy.py camera <카메라 파이> --controller <이 파이>)"
+fi
 
 # 3b. 설치 설정 (0047의 7): 처음 한 번만 레포의 처음 값을 깐다. 있으면 덮지 않는다 (파이에서 고친 값이다)
 if [ -f "$SETTINGS/installation.toml" ]; then
@@ -363,11 +411,16 @@ else
   did "이름 알리기" "avahi-daemon을 깔아 $NAME.local을 알린다"
 fi
 
-# 13. 드라이브 로그인 (사람이 브라우저로 한 번: uv run tools/deploy.py login <파이>)
-if [ -f "$UPLOAD_HOME/rclone.conf" ]; then
-  ok "드라이브 로그인" "$UPLOAD_HOME/rclone.conf"
+# 13. NAS 연결 (파이마다 한 번: uv run tools/deploy.py login <파이>. 공개 키는 NAS 관리자가 넣는다)
+if [ -f "$UPLOAD_HOME/rclone.conf" ] && grep -qx 'type = sftp' "$UPLOAD_HOME/rclone.conf"; then
+  ok "NAS 연결" "$UPLOAD_HOME/rclone.conf"
 else
-  need "드라이브 로그인" "아직이다: uv run tools/deploy.py login <파이>"
+  need "NAS 연결" "아직이다: uv run tools/deploy.py login <파이>"
+fi
+if [ -f "$KEYS/known_hosts" ]; then
+  ok "카메라 파이" "호스트 키를 박았다 ($KEYS/known_hosts)"
+else
+  need "카메라 파이" "아직이다: uv run tools/deploy.py camera <카메라 파이> --controller <이 파이> --yes"
 fi
 
 if [ "$REBOOT" -eq 1 ] && [ "$MODE" = apply ]; then

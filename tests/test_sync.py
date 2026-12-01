@@ -1,9 +1,11 @@
-"""tools/sync.py 검사 (docs/decisions/0022-records-and-sync.md).
+"""tools/sync.py 검사 (docs/decisions/0022-records-and-sync.md, 0026의 5).
 
-rclone으로 실제로 올리고 받는 테스트는 구글 드라이브 대신 임시 폴더를 쓴다.
+rclone으로 실제로 올리고 받는 테스트는 NAS 대신 임시 폴더를 쓴다.
 rclone은 tools/local/에 처음 쓸 때 받으므로, 받기 전에는 건너뛴다.
 """
 
+import base64
+import hashlib
 import os
 import subprocess
 import time
@@ -23,9 +25,16 @@ def _ignored(path: str) -> bool:
 
 
 def test_login_settings_stay_out_of_git() -> None:
-    # 설정 파일에는 구글 로그인 토큰이 들어 있다.
+    # 설정 파일에는 NAS 주소와 호스트 키가, 키 파일에는 이 PC의 비밀 열쇠가 들어 있다.
     assert _ignored(sync.CONFIG.relative_to(ROOT).as_posix())
+    assert _ignored(sync.KEY.relative_to(ROOT).as_posix())
     assert _ignored(sync.rclone_path().relative_to(ROOT).as_posix())
+
+
+def test_remote_name_is_not_a_windows_drive_letter() -> None:
+    # 한 글자 이름("t:")은 윈도우에서 드라이브(T:)로 읽힌다
+    assert len(sync.REMOTE) > 1
+    assert sync.REMOTE_ROOT.startswith(sync.REMOTE + ":")
 
 
 def test_sync_dirs_are_repo_paths_and_git_ignored() -> None:
@@ -146,30 +155,60 @@ def test_missing_dirs_are_skipped(
 
 
 @needs_rclone
-def test_remote_settings_reads_saved_login(rclone: sync.Rclone) -> None:
-    assert sync.remote_settings(rclone) is None
-    rclone.config.write_text(
-        f"[{sync.REMOTE}]\ntype = drive\nclient_id = id\nclient_secret = secret\n",
-        encoding="utf-8",
+def test_old_records_leave_the_pi_only_when_the_nas_has_them(
+    rclone: sync.Rclone, tmp_path: Path
+) -> None:
+    # 파이의 지우기(0026의 5): 30일 지난 파일은 NAS에 같은 것이 있게 한 뒤에만 파이에서 지운다
+    pi, nas = tmp_path / "pi", tmp_path / "nas"
+    _write(pi / "run/a/old-uploaded.mcap", "1", days_ago=40)
+    _write(nas / "records/run/a/old-uploaded.mcap", "1", days_ago=40)
+    os.utime(
+        nas / "records/run/a/old-uploaded.mcap",
+        (0, (pi / "run/a/old-uploaded.mcap").stat().st_mtime),
     )
+    _write(pi / "run/b/old-missing.mcap", "2", days_ago=40)  # NAS에 없다 (올리기가 빠뜨렸다)
+    _write(pi / "run/c/recent.mcap", "3", days_ago=3)
+    rclone.run(*sync.pi_cleanup_args(nas.as_posix(), pi.as_posix()))
+    assert _files(pi) == {"run/c/recent.mcap"}
+    assert _files(nas) == {"records/run/a/old-uploaded.mcap", "records/run/b/old-missing.mcap"}
+    assert (nas / "records/run/b/old-missing.mcap").read_text(encoding="utf-8") == "2"
+    # 비는 세션 폴더는 남긴다 (업로드 유닛이 오래 빈 폴더만 따로 지운다)
+    assert (pi / "run/a").is_dir()
+
+
+def test_pi_uploads_write_in_place_because_the_pi_user_cannot_delete() -> None:
+    # 파이의 NAS 사용자는 지우는 권한이 없어 임시 이름에서 이름 바꾸기와 덮어쓰기를 하지 못한다
+    for args in (sync.pi_upload_args(), sync.pi_upload_now_args(), sync.pi_cleanup_args()):
+        assert sync.PI_INPLACE in args
+        assert f"{sync.REMOTE_ROOT}/records" in args
+    assert sync.pi_cleanup_args()[:2] == ["move", sync.PI_RECORDS]
+    assert "--delete-empty-src-dirs" not in sync.pi_cleanup_args()
+
+
+def test_sftp_options_use_a_key_and_a_pinned_host_key() -> None:
+    options = sync.sftp_options("nas.example", sync.PI_USER, "/k/nas_ed25519", "ssh-ed25519 AAAA")
+    assert options["type"] == "sftp" and options["user"] == sync.PI_USER
+    assert options["key_file"] == "/k/nas_ed25519" and options["shell_type"] == "none"
+    assert options["host_keys"] == "ssh-ed25519 AAAA"
+    assert options["host_key_algorithms"] == sync.HOST_KEY_ALGORITHM
+    assert not any(key in options for key in ("pass", "key_use_agent"))
+    # 처음에는 호스트 키 없이 쓰고, 처음 붙을 때 박는다
+    assert "host_keys" not in sync.sftp_options("nas.example", sync.PC_USER, "/k")
+    text = sync.config_section(sync.REMOTE, options)
+    assert text.startswith(f"[{sync.REMOTE}]\ntype = sftp\n") and text.endswith("\n")
+
+
+def test_host_key_fingerprint_matches_ssh_keygen() -> None:
+    blob = base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519" + bytes(range(36))).decode()
+    digest = base64.b64encode(hashlib.sha256(base64.b64decode(blob)).digest()).decode().rstrip("=")
+    assert sync.host_key_fingerprint(f"ssh-ed25519 {blob}") == f"ssh-ed25519 SHA256:{digest}"
+
+
+@needs_rclone
+def test_remote_settings_reads_the_nas_connection(rclone: sync.Rclone) -> None:
+    assert sync.remote_settings(rclone) is None
+    options = sync.sftp_options("nas.example", sync.PC_USER, "/k/nas_ed25519", "ssh-ed25519 AAAA")
+    rclone.config.write_text(sync.config_section(sync.REMOTE, options), encoding="utf-8")
     settings = sync.remote_settings(rclone)
     assert settings is not None
-    assert (settings["client_id"], settings["client_secret"]) == ("id", "secret")
-
-
-def test_read_client_takes_desktop_app_file(tmp_path: Path) -> None:
-    # 구글 클라우드의 "JSON 다운로드" 파일 모양
-    path = tmp_path / "client.json"
-    path.write_text(
-        '{"installed": {"client_id": "id.apps.googleusercontent.com", "client_secret": "s"}}',
-        encoding="utf-8",
-    )
-    assert sync.read_client(path) == ("id.apps.googleusercontent.com", "s")
-
-
-@pytest.mark.parametrize("text", ['{"web": {"client_id": "a", "client_secret": "b"}}', "[]", "{"])
-def test_read_client_rejects_other_files(tmp_path: Path, text: str) -> None:
-    path = tmp_path / "client.json"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(SystemExit):
-        sync.read_client(path)
+    assert (settings["host"], settings["host_keys"]) == ("nas.example", "ssh-ed25519 AAAA")

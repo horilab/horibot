@@ -187,6 +187,17 @@
       "step": "small"
     },
     "tool": "평행 그리퍼",
-    "kinematics_hash": "3f9a1c07"
+    "kinematics_hash": "3f9a1c07",
+    "records": {
+      "recording": true,
+      "folder": "controller/2026-12-01_093012_serve-hori1",
+      "free_gb": 41.83,
+      "clock_synced": true,
+      "upload": {
+        "last_ms": 1796009880000,
+        "unsent": 0
+      }
+    },
+    "notices": []
   }
 }

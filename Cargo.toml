@@ -14,3 +14,9 @@ publish = false
 [workspace.lints.rust]
 # 로봇을 움직이는 프로그램이라 unsafe는 막아 두고, 꼭 필요한 곳만 이유를 적어 연다.
 unsafe_code = "deny"
+
+# 파이에 올리는 실행 파일(tools/pi_build.py, release)도 소스 줄 정보를 남긴다: 서비스가 죽으면(패닉) 로그의 역추적에
+# 파일과 줄이 나온다 (docs/decisions/0026-pi-runtime-deploy-records.md의 3). 줄 정보는 실행 파일에만 있고 메모리에
+# 올리지 않아 실행 루프에는 차이가 없다.
+[profile.release]
+debug = "line-tables-only"

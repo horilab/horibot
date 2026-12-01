@@ -1,17 +1,21 @@
-"""컨트롤러 파이의 처음 설정과 배포 (docs/decisions/0026-pi-runtime-deploy-records.md의 4, 5, 0047의 8).
+"""컨트롤러 파이의 처음 설정과 배포 (docs/decisions/0026-pi-runtime-deploy-records.md의 4, 5, 7, 0047의 8).
 
     uv run tools/deploy.py setup <파이> [--yes]     처음 설정: 지금 상태를 보고, --yes면 빠진 것을 넣는다
-    uv run tools/deploy.py login <파이>             업로드 사용자의 드라이브 로그인 (브라우저로, 파이마다 한 번)
+    uv run tools/deploy.py login <파이>             업로드 사용자의 NAS 연결 (파이마다 한 번, 공개 키는 NAS 관리자가 넣는다)
+    uv run tools/deploy.py camera <카메라 파이> --controller <파이> [--yes]
+                                                    끄기 때 컨트롤러 파이가 카메라 파이를 끄게 한다
     uv run tools/deploy.py deploy <파이> [--yes]    컨트롤러를 빌드해 새 판으로 올린다
     uv run tools/deploy.py rollback <파이> [--yes]  바로 앞 판으로 되돌린다
     uv run tools/deploy.py status <파이>            지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기
     uv run tools/deploy.py stop <파이>              컨트롤러 서비스를 멈춘다 (팔이 꺼짐일 때만)
     uv run tools/deploy.py start <파이>             컨트롤러 서비스를 띄운다
 
-- <파이>는 ssh에 주는 이름이다 (예: hori1, 사용자@192.168.0.101). SSH 키로 들어가고 sudo는 비밀번호 없이 된다.
+- <파이>는 ssh에 주는 이름이다 (예: hori1). SSH 키로 들어가고 sudo는 비밀번호 없이 된다.
 - 처음 설정은 pi/controller/setup.sh를 파이에서 root로 돌린다. 업로드 유닛 둘(타이머, 끄기 때)의 rclone 인자는
   tools/sync.py에서 가져온다. 파이용 rclone은 PC가 공식 배포를 받아 해시를 맞춰 올린다. 설치 설정의 처음 값도
   올려, 파이에 없을 때 한 번만 깐다 (0047의 7).
+- NAS 연결(login)은 이 PC의 NAS 설정(uv run tools/sync.py login)에서 주소와 박아 둔 호스트 키를 가져온다. 파이의
+  열쇠는 파이에서 만들어 파이 밖으로 나가지 않는다.
 - 판마다 /opt/horilab/releases/<날짜시각>-<커밋>/에 실행 파일과 로봇 설정(data/robot.toml), 설치 설정의 처음
   값(data/installation.toml, 0047의 7), 부딪힘 검사의 형상(data/collision/, 0041), 시험 순서(data/scripts/)를 둔다.
   컨트롤러는 파이에 깔린 설치 설정(/var/lib/horilab/settings/)이 있으면 그것을 읽고, 배포는 그것을 덮지 않는다.
@@ -28,7 +32,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import datetime as dt
 import hashlib
 import json
@@ -49,6 +52,7 @@ if str(ROOT) not in sys.path:  # uv run tools/deploy.py로 돌 때 tools 패키�
 from tools import pi_build, sync  # noqa: E402
 
 PI_SETUP = ROOT / "pi" / "controller"
+CAMERA_SETUP = ROOT / "pi" / "camera" / "setup.sh"
 STAGE = ROOT / "build" / "deploy"
 BINARY = "horibot-controller"
 PROCESS = BINARY[:15]  # 리눅스가 보이는 프로세스 이름은 15자에서 잘린다
@@ -58,15 +62,20 @@ CURRENT = f"{OPT}/current"
 RECORDS = sync.PI_RECORDS
 UPLOAD_HOME = "/var/lib/horilab-upload"
 UPLOAD_CONFIG = f"{UPLOAD_HOME}/rclone.conf"
+UPLOAD_KEY = f"{UPLOAD_HOME}/nas_ed25519"  # 업로드 사용자가 NAS에 붙는 열쇠 (파이에서 만든다)
+# 올리기를 마친 때 (업로드 유닛이 쓰고 컨트롤러가 --upload-status로 읽는다)
+LAST_OK = "/var/lib/horilab/upload/last-ok"
+# 끄기 때 카메라 파이를 끄는 열쇠와 카메라 파이의 호스트 키 (setup.sh, 컨트롤러 유닛의 플래그와 같은 자리)
+KEYS = "/var/lib/horilab/keys"
+CAMERA_KEY = f"{KEYS}/camera-pi-poweroff"
+CAMERA_KNOWN_HOSTS = f"{KEYS}/known_hosts"
+CAMERA_USER = "horilab-poweroff"  # 카메라 파이에서 끄기만 하는 사용자 (pi/camera/setup.sh)
 # 컨트롤러 서비스의 유닛 (0047의 8, crates/controller/src/system.rs의 SERVICE_UNIT)
 SERVICE = "horilab-controller.service"
 # 서비스의 상태 글에서 꺼짐을 뜻하는 흐름 이름 (API의 phase, crates/controller/src/service.rs의 status_text)
 OFF = "off"
 KEEP = 5  # 남길 판 수
 RELEASE_NAME = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{7,}(-dirty)?$")
-# rclone authorize가 토큰을 감싸는 줄
-PASTE_START = "Paste the following into your remote machine --->"
-PASTE_END = "<---End paste"
 
 
 @dataclass(frozen=True)
@@ -78,14 +87,19 @@ class Remote:
     def run(
         self, command: str, *, input_text: str | None = None, check: bool = True
     ) -> subprocess.CompletedProcess[str]:
-        """파이에서 sh 명령을 돌리고 출력을 받는다."""
-        result = subprocess.run(
+        """파이에서 sh 명령을 돌리고 출력을 받는다. 넘기는 글은 바이트로 보낸다: 글자로 넘기면 윈도우가 줄 끝을
+        CRLF로 바꿔 파이의 설정 파일(rclone 설정, known_hosts)에 들어간다 (2026-12-01)."""
+        raw = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", self.host, command],
-            input=input_text,
+            input=None if input_text is None else input_text.encode("utf-8"),
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             check=False,
+        )
+        result = subprocess.CompletedProcess(
+            raw.args,
+            raw.returncode,
+            raw.stdout.decode("utf-8", "replace"),
+            raw.stderr.decode("utf-8", "replace"),
         )
         if check and result.returncode != 0:
             raise SystemExit(
@@ -140,40 +154,24 @@ def previous_release(names: Sequence[str], current: str | None) -> str | None:
     return ordered[i - 1] if i > 0 else None
 
 
-def upload_unit(template: str, args: Sequence[str]) -> str:
-    """업로드 유닛: 틀의 @RCLONE_ARGS@를 tools/sync.py의 인자로 채운다."""
+def upload_unit(template: str, args: Sequence[str], cleanup: Sequence[str] | None = None) -> str:
+    """업로드 유닛: 틀의 @RCLONE_ARGS@(올리기)와 @RCLONE_CLEANUP_ARGS@(오래된 기록 지우기)를 tools/sync.py의
+    인자로 채운다."""
     if "@RCLONE_ARGS@" not in template:
         raise SystemExit("업로드 유닛 틀에 @RCLONE_ARGS@가 없다")
-    return template.replace("@RCLONE_ARGS@", " ".join(shlex.quote(a) for a in args))
+    if (cleanup is None) != ("@RCLONE_CLEANUP_ARGS@" not in template):
+        raise SystemExit("업로드 유닛 틀의 @RCLONE_CLEANUP_ARGS@와 지우기 인자가 맞지 않는다")
+    unit = template.replace("@RCLONE_ARGS@", " ".join(shlex.quote(a) for a in args))
+    if cleanup is not None:
+        unit = unit.replace("@RCLONE_CLEANUP_ARGS@", " ".join(shlex.quote(a) for a in cleanup))
+    return unit
 
 
-def parse_authorize(output: str) -> str:
-    """rclone authorize의 출력에서 토큰(JSON 글)을 꺼낸다. 옛 판은 토큰 JSON을, 새 판은 그것을 감싼 base64를
-    붙여 넣을 줄 사이에 준다."""
-    match = re.search(re.escape(PASTE_START) + r"\s*(.*?)\s*" + re.escape(PASTE_END), output, re.S)
-    if match is None:
-        raise SystemExit("rclone authorize의 출력에서 토큰을 찾지 못했다")
-    blob = match.group(1).strip()
-    data: object
-    try:
-        data = json.loads(blob)
-    except ValueError:
-        try:
-            data = json.loads(base64.b64decode(blob + "=" * (-len(blob) % 4)))
-        except (ValueError, TypeError):
-            raise SystemExit("rclone authorize의 토큰을 읽지 못했다") from None
-    if isinstance(data, dict) and isinstance(data.get("token"), str):
-        data = json.loads(data["token"])
-    if isinstance(data, dict) and ("access_token" in data or "refresh_token" in data):
-        return json.dumps(data, separators=(",", ":"))
-    raise SystemExit("rclone authorize의 토큰 꼴이 다르다")
-
-
-def pi_config(client_id: str, client_secret: str, token: str) -> str:
-    """파이의 업로드 사용자가 쓰는 rclone 설정 (PC의 연결과 같은 앱, 파이마다 따로 받은 토큰)."""
-    return (
-        f"[{sync.REMOTE}]\ntype = drive\nscope = drive\n"
-        f"client_id = {client_id}\nclient_secret = {client_secret}\ntoken = {token}\n"
+def pi_config(host: str, host_keys: str) -> str:
+    """파이의 업로드 사용자가 쓰는 rclone 설정: PC와 같은 NAS 주소와 박아 둔 호스트 키, 파이의 NAS 사용자(지우지
+    못한다)와 파이에서 만든 열쇠."""
+    return sync.config_section(
+        sync.REMOTE, sync.sftp_options(host, sync.PI_USER, UPLOAD_KEY, host_keys)
     )
 
 
@@ -193,13 +191,14 @@ def setup(remote: Remote, yes: bool) -> int:
         "horilab-controller.service",
     ):
         shutil.copy2(PI_SETUP / name, stage / name)
-    # 업로드 유닛 둘: 타이머(2분 넘게 안 바뀐 파일만)와 끄기 때(막 닫은 파일도, 0047의 2)
-    for name, args in (
-        ("horilab-upload.service", sync.pi_upload_args()),
-        ("horilab-upload-now.service", sync.pi_upload_now_args()),
+    # 업로드 유닛 둘: 타이머(2분 넘게 안 바뀐 파일만, 오래된 기록 지우기)와 끄기 때(막 닫은 파일도, 0047의 2)
+    for name, args, cleanup in (
+        ("horilab-upload.service", sync.pi_upload_args(), sync.pi_cleanup_args()),
+        ("horilab-upload-now.service", sync.pi_upload_now_args(), None),
     ):
         template = (PI_SETUP / f"{name}.in").read_text(encoding="utf-8")
-        (stage / name).write_text(upload_unit(template, args), encoding="utf-8", newline="\n")
+        unit = upload_unit(template, args, cleanup)
+        (stage / name).write_text(unit, encoding="utf-8", newline="\n")
     # 설치 설정의 처음 값: 파이에 없을 때 한 번만 깐다 (0047의 7)
     shutil.copy2(ROOT / "data" / "installation.toml", stage / "installation.toml")
     shutil.copy2(rclone, stage / "rclone")
@@ -216,63 +215,111 @@ def setup(remote: Remote, yes: bool) -> int:
     finally:
         remote.run(f"rm -rf {shlex.quote(folder)}", check=False)
     if not yes:
-        print("--yes를 붙이면 '할 것'을 넣는다 (드라이브 로그인과 다시 켜기는 따로 한다)")
+        print("--yes를 붙이면 '할 것'을 넣는다 (NAS 연결, 카메라 파이, 다시 켜기는 따로 한다)")
     elif result.returncode == 0:
         print("그룹은 다시 로그인해야, 부팅 인자는 다시 켜야 걸린다. 다 하면 setup으로 다시 본다")
     return result.returncode
 
 
-# --- 드라이브 로그인 ---------------------------------------------------------------------------------
+# --- NAS 연결 --------------------------------------------------------------------------------------
 
 
-def authorize(rclone: sync.Rclone, client_id: str, client_secret: str) -> str:
-    """PC의 브라우저로 구글 로그인을 하고 토큰을 받는다. 안내 줄은 보이고 토큰은 화면에 내지 않는다."""
-    command = rclone.command("authorize", "drive", client_id, client_secret)
-    lines: list[str] = []
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
-        assert proc.stdout is not None
-        hiding = False
-        for line in proc.stdout:
-            lines.append(line)
-            if PASTE_START in line:
-                hiding = True
-            if not hiding:
-                print(line, end="")
-            if PASTE_END in line:
-                hiding = False
-    if proc.returncode != 0:
-        raise SystemExit(f"구글 로그인을 하지 못했다 (끝 코드 {proc.returncode})")
-    return parse_authorize("".join(lines))
-
-
-def login(remote: Remote) -> int:
+def login(remote: Remote, nas_host: str | None) -> int:
+    """업로드 사용자의 NAS 연결 (0026의 5): 파이에서 열쇠를 만들고(없을 때), 이 PC의 NAS 설정에서 주소와 박아 둔
+    호스트 키를 가져와 설정을 쓴 뒤, 업로드 사용자로 NAS에 닿는지 본다. 닿지 않으면 NAS 관리자가 넣을 공개 키를
+    보인다. 주소는 파이에서 닿는 것이어야 한다 (밖의 PC에서 돌리면 --nas-host로 집 랜 주소를 준다)."""
     rclone = sync.Rclone(sync.ensure_rclone(), sync.CONFIG, sync.CACHE)
-    settings = sync.remote_settings(rclone)
-    if not settings or not settings.get("client_id") or not settings.get("client_secret"):
-        raise SystemExit("이 PC에서 먼저 로그인한다: uv run tools/sync.py login --client <앱 파일>")
-    print(
-        "브라우저가 열리면, 데이터를 둘 구글 계정으로 로그인해 허용한다 (이 파이의 업로드 사용자 몫)."
+    settings = sync.remote_settings(rclone) or {}
+    host_keys = settings.get("host_keys")
+    if not settings.get("host") or not host_keys:
+        raise SystemExit("이 PC의 NAS 설정이 먼저다: uv run tools/sync.py login --host <주소>")
+    host = nas_host or settings["host"]
+    name = remote.run("hostname").stdout.strip() or remote.host
+    make_key = (
+        f"test -f {UPLOAD_KEY} || ssh-keygen -q -t ed25519 -N '' "
+        f"-C {shlex.quote('horibot-' + name)} -f {UPLOAD_KEY}"
     )
-    token = authorize(rclone, settings["client_id"], settings["client_secret"])
-    config = pi_config(settings["client_id"], settings["client_secret"], token)
+    remote.run(f"sudo -n -u horilab-upload sh -c {shlex.quote(make_key)}")
+    public = remote.run(f"sudo -n cat {UPLOAD_KEY}.pub").stdout.strip()
     write = "sudo -n sh -c " + shlex.quote(
         f"umask 077 && cat > {UPLOAD_CONFIG}.new && "
         f"chown horilab-upload:horilab-upload {UPLOAD_CONFIG}.new && "
         f"mv {UPLOAD_CONFIG}.new {UPLOAD_CONFIG}"
     )
-    remote.run(write, input_text=config)
-    folder = sync.REMOTE_ROOT
+    remote.run(write, input_text=pi_config(host, host_keys))
+    folder = f"{sync.REMOTE_ROOT}/records"
     probe = remote.run(
         f"sudo -n -u horilab-upload /usr/local/bin/rclone --config {UPLOAD_CONFIG} "
         f"--cache-dir {UPLOAD_HOME}/cache lsjson --stat {shlex.quote(folder)}",
         check=False,
     )
     if probe.returncode == 0:
-        print(f"드라이브의 {folder}에 닿았다. 기록 올리기를 한 번 돌린다")
+        print(f"NAS의 {folder}에 닿았다 ({sync.PI_USER}). 기록 올리기를 한 번 돌린다")
         remote.run("sudo -n systemctl start --no-block horilab-upload.service", check=False)
         return 0
-    print(f"드라이브에 닿지 못했다 (끝 코드 {probe.returncode}):\n{probe.stderr}")
+    print(f"NAS에 닿지 못했다 (끝 코드 {probe.returncode}):\n{probe.stderr}", end="")
+    print(
+        f"공개 키가 NAS에 없으면, NAS 관리자가 아래 줄을 {sync.PI_USER}의 홈 .ssh/authorized_keys에 넣은 뒤 "
+        "login을 다시 돌린다 (docs/setup.md의 NAS):"
+    )
+    print(f"restrict {public}")
     return 1
+
+
+# --- 카메라 파이 끄기 ------------------------------------------------------------------------------
+
+
+def camera_line(host: str, public_key: str) -> str:
+    """known_hosts 한 줄: 컨트롤러가 붙는 이름(<카메라 파이>.local)과 카메라 파이의 호스트 키."""
+    algorithm, blob = public_key.split()[:2]
+    return f"{host} {algorithm} {blob}\n"
+
+
+def camera(camera_pi: Remote, controller: Remote, yes: bool) -> int:
+    """끄기 때 컨트롤러 파이가 카메라 파이를 끄게 한다 (0026의 7). 카메라 파이에는 그 열쇠로 끄기만 하는 사용자를
+    두고(pi/camera/setup.sh), 컨트롤러 파이에는 카메라 파이의 호스트 키를 박는다. 호스트 키는 이 PC가 이미 믿고
+    붙는 ssh로 카메라 파이에서 읽어 온다. 켜 둔 카메라 파이가 실제로 꺼지는지는 + 3초로 끌 때 본다."""
+    public = controller.run(f"sudo -n cat {CAMERA_KEY}.pub", check=False).stdout.strip()
+    if not public.startswith("ssh-ed25519 "):
+        raise SystemExit(
+            f"{controller.host}에 카메라 파이 열쇠가 없다. 먼저: uv run tools/deploy.py setup {controller.host} --yes"
+        )
+    name = camera_pi.run("hostname").stdout.strip()
+    host_key = camera_pi.run("cat /etc/ssh/ssh_host_ed25519_key.pub").stdout.strip()
+    folder = camera_pi.run("mktemp -d /tmp/horilab-camera.XXXXXX").stdout.strip()
+    try:
+        camera_pi.copy([CAMERA_SETUP], folder)
+        camera_pi.run(f"cat > {shlex.quote(folder)}/controller.pub", input_text=public + "\n")
+        mode = "apply" if yes else "check"
+        result = camera_pi.run(
+            f"sudo -n sh {shlex.quote(folder)}/setup.sh {mode} {shlex.quote(folder)}/controller.pub",
+            check=False,
+        )
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+    finally:
+        camera_pi.run(f"rm -rf {shlex.quote(folder)}", check=False)
+    line = camera_line(f"{name}.local", host_key)
+    have = controller.run(f"sudo -n cat {CAMERA_KNOWN_HOSTS} 2>/dev/null || true", check=False)
+    if have.stdout == line:
+        print(f"통과 카메라 파이 호스트 키: {controller.host}의 {CAMERA_KNOWN_HOSTS}")
+    elif not yes:
+        print(
+            f"할 것 카메라 파이 호스트 키: {controller.host}의 {CAMERA_KNOWN_HOSTS}에 {name}.local"
+        )
+    else:
+        write = "sudo -n sh -c " + shlex.quote(
+            f"umask 077 && cat > {CAMERA_KNOWN_HOSTS}.new && "
+            f"chown horilab-controller:horilab {CAMERA_KNOWN_HOSTS}.new && "
+            f"mv {CAMERA_KNOWN_HOSTS}.new {CAMERA_KNOWN_HOSTS}"
+        )
+        controller.run(write, input_text=line)
+        print(
+            f"바꿈 카메라 파이 호스트 키: {controller.host}의 {CAMERA_KNOWN_HOSTS}에 {name}.local"
+        )
+    if not yes:
+        print("--yes를 붙이면 '할 것'을 넣는다")
+    return result.returncode
 
 
 # --- 배포 ------------------------------------------------------------------------------------------
@@ -561,7 +608,9 @@ def status(remote: Remote) -> int:
         "systemctl is-active horilab-upload.timer || true; "
         "systemctl show horilab-upload.service -p Result -p ExecMainExitTimestamp --value || true; "
         f"df -h --output=avail {RECORDS} 2>/dev/null | tail -n 1 || true; "
-        f"if sudo -n test -f {UPLOAD_CONFIG}; then echo 드라이브 로그인함; else echo 드라이브 로그인 전; fi",
+        f"if sudo -n test -f {UPLOAD_CONFIG}; then echo NAS 연결함; else echo NAS 연결 전; fi; "
+        f"if test -f {LAST_OK}; then echo 마지막으로 올린 때 $(date -d @$(cat {LAST_OK}) '+%F %T'); "
+        "else echo 아직 올린 적 없음; fi",
         check=False,
     ).stdout.split("\n")
     lines = [line.strip() for line in out if line.strip()]
@@ -577,7 +626,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text, takes_yes in (
         ("setup", "처음 설정: 지금 상태를 보고, --yes면 빠진 것을 넣는다", True),
-        ("login", "업로드 사용자의 드라이브 로그인 (브라우저, 파이마다 한 번)", False),
+        ("login", "업로드 사용자의 NAS 연결 (파이마다 한 번)", False),
+        ("camera", "끄기 때 컨트롤러 파이가 카메라 파이를 끄게 한다", True),
         ("deploy", "컨트롤러를 빌드해 새 판으로 올린다", True),
         ("rollback", "바로 앞 판으로 되돌린다", True),
         ("status", "지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기", False),
@@ -585,7 +635,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("start", "컨트롤러 서비스를 띄운다", False),
     ):
         command = commands.add_parser(name, help=text)
-        command.add_argument("host", metavar="파이", help="ssh에 주는 이름 (예: hori1)")
+        if name == "camera":
+            command.add_argument("host", metavar="카메라 파이", help="ssh에 주는 이름 (예: hori2)")
+            command.add_argument(
+                "--controller", required=True, metavar="파이", help="컨트롤러 파이 (예: hori1)"
+            )
+        else:
+            command.add_argument("host", metavar="파이", help="ssh에 주는 이름 (예: hori1)")
+        if name == "login":
+            command.add_argument(
+                "--nas-host",
+                metavar="주소",
+                help="파이에서 닿는 NAS 주소 (없으면 이 PC의 NAS 설정에 있는 주소)",
+            )
         if takes_yes:
             command.add_argument("--yes", action="store_true", help="보여 준 대로 바꾼다")
     args = parser.parse_args(argv)
@@ -593,7 +655,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "setup":
         return setup(remote, args.yes)
     if args.command == "login":
-        return login(remote)
+        return login(remote, args.nas_host)
+    if args.command == "camera":
+        return camera(remote, Remote(args.controller), args.yes)
     if args.command == "deploy":
         return deploy(remote, args.yes)
     if args.command == "rollback":

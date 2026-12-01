@@ -57,7 +57,7 @@ rclone + NAS의 SFTP로 한다 (2026-12-01). 구글 드라이브는 어떤 쓰�
 
 - 올리고 받는 명령은 `tools/sync.py`다 ([software.md](../software.md#시험-기록과-데이터)). 기록의 형식과 표준 경로(`records/`, `videos/`)는 [0024](0024-servo-bus.md)에서 정했고, 두 폴더를 동기화 목록에 넣었다. 파이에서 생기는 기록은 파이가 직접 올린다 ([0026](0026-pi-runtime-deploy-records.md)). 첫 기록은 서보 첫 연결 명령([servo-setup.md](../servo-setup.md))에서 나온다.
 - NAS 디스크는 하나라 둘째 사본이 없다. 잃을 일을 줄이는 길과 디스크를 더 살 때는 [0026](0026-pi-runtime-deploy-records.md)의 6에 있다.
-- 드라이브에서 NAS로 바꾸는 것(`tools/sync.py`, 파이의 업로드, 기기마다 열쇠)은 파이 쪽 정리와 같이 만든다 ([status.md](../status.md)의 소프트웨어 2). 바꾸는 날에 드라이브에 그 뒤 올라간 기록을 NAS로 한 번 더 옮긴다.
+- 드라이브에서 NAS로 바꿨다 (2026-12-01, `tools/sync.py`, 파이의 업로드, 기기마다 열쇠, [0026](0026-pi-runtime-deploy-records.md)의 5, 6). PC마다 한 번 `uv run tools/sync.py login --host <NAS 주소>`로 연결한다 ([setup.md](../setup.md#7-시험-기록-올리고-받기)).
 - 영상은 ffmpeg로 프레임을 뽑아 보거나 OpenCV로 마커 위치를 재서 분석한다. 카메라 고정이나 마커 같은 찍는 법은 영상이 필요할 때 정한다. ffmpeg도 PC에 설치하지 않고 레포 안(`tools/local/`)에 둔다.
 - Claude의 메모는 PC마다 따로라서, 두 PC가 같이 알아야 할 것은 이 레포의 문서에 둔다.
 - 늘 도는 컨트롤러의 기록은 MCAP 하나로 하고, 실행 한 번은 그 안의 구간이다 ([0044](0044-controller-structure.md)의 6). 파이에 있는 설정은 바뀔 때마다 그 판을 기록에 넣어 올린다 (0044의 3).

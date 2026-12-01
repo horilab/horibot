@@ -85,11 +85,24 @@ pub fn new_record_dir(
     command: &str,
     started: &DateTime<Local>,
 ) -> Result<PathBuf, String> {
-    let base = format!(
-        "{}_{command}-{}",
-        started.format("%Y-%m-%d_%H%M%S"),
-        hostname()
-    );
+    new_record_dir_marked(root, kind, command, started, None)
+}
+
+/// 기록 폴더를 새로 만든다: `<날짜시각>_<명령>-<컴퓨터>`. `mark`가 있으면 날짜시각 바로 뒤에 붙인다
+/// (`<날짜시각>-<표시>_<명령>-<컴퓨터>`: 그 날짜시각을 믿지 못한다는 표시, 서비스는 시계가 맞기 전에 열면
+/// `unsynced`를 단다). 같은 이름이 있으면 뒤에 -2, -3을 붙인다.
+pub fn new_record_dir_marked(
+    root: &Path,
+    kind: &str,
+    command: &str,
+    started: &DateTime<Local>,
+    mark: Option<&str>,
+) -> Result<PathBuf, String> {
+    let time = started.format("%Y-%m-%d_%H%M%S");
+    let base = match mark {
+        Some(mark) => format!("{time}-{mark}_{command}-{}", hostname()),
+        None => format!("{time}_{command}-{}", hostname()),
+    };
     let parent = root.join(kind);
     let mut path = parent.join(&base);
     let mut n = 1;
@@ -270,6 +283,17 @@ mod tests {
         let path = first.join("meta.json");
         write_json(&path, &json!({ "a": 1 })).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "{\n  \"a\": 1\n}\n");
+        // 믿지 못하는 날짜시각에는 그 바로 뒤에 표시를 단다
+        let marked =
+            new_record_dir_marked(&root, "controller", "serve", &started, Some("unsynced"))
+                .unwrap();
+        let name = marked.file_name().unwrap().to_string_lossy().into_owned();
+        let time = started.format("%Y-%m-%d_%H%M%S").to_string();
+        assert_eq!(
+            name,
+            format!("{time}-unsynced_serve-{}", hostname()),
+            "날짜시각은 맨 앞 그대로다"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -1,7 +1,8 @@
 # horilab: 컨트롤러 서비스 (docs/decisions/0047-controller-service.md의 8). pi/controller/setup.sh가 넣는다.
 # 지금 판(current)의 컨트롤러를 늘 띄워 둔다. 꺼짐(토크 꺼짐)에서 시작해 손님과 게임패드를 기다리고, 토크가 켜진
 # 팔을 만나면 이어받아 버틴다. 실행 루프의 박자가 나아갈 때만 살아 있다는 신호를 보내서, 먹통이면 systemd가 다시
-# 띄운다. 끄기를 마치면 남은 기록을 올리고(2분까지) "꺼도 된다"를 알린 뒤 파이를 끈다 (sudo 규칙은 setup.sh).
+# 띄운다. 끄기를 마치면 남은 기록을 올리고(2분까지) 카메라 파이를 끈 뒤(끄기만 되는 열쇠, 1분까지) "꺼도 된다"를
+# 알리고 파이를 끈다 (sudo 규칙은 setup.sh). 업로드 유닛이 남기는 last-ok로 기록 올리기가 끊겼는지 본다.
 # 실행 루프의 SCHED_FIFO와 메모리 잠금 한도는 로그인 세션의 한도(limits.d)가 서비스에 걸리지 않아 여기서 준다.
 # 실행 사용자는 서보 어댑터(dialout)와 게임패드(input)를 열고, 판 폴더를 읽고 기록 폴더에 쓴다 (horilab 그룹).
 # 멈추기와 띄우기는 PC의 배포 명령으로 한다: uv run tools/deploy.py stop|start <파이> (꺼짐일 때만 멈춘다).
@@ -18,7 +19,7 @@ User=horilab-controller
 Group=horilab
 UMask=0002
 WorkingDirectory=/opt/horilab/current
-ExecStart=/opt/horilab/current/horibot-controller serve --listen [::]:5700 --records /var/lib/horilab/records --power-off
+ExecStart=/opt/horilab/current/horibot-controller serve --listen [::]:5700 --records /var/lib/horilab/records --power-off --upload-status /var/lib/horilab/upload/last-ok --camera-off horilab-poweroff@hori2.local --camera-off-key /var/lib/horilab/keys/camera-pi-poweroff --camera-off-known-hosts /var/lib/horilab/keys/known_hosts
 LimitRTPRIO=90
 LimitMEMLOCK=infinity
 WatchdogSec=3

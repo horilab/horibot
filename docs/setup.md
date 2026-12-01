@@ -96,26 +96,27 @@ uv sync
 
 ## 7. 시험 기록 올리고 받기
 
-git에서 뺀 시험 기록은 구글 드라이브로 넘긴다 ([0022](decisions/0022-records-and-sync.md)). PC마다 한 번 로그인한다.
+git에서 뺀 시험 기록은 집 NAS에 레포와 같은 경로로 넘긴다 ([0022](decisions/0022-records-and-sync.md)). NAS에는 SFTP로, 기기마다 자기 SSH 키로 붙는다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 6). PC마다 한 번 연결을 설정한다.
 
 ```powershell
-uv run tools/sync.py login --client <앱 파일>
+uv run tools/sync.py login --host <NAS 주소>
 ```
 
-- 앱 파일은 구글 클라우드에서 만든 OAuth 클라이언트(데스크톱 앱)의 JSON이다. 다른 PC에서 쓴 파일을 옮겨 오거나, 같은 프로젝트에서 클라이언트를 하나 더 만들어 받는다.
-- 처음 쓸 때 rclone을 `tools/local/`에 받는다. PC에 설치하지 않는다.
-- 브라우저가 열리면 데이터를 둘 구글 계정으로 로그인하고 허용한다. 직접 만든 앱이라 "확인되지 않은 앱" 경고가 나오면 고급 → 이동을 누른다.
-- 로그인이 풀리면(권한을 끊었거나 오래 쓰지 않았을 때) `--client` 없이 `login`만 다시 한다.
+- 주소는 집 PC면 NAS의 집 랜 주소, 밖의 PC면 NAS의 Tailscale 이름이다. 레포에는 적지 않는다.
+- 처음 쓸 때 rclone을 `tools/local/`에 받는다. PC에 설치하지 않는다. 이 PC의 SSH 키(`tools/local/nas_ed25519`)와 연결 설정도 여기 두고 git에 넣지 않는다.
+- 처음 붙을 때 NAS의 호스트 키(ed25519)를 설정에 박고, 그 지문을 보인다. 그 뒤로는 다른 키를 내는 서버를 거절한다. 집 랜이나 Tailscale로만 붙으므로 처음 붙는 길을 믿는다.
+- 공개 키가 NAS에 아직 없으면 넣을 줄을 보인다. NAS 관리자가 아래 "NAS에 공개 키 넣기"대로 넣은 뒤 `login`을 다시 돌린다. 주소를 바꿀 때도 `login --host`를 다시 한다.
 
-구글 앱이 아직 없으면 데이터를 둘 계정으로 구글 클라우드 콘솔에서 한 번 만든다 ([rclone 문서](https://rclone.org/drive/#making-your-own-client-id)).
+NAS에 공개 키 넣기 (NAS 관리자). PC는 `horilab-pc`, 파이는 `horilab-pi` 사용자의 홈에 `login`이 보인 줄(`restrict ssh-ed25519 …`)을 더한다. 관리자 계정으로 NAS에 SSH로 들어가 돌린다:
 
-1. 새 프로젝트를 만들고 Google Drive API를 사용 설정한다.
-2. Google 인증 플랫폼을 시작한다. 대상은 외부다.
-3. 데이터 액세스에 범위 세 개를 넣는다: `https://www.googleapis.com/auth/docs`, `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/drive.metadata.readonly`.
-4. 대상에서 자기 계정을 테스트 사용자로 넣는다.
-5. 클라이언트에서 데스크톱 앱 유형으로 만들고, 만들 때 나오는 창에서 JSON을 받는다.
-6. 브랜딩에 홈페이지와 개인정보처리방침 주소를 넣고, 그 도메인을 승인된 도메인에 넣는다. 게시하려면 둘 다 있어야 한다. GitHub Pages 같은 무료 페이지면 된다.
-7. 대상에서 앱을 게시한다. 테스트 상태로 두면 로그인이 7일마다 풀린다.
+```sh
+u=<사용자>; h=/var/services/homes/$u
+sudo mkdir -p $h/.ssh && echo '<login이 보인 줄>' | sudo tee -a $h/.ssh/authorized_keys >/dev/null
+sudo chown -R $u:users $h/.ssh && sudo chmod 700 $h/.ssh && sudo chmod 600 $h/.ssh/authorized_keys
+```
+
+- 기기를 잃으면 그 줄을 지운다. 줄 끝의 이름(`horibot-<기기 이름>`)으로 어느 기기인지 안다.
+- NAS의 SFTP는 이 두 사용자만 쓸 수 있다. 새 사용자를 만들어도 SFTP는 열리지 않는다.
 
 ## 8. Rust
 
@@ -134,14 +135,15 @@ code --install-extension rust-lang.rust-analyzer
 
 ## 9. 컨트롤러 파이
 
-컨트롤러 파이(hori1)는 PC의 배포 명령으로 처음 설정하고, 판을 올린다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4, 5). 파이에는 Ubuntu와 SSH 키, 비밀번호 없는 sudo가 들어 있어야 한다 (OS를 깔 때 넣었다). 서보 전원은 없어도 된다. 아래 `hori1`은 ssh에 주는 이름이다 (`사용자@192.168.0.101`도 된다). 처음 설정이 파이 이름을 집 랜에 알려서(mDNS), 명령 줄 도구와 펜던트는 `hori1.local`로 붙는다 (`ws://hori1.local:5700/api`). 윈도우에서 이 이름으로 붙는 데 20초쯤 걸리다 실패하면 공유기의 DNS를 본다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4).
+컨트롤러 파이(hori1)는 PC의 배포 명령으로 처음 설정하고, 판을 올린다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4, 5). 파이에는 Ubuntu와 SSH 키, 비밀번호 없는 sudo가 들어 있어야 한다 (OS를 깔 때 넣었다). 서보 전원은 없어도 된다. 아래 `hori1`은 ssh에 주는 이름이다. 처음 설정이 파이 이름을 집 랜에 알려서(mDNS), 명령 줄 도구와 펜던트는 `hori1.local`로 붙는다 (`ws://hori1.local:5700/api`). 윈도우에서 이 이름으로 붙는 데 20초쯤 걸리다 실패하면 공유기의 DNS를 본다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 4).
 
 1. 처음 설정: `uv run tools/deploy.py setup hori1`로 지금 상태를 보고("할 것"), `--yes`를 붙여 넣는다. 여러 번 돌려도 같다. 컨트롤러 서비스의 유닛과 서비스 사용자, 설치 설정(`/var/lib/horilab/settings/installation.toml`, 없을 때만 처음 값)도 이때 넣는다 ([0047](decisions/0047-controller-service.md)의 8).
 2. 파이를 다시 켠다 (`ssh hori1 sudo reboot`). 부팅 인자와 그룹이 이때 걸린다.
-3. 드라이브 로그인: `uv run tools/deploy.py login hori1`. PC의 브라우저가 열리면 데이터를 둘 구글 계정으로 로그인한다 (이 PC가 먼저 `tools/sync.py login`을 해 둬야 한다, 7). 파이마다 한 번이다.
-4. `uv run tools/deploy.py setup hori1`을 다시 돌려 "할 것"이 없는지 본다.
-5. 판 올리기: `uv run tools/deploy.py deploy hori1 --yes`. 컨트롤러를 파이용으로 빌드해 실행 파일, `data/robot.toml`, `data/scripts/`를 올리고, 새 판의 자가 점검을 보인다. 컨트롤러 서비스가 돌고 있으면 꺼짐일 때만 멈췄다가 새 판으로 다시 띄운다. 되돌리기는 `rollback hori1 --yes`, 상태는 `status hori1`이다.
-6. 컨트롤러 서비스는 켤 때마다 뜬다. 처음에는 `uv run tools/deploy.py start hori1`로 띄운다. 로그는 `ssh hori1 journalctl -u horilab-controller`다.
+3. NAS 연결: `uv run tools/deploy.py login hori1`. 파이의 업로드 사용자 몫으로 SSH 키를 파이에서 만들고(키는 파이 밖으로 나가지 않는다), 이 PC의 NAS 설정(7)에서 주소와 박아 둔 호스트 키를 가져와 쓴다. 공개 키가 NAS에 없으면 넣을 줄을 보이니, 7의 "NAS에 공개 키 넣기"대로 `horilab-pi`에 넣고 `login`을 다시 돌린다. 파이마다 한 번이다. 밖의 PC에서 돌리면 `--nas-host`로 집 랜 주소를 준다.
+4. 카메라 파이 끄기: `uv run tools/deploy.py camera hori2 --controller hori1`로 보고 `--yes`로 넣는다. 끄기(+ 3초) 때 컨트롤러 서비스가 처음 설정이 만든 열쇠로 카메라 파이를 끈다. 카메라 파이에는 그 열쇠로 끄기만 하는 사용자를 두고, 컨트롤러 파이에는 카메라 파이의 호스트 키를 박는다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 7).
+5. `uv run tools/deploy.py setup hori1`을 다시 돌려 "할 것"이 없는지 본다.
+6. 판 올리기: `uv run tools/deploy.py deploy hori1 --yes`. 컨트롤러를 파이용으로 빌드해 실행 파일, `data/robot.toml`, `data/scripts/`를 올리고, 새 판의 자가 점검을 보인다. 컨트롤러 서비스가 돌고 있으면 꺼짐일 때만 멈췄다가 새 판으로 다시 띄운다. 되돌리기는 `rollback hori1 --yes`, 상태는 `status hori1`이다.
+7. 컨트롤러 서비스는 켤 때마다 뜬다. 처음에는 `uv run tools/deploy.py start hori1`로 띄운다. 로그는 `ssh hori1 journalctl -u horilab-controller`다.
 
 파이에서 서보 포트를 쓰는 명령(`run`, `zero`, `apply`, `check`, `timing`)은 서비스를 멈춘 뒤 돌린다: 팔이 꺼짐(쉬는 자세, 토크 꺼짐)일 때 `uv run tools/deploy.py stop hori1`, 끝나면 `start hori1`이다. 판 폴더에서, 어댑터는 고정 경로로, 기록은 기록 폴더로 준다. Enter로 멈추는 명령은 `ssh -t`로 사용자가 보는 창에서 띄운다:
 
@@ -150,5 +152,5 @@ ssh -t hori1 'cd /opt/horilab/current && ./horibot-controller run --script data/
 ```
 
 - 어댑터 경로는 `./horibot-controller ports`나 `selfcheck`가 보인다.
-- 기록은 파이의 타이머가 드라이브로 올린다 (몇 분마다, 2분 넘게 안 바뀐 파일). 서비스로 끄면 끄기 전에 남은 기록을 2분까지 올린다. 바로 올리려면 `ssh hori1 sudo systemctl start horilab-upload.service`, PC에서 받을 때는 `uv run tools/sync.py pull`이다.
+- 기록은 파이의 타이머가 NAS로 올린다 (몇 분마다, 2분 넘게 안 바뀐 파일). 서비스로 끄면 끄기 전에 남은 기록을 2분까지 올린다. 바로 올리려면 `ssh hori1 sudo systemctl start horilab-upload.service`, PC에서 받을 때는 `uv run tools/sync.py pull`이다. 30일 지난 기록은 NAS에 같은 파일이 있게 한 뒤 파이에서 지운다. 마지막으로 올린 때는 `status hori1`이 보인다.
 - 커널을 올린 뒤에는 `setup hori1`을 다시 돌려 부팅 인자가 남았는지 본다. 실행 명령도 빠진 것을 "알림"으로 보인다.

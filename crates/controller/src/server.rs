@@ -39,7 +39,8 @@ use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, Client, ClientKind, Envelope, Event, FromController,
     GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog,
-    Pose as ApiPose, Reply, ReplyCode, State, StepSize, Subscribe, ToController, compatible,
+    Pose as ApiPose, RecordsStatus, Reply, ReplyCode, State, StepSize, Subscribe, ToController,
+    compatible,
 };
 use tokio::sync::{mpsc as tmpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -50,6 +51,7 @@ use crate::kinematics::{Kinematics, Pose, quaternion};
 use crate::record;
 use crate::recorder::{Entry, Records, SessionChange};
 use crate::settings::GRIPPER_IDS;
+use crate::upkeep::Upkeep;
 
 /// API 서버의 기본 포트 (시뮬레이션 서버 5600 옆)
 pub const DEFAULT_PORT: u16 = 5700;
@@ -213,12 +215,14 @@ pub fn log(text: &str) {
 }
 
 /// API 서버를 이 스레드에서 돌린다. 실행 루프가 끝나 보고 줄이 닫히면 남은 것을 보내고 모든 연결을 닫은 뒤
-/// 돌아온다. `records`가 있으면 오간 메시지를 기록에 넣는다.
+/// 돌아온다. `records`가 있으면 오간 메시지를 기록에 넣는다. `upkeep`이 있으면 상태에 그 기록 칸과 살필 것을
+/// 싣는다 (0048의 6, 8).
 pub fn run(
     listener: std::net::TcpListener,
     info: Info,
     side: ApiSide,
     records: Option<Records>,
+    upkeep: Option<Arc<Upkeep>>,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -244,6 +248,7 @@ pub fn run(
             sessions: Mutex::new(Sessions::default()),
             states,
             records,
+            upkeep,
         });
         let app = Router::new()
             .route(PATH, get(upgrade))
@@ -319,6 +324,8 @@ struct Hub {
     sessions: Mutex<Sessions>,
     states: watch::Sender<Option<Arc<StateFrame>>>,
     records: Option<Records>,
+    /// 상태의 기록 칸과 살필 것
+    upkeep: Option<Arc<Upkeep>>,
 }
 
 fn reply(code: ReplyCode, detail: impl Into<String>) -> Reply {
@@ -755,7 +762,7 @@ impl Hub {
 
     /// 새 상태를 만들어 모든 연결이 같이 쓰게 둔다.
     fn publish(&self, sample: Sample) {
-        let state = state_of(&sample.view, &self.info);
+        let state = state_of(&sample.view, &self.info, self.upkeep.as_deref());
         match serde_json::to_string(&state) {
             Ok(body) => {
                 self.states.send_replace(Some(Arc::new(StateFrame {
@@ -1101,8 +1108,25 @@ fn jog_of(status: &JogStatus) -> ApiJog {
     }
 }
 
-/// 날 값 → API의 상태: 각은 °, 길이는 mm, 끝점과 링크 자리는 여섯 관절을 다 읽었을 때 정기구학으로 낸다.
-fn state_of(view: &View, info: &Info) -> State {
+/// 날 값 → API의 상태: 각은 °, 길이는 mm, 끝점과 링크 자리는 여섯 관절을 다 읽었을 때 정기구학으로 낸다. 기록
+/// 칸과 살필 것은 `upkeep`에서 읽는다 (없으면 기록을 남기지 않는 서버다).
+fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
+    let (records, notices) = upkeep.map_or_else(
+        || {
+            (
+                RecordsStatus {
+                    recording: false,
+                    note: Some("기록을 남기지 않는다".to_owned()),
+                    folder: None,
+                    free_gb: None,
+                    clock_synced: None,
+                    upload: None,
+                },
+                Vec::new(),
+            )
+        },
+        Upkeep::snapshot,
+    );
     let degrees = |v: f64| round(v.to_degrees(), 1e-4);
     let q_deg = view.q.map(|v| v.is_finite().then(|| degrees(v)));
     let target_deg = (view.torque_on && view.targets.iter().all(|v| v.is_finite()))
@@ -1156,6 +1180,8 @@ fn state_of(view: &View, info: &Info) -> State {
         tool: view.tool.clone(),
         note: view.note.clone(),
         kinematics_hash: info.kinematics_hash.clone(),
+        records,
+        notices,
     }
 }
 
@@ -1239,7 +1265,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (loop_side, api_side) = link();
-        let server = thread::spawn(move || run(listener, info(), api_side, records));
+        let server = thread::spawn(move || run(listener, info(), api_side, records, None));
         (loop_side, url(address), server)
     }
 
@@ -1604,7 +1630,7 @@ mod tests {
     #[test]
     fn states_carry_readings_and_hide_what_is_unknown() {
         let info = info();
-        let state = state_of(&view(), &info);
+        let state = state_of(&view(), &info, None);
         assert_eq!(state.q_deg[1], Some(15.0));
         assert_eq!(state.target_deg.map(|t| t[3]), Some(145.0));
         assert_eq!(state.load_percent[0], Some(-12.5));
@@ -1626,7 +1652,10 @@ mod tests {
         unknown.torque_on = false;
         unknown.servos.clear();
         unknown.note = Some("서보가 답하지 않는다".to_owned());
-        let state = state_of(&unknown, &info);
+        let state = state_of(&unknown, &info, None);
+        // 기록을 남기지 않는 서버는 기록 칸에 그 까닭을 싣고 살필 것이 없다
+        assert!(!state.records.recording);
+        assert!(state.notices.is_empty());
         assert_eq!(state.q_deg[2], None);
         assert_eq!(state.q_deg[1], Some(15.0));
         assert!(state.target_deg.is_none());

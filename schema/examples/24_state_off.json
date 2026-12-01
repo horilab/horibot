@@ -58,6 +58,25 @@
     },
     "tool": "평행 그리퍼",
     "note": "서보가 답하지 않는다 (서보 전원?)",
-    "kinematics_hash": "3f9a1c07"
+    "kinematics_hash": "3f9a1c07",
+    "records": {
+      "recording": false,
+      "note": "시계가 맞기를 기다린다 (90초까지): 기록은 폴더를 열면 쓴다",
+      "free_gb": 41.9,
+      "clock_synced": false,
+      "upload": {
+        "last_ms": 1795923480000,
+        "unsent": 1,
+        "oldest_unsent_ms": 1795926120000
+      }
+    },
+    "notices": [
+      {
+        "kind": "unsent_records",
+        "urgency": "info",
+        "detail": "기록 1개를 아직 못 올렸다 (가장 오래된 것 11-30). 올리는 중",
+        "since_ms": 1796010000100
+      }
+    ]
   }
 }

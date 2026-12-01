@@ -6,16 +6,23 @@
 //! - 부팅 인자 `isolcpus=3 irqaffinity=0-2`로 코어 3을 떼어 두고, 클럭 정책은 performance다. 둘 다 파이 처음
 //!   설정(`pi/controller/setup.sh`)이 넣는다.
 //! - 컨트롤러 파이에서는 서비스가 systemd 유닛([`SERVICE_UNIT`])으로 늘 돈다 (0047의 8). 서비스는 systemd에 떴다,
-//!   살아 있다, 지금 흐름을 알리고([`notify`]), 끄기를 마치면 남은 기록을 올리고 파이를 끈다([`upload_records`],
-//!   [`power_off`], sudo 규칙은 처음 설정이 넣는다). 서보 포트를 쓰는 명령은 서비스가 돌고 있으면 돌지 않는다.
+//!   살아 있다, 지금 흐름을 알리고([`notify`]), 끄기를 마치면 남은 기록을 올리고 카메라 파이를 끈 뒤
+//!   ([`upload_records`], [`power_off_camera`]) 파이를 끈다([`power_off`], sudo 규칙은 처음 설정이 넣는다). 서보
+//!   포트를 쓰는 명령은 서비스가 돌고 있으면 돌지 않는다.
+//! - 죽으면(패닉) 그 자리와 역추적을 표준 오류에 남긴다 ([`install_panic_hook`]).
 
+use std::backtrace::Backtrace;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::Local;
+use horibot_api::CameraOff;
 use serde_json::{Value, json};
 
 use crate::rt;
@@ -197,15 +204,10 @@ impl Environment {
         }
     }
 
-    /// 컨트롤러 파이의 설정이 걸렸는지. 시각은 맞지 않아도 돌지만 기록에 표시가 남는다 (0026의 5).
-    pub fn findings(&self) -> Vec<Finding> {
-        let Some(cmdline) = &self.cmdline else {
-            return vec![Finding {
-                name: "실행 환경",
-                ok: false,
-                detail: "리눅스가 아니다 (컨트롤러 파이의 설정을 보지 않는다)".to_owned(),
-            }];
-        };
+    /// 코어 3 떼어 두기: 부팅 인자(`isolcpus=3 irqaffinity=0-2`)가 있고 커널이 코어 3을 떼어 뒀는지. 리눅스가
+    /// 아니면 없다. 서비스는 실물로 뜰 때 이것이 빠졌으면 살필 것에 올린다 (0048의 6).
+    pub fn cores_finding(&self) -> Option<Finding> {
+        let cmdline = self.cmdline.as_ref()?;
         let args: Vec<&str> = cmdline.split_whitespace().collect();
         let missing: Vec<&str> = BOOT_ARGS
             .iter()
@@ -213,7 +215,7 @@ impl Environment {
             .filter(|arg| !args.contains(arg))
             .collect();
         let isolated = self.isolated.as_deref().unwrap_or("");
-        let cores = if !missing.is_empty() {
+        Some(if !missing.is_empty() {
             Finding {
                 name: "코어 3 떼어 두기",
                 ok: false,
@@ -231,6 +233,17 @@ impl Environment {
                 ok: true,
                 detail: BOOT_ARGS.join(" "),
             }
+        })
+    }
+
+    /// 컨트롤러 파이의 설정이 걸렸는지. 시각은 맞지 않아도 돌지만 기록에 표시가 남는다 (0026의 5).
+    pub fn findings(&self) -> Vec<Finding> {
+        let Some(cores) = self.cores_finding() else {
+            return vec![Finding {
+                name: "실행 환경",
+                ok: false,
+                detail: "리눅스가 아니다 (컨트롤러 파이의 설정을 보지 않는다)".to_owned(),
+            }];
         };
         let governor = if self.governors.is_empty() {
             Finding {
@@ -434,8 +447,8 @@ pub fn run_with_limit(command: &mut Command, limit: Duration) -> Result<(), Stri
     }
 }
 
-/// 끄기 때 남은 기록을 올린다 (0047의 2): 업로드 유닛을 띄워 끝나기를 `limit`까지 기다린다 (sudo 규칙). 드라이브
-/// 로그인 전이라 유닛이 돌지 않았으면(조건) 올리지 못한 것이다.
+/// 끄기 때 남은 기록을 올린다 (0047의 2): 업로드 유닛을 띄워 끝나기를 `limit`까지 기다린다 (sudo 규칙). NAS
+/// 연결 전이라 유닛이 돌지 않았으면(조건) 올리지 못한 것이다.
 pub fn upload_records(limit: Duration) -> Result<(), String> {
     run_with_limit(
         Command::new("sudo").args(["-n", SYSTEMCTL, "start", UPLOAD_NOW_UNIT]),
@@ -447,9 +460,7 @@ pub fn upload_records(limit: Duration) -> Result<(), String> {
         .output()
         .map_err(|e| format!("{UPLOAD_NOW_UNIT}의 결과를 읽지 못했다: {e}"))?;
     if String::from_utf8_lossy(&condition.stdout).trim() == "no" {
-        return Err(
-            "드라이브 로그인 전이라 올리지 않았다 (uv run tools/deploy.py login)".to_owned(),
-        );
+        return Err("NAS 연결 전이라 올리지 않았다 (uv run tools/deploy.py login)".to_owned());
     }
     Ok(())
 }
@@ -460,6 +471,311 @@ pub fn power_off() -> Result<(), String> {
         Command::new("sudo").args(["-n", SYSTEMCTL, "poweroff"]),
         Duration::from_secs(30),
     )
+}
+
+// ===== 죽을 때 남기는 것 (0026의 3) =====
+
+/// 죽을 때(패닉) 그 자리(소스 파일과 줄)와 역추적을 표준 오류에 남긴다. 컨트롤러 파이에서는 표준 오류가 systemd
+/// 기록(journald)에 간다. 파이용 실행 파일은 줄 정보를 가져서 역추적에도 소스 줄이 나온다 (레포 Cargo.toml의
+/// `[profile.release]`). 평소에는 아무것도 하지 않는다: 실행 루프가 더 하는 일이 없다.
+pub fn install_panic_hook() {
+    install_panic_hook_with(|text| {
+        let mut stderr = io::stderr().lock();
+        let _ = stderr.write_all(text.as_bytes());
+        let _ = stderr.flush();
+    });
+}
+
+/// 패닉 훅을 건다: 죽은 스레드, 자리(파일:줄:칸), 글, 역추적을 한 덩어리 글로 `write`에 넘긴다 (시험은 모아 본다).
+/// 역추적은 환경 변수(`RUST_BACKTRACE`) 없이도 늘 남긴다: 죽은 서비스는 다시 띄울 때까지 기다려 주지 않는다.
+pub fn install_panic_hook_with(write: impl Fn(&str) + Send + Sync + 'static) {
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = thread::current();
+        let name = thread.name().unwrap_or("이름 없는 스레드");
+        let place = info.location().map_or_else(
+            || "자리를 모른다".to_owned(),
+            |l| format!("{}:{}:{}", l.file(), l.line(), l.column()),
+        );
+        let message = info.payload_as_str().unwrap_or("(글이 아닌 패닉)");
+        let backtrace = Backtrace::force_capture();
+        write(&format!(
+            "{} 죽었다 (패닉): 스레드 '{name}', {place}: {message}\n역추적:\n{backtrace}\n",
+            Local::now().format("%H:%M:%S%.3f")
+        ));
+    }));
+}
+
+// ===== 카메라 파이 끄기 (0026의 7) =====
+
+/// 카메라 파이를 끄는 SSH 클라이언트. 서비스 사용자가 하위 프로세스로 부른다
+pub const SSH: &str = "/usr/bin/ssh";
+/// 이름을 주소로 바꾸는 도구: glibc의 NSS로 `.local` 이름(mDNS)도 찾는다. 컨트롤러는 musl 정적 실행 파일이라
+/// 스스로는 mDNS 이름을 찾지 못한다 (ssh는 glibc라 찾는다)
+pub const GETENT: &str = "/usr/bin/getent";
+/// SSH 포트
+const SSH_PORT: u16 = 22;
+/// ssh가 붙기를 기다리는 시간 [s] (ssh의 ConnectTimeout)
+const SSH_CONNECT_S: u32 = 5;
+/// ssh가 끝나기를 기다리는 상한: 강제 명령은 끄기를 맡기고 바로 끝난다
+const SSH_LIMIT: Duration = Duration::from_secs(20);
+/// 이름 찾기를 기다리는 상한 (없는 이름은 mDNS가 몇 초 묻고 포기한다)
+const RESOLVE_LIMIT: Duration = Duration::from_secs(10);
+/// 끄라고 하기 전에 SSH 포트를 두드려 보는 시간
+const FIRST_KNOCK: Duration = Duration::from_secs(2);
+/// 지켜보는 동안 한 번 두드려 보는 시간이자 두드리는 간격 (그 안에 답이 없으면 답하지 않은 것이다)
+const KNOCK: Duration = Duration::from_secs(1);
+/// SSH 포트가 이만큼 이어서 답하지 않으면 꺼진 것으로 본다. sshd가 먼저 멈춘 뒤에도 커널은 잠깐 돌며 거절(RST)로
+/// 답하므로, 거절은 아직 꺼진 것이 아니다
+const SILENT_FOR: Duration = Duration::from_secs(3);
+/// 꺼진 것을 본 뒤 더 두는 시간 (커널이 마저 끈다)
+const SETTLE: Duration = Duration::from_secs(5);
+/// ssh가 끝난 뒤에도 SSH 포트가 이만큼 내내 열려 있으면 끄라는 명령이 들어가지 않은 것으로 본다 (끄기에서 sshd는
+/// 몇 초 안에 멈춘다)
+const STILL_OPEN: Duration = Duration::from_secs(20);
+
+/// 카메라 파이 (`serve --camera-off`): 끄기만 할 수 있는 열쇠로 붙으면 카메라 파이의 강제 명령이 끈다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CameraPi {
+    /// SSH 대상 `사용자@호스트` (파이: `horilab-poweroff@hori2.local`)
+    pub target: String,
+    /// 끄기만 할 수 있는 열쇠 (서비스 사용자만 읽는다)
+    pub key: PathBuf,
+    /// 카메라 파이의 호스트 키 (모르는 호스트에는 붙지 않는다)
+    pub known_hosts: PathBuf,
+}
+
+impl CameraPi {
+    /// 호스트 (`사용자@` 뒤).
+    pub fn host(&self) -> &str {
+        self.target
+            .rsplit_once('@')
+            .map_or(self.target.as_str(), |(_, host)| host)
+    }
+
+    /// ssh 인자: 명령 없이 붙는다 (카메라 파이의 강제 명령이 끈다). 비밀번호를 묻지 않고, 호스트 키가 known_hosts와
+    /// 다르면 붙지 않는다.
+    pub fn ssh_args(&self) -> Vec<String> {
+        [
+            "-i".to_owned(),
+            self.key.display().to_string(),
+            "-o".to_owned(),
+            "BatchMode=yes".to_owned(),
+            "-o".to_owned(),
+            format!("ConnectTimeout={SSH_CONNECT_S}"),
+            "-o".to_owned(),
+            "StrictHostKeyChecking=yes".to_owned(),
+            "-o".to_owned(),
+            format!("UserKnownHostsFile={}", self.known_hosts.display()),
+            self.target.clone(),
+        ]
+        .into()
+    }
+}
+
+/// SSH 포트를 두드려 본 답.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Port {
+    /// 붙었다 (sshd가 돈다)
+    Open,
+    /// 거절했다 (sshd는 멈췄고 커널은 돈다)
+    Refused,
+    /// 답이 없다 (꺼졌거나 망에 없다)
+    Silent,
+}
+
+fn knock(address: SocketAddr, timeout: Duration) -> Port {
+    match TcpStream::connect_timeout(&address, timeout) {
+        Ok(_) => Port::Open,
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Port::Refused,
+        Err(_) => Port::Silent,
+    }
+}
+
+/// 지켜본 판단.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Waiting,
+    /// 꺼졌다
+    Down,
+    /// 끄는 기미가 없다 (SSH 포트가 내내 열려 있다)
+    StillUp,
+}
+
+/// 끄라고 한 뒤 SSH 포트를 지켜보며 꺼졌는지 가른다.
+#[derive(Debug, Default)]
+struct DownWatch {
+    /// 이어서 답하지 않기 시작한 때 (지켜보기 시작한 뒤)
+    silent_since: Option<Duration>,
+    /// 열려 있지 않은 것을 본 적이 있다 (sshd가 멈췄다: 끄는 중이다)
+    stopping: bool,
+}
+
+impl DownWatch {
+    /// 지켜보기 시작한 뒤 `at`에 두드려 본 답.
+    fn feed(&mut self, at: Duration, port: Port) -> Verdict {
+        match port {
+            Port::Silent => {
+                self.stopping = true;
+                let since = *self.silent_since.get_or_insert(at);
+                if at.saturating_sub(since) >= SILENT_FOR {
+                    Verdict::Down
+                } else {
+                    Verdict::Waiting
+                }
+            }
+            Port::Refused => {
+                self.stopping = true;
+                self.silent_since = None;
+                Verdict::Waiting
+            }
+            Port::Open => {
+                self.silent_since = None;
+                if !self.stopping && at >= STILL_OPEN {
+                    Verdict::StillUp
+                } else {
+                    Verdict::Waiting
+                }
+            }
+        }
+    }
+}
+
+/// 명령을 돌려 `limit` 안에 끝나기를 기다리고 출력을 받는다. 넘으면 그 프로세스를 끝내고 까닭을 낸다. 출력은 짧은
+/// 것만 받는다 (파이프가 차면 기다리다 상한에 걸린다).
+fn output_with_limit(command: &mut Command, limit: Duration) -> Result<Output, String> {
+    let name = format!("{command:?}");
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{name}을 돌리지 못했다: {e}"))?;
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|e| format!("{name}의 출력을 읽지 못했다: {e}"));
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{name}이 {:.0}초 안에 끝나지 않아 멈췄다",
+                    limit.as_secs_f64()
+                ));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(format!("{name}을 기다리지 못했다: {e}")),
+        }
+    }
+}
+
+/// `getent ahostsv4`의 첫 주소 (줄마다 `주소  STREAM 이름`).
+fn parse_getent(text: &str) -> Option<Ipv4Addr> {
+    text.lines()
+        .find_map(|line| line.split_whitespace().next()?.parse().ok())
+}
+
+/// 호스트의 IPv4 주소 ([`GETENT`]: `.local` 이름도 찾는다). 주소를 주면 그대로다.
+fn resolve_v4(host: &str, limit: Duration) -> Result<Ipv4Addr, String> {
+    if let Ok(ip) = host.parse() {
+        return Ok(ip);
+    }
+    let output = output_with_limit(Command::new(GETENT).args(["ahostsv4", host]), limit)?;
+    if !output.status.success() {
+        return Err(format!("이름 {host}을 찾지 못했다"));
+    }
+    parse_getent(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| format!("이름 {host}의 주소를 읽지 못했다"))
+}
+
+/// 글의 마지막 줄 (빈 줄은 건너뛴다).
+fn last_line(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+/// 카메라 파이를 끄고 꺼지기를 `limit`까지 지켜본다 (0026의 7): 결과와 사람이 읽는 글. 이름을 찾지 못하거나 SSH
+/// 포트가 답하지 않으면 바로 닿지 않음이다. 끄라고 한 뒤에는 SSH 포트가 몇 초 이어서 답하지 않을 때 꺼진 것으로
+/// 보고 몇 초 더 둔다. 상한 안에 못 보면 못 봄이다 (부르는 쪽은 그대로 끈다).
+pub fn power_off_camera(camera: &CameraPi, limit: Duration) -> (CameraOff, String) {
+    let deadline = Instant::now() + limit;
+    let host = camera.host();
+    let ip = match resolve_v4(host, RESOLVE_LIMIT.min(limit)) {
+        Ok(ip) => ip,
+        Err(why) => {
+            return (
+                CameraOff::Unreachable,
+                format!("카메라 파이({host})에 닿지 않는다: {why}"),
+            );
+        }
+    };
+    let address = SocketAddr::new(IpAddr::V4(ip), SSH_PORT);
+    match knock(address, FIRST_KNOCK) {
+        Port::Open => {}
+        Port::Refused => {
+            return (
+                CameraOff::Unreachable,
+                format!("카메라 파이({host}, {ip})의 SSH가 연결을 거절했다"),
+            );
+        }
+        Port::Silent => {
+            return (
+                CameraOff::Unreachable,
+                format!("카메라 파이({host}, {ip})가 답하지 않는다 (꺼져 있거나 망에 없다)"),
+            );
+        }
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    let sent = output_with_limit(
+        Command::new(SSH).args(camera.ssh_args()),
+        SSH_LIMIT.min(left),
+    );
+    // 끄라는 명령이 들어가면 sshd가 멈추며 연결이 끊겨 ssh가 실패로 끝날 수 있다: 끝난 모양이 아니라 포트로 가른다
+    let ssh_note = match &sent {
+        Ok(output) if output.status.success() => String::new(),
+        Ok(output) => format!(
+            " (ssh: {})",
+            last_line(&output.stderr).unwrap_or_else(|| output.status.to_string())
+        ),
+        Err(why) => format!(" (ssh: {why})"),
+    };
+    let watching = Instant::now();
+    let mut watch = DownWatch::default();
+    loop {
+        let round = Instant::now();
+        match watch.feed(watching.elapsed(), knock(address, KNOCK)) {
+            Verdict::Down => {
+                thread::sleep(SETTLE.min(deadline.saturating_duration_since(Instant::now())));
+                return (CameraOff::Seen, format!("카메라 파이({host})가 꺼졌다"));
+            }
+            Verdict::StillUp => {
+                return (
+                    CameraOff::NotSeen,
+                    format!(
+                        "카메라 파이({host})가 꺼지지 않는다: 끄라는 명령이 들어가지 않았다{ssh_note}"
+                    ),
+                );
+            }
+            Verdict::Waiting => {}
+        }
+        if Instant::now() + KNOCK >= deadline {
+            return (
+                CameraOff::NotSeen,
+                format!(
+                    "카메라 파이({host})가 {:.0}초 안에 꺼지는 것을 보지 못했다{ssh_note}",
+                    limit.as_secs_f64()
+                ),
+            );
+        }
+        thread::sleep(KNOCK.saturating_sub(round.elapsed()));
+    }
 }
 
 #[cfg(test)]
@@ -533,6 +849,101 @@ mod tests {
         let findings = env.findings();
         assert_eq!(findings.len(), 1);
         assert!(!findings[0].ok);
+    }
+
+    #[test]
+    fn the_service_reads_the_cores_finding_on_its_own() {
+        let missing = pi("console=tty1 isolcpus=3", "3", &["performance"], Some(true));
+        let found = missing.cores_finding().unwrap();
+        assert!(!found.ok);
+        assert_eq!(found.detail, "부팅 인자에 irqaffinity=0-2가 없다");
+        let set_up = pi(
+            "isolcpus=3 irqaffinity=0-2",
+            "3",
+            &["performance"],
+            Some(true),
+        );
+        assert!(set_up.cores_finding().unwrap().ok);
+        // 리눅스가 아니면 보지 않는다
+        let pc = Environment {
+            cmdline: None,
+            ..set_up
+        };
+        assert_eq!(pc.cores_finding(), None);
+    }
+
+    fn camera() -> CameraPi {
+        CameraPi {
+            target: "horilab-poweroff@hori2.local".to_owned(),
+            key: PathBuf::from("/var/lib/horilab/keys/camera-pi-poweroff"),
+            known_hosts: PathBuf::from("/var/lib/horilab/keys/known_hosts"),
+        }
+    }
+
+    #[test]
+    fn the_camera_pi_is_reached_with_the_poweroff_key_and_no_command() {
+        let camera = camera();
+        assert_eq!(camera.host(), "hori2.local");
+        assert_eq!(
+            camera.ssh_args().join(" "),
+            "-i /var/lib/horilab/keys/camera-pi-poweroff -o BatchMode=yes -o ConnectTimeout=5 \
+             -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/horilab/keys/known_hosts \
+             horilab-poweroff@hori2.local"
+        );
+        let bare = CameraPi {
+            target: "hori2.local".to_owned(),
+            ..camera
+        };
+        assert_eq!(bare.host(), "hori2.local");
+    }
+
+    #[test]
+    fn getent_gives_the_first_address() {
+        let text = "192.0.2.12      STREAM hori2.local\n192.0.2.12      DGRAM  \n";
+        assert_eq!(parse_getent(text), Some(Ipv4Addr::new(192, 0, 2, 12)));
+        assert_eq!(parse_getent(""), None);
+        assert_eq!(
+            resolve_v4("192.0.2.7", Duration::from_secs(1)),
+            Ok(Ipv4Addr::new(192, 0, 2, 7))
+        );
+        assert_eq!(
+            last_line(
+                b"Warning: x\nhorilab-poweroff@hori2.local: Permission denied (publickey).\n\n"
+            ),
+            Some("horilab-poweroff@hori2.local: Permission denied (publickey).".to_owned())
+        );
+    }
+
+    /// 초마다 두드린 답을 넣어 판단을 본다.
+    fn watch(ports: &[Port]) -> Vec<Verdict> {
+        let mut watch = DownWatch::default();
+        ports
+            .iter()
+            .enumerate()
+            .map(|(k, port)| watch.feed(Duration::from_secs(k as u64), *port))
+            .collect()
+    }
+
+    #[test]
+    fn the_camera_pi_is_off_after_a_few_silent_seconds_not_at_the_first_refusal() {
+        use Port::{Open, Refused, Silent};
+        use Verdict::{Down, StillUp, Waiting};
+        // sshd가 멈추면 커널이 거절로 답하고, 그 뒤 몇 초 이어서 답이 없으면 꺼졌다
+        assert_eq!(
+            watch(&[Open, Refused, Refused, Silent, Silent, Silent, Silent]),
+            [Waiting, Waiting, Waiting, Waiting, Waiting, Waiting, Down]
+        );
+        // 잠깐 답이 없다 다시 답하면 처음부터 다시 센다
+        assert_eq!(
+            watch(&[Silent, Silent, Refused, Silent, Silent, Silent, Silent]),
+            [Waiting, Waiting, Waiting, Waiting, Waiting, Waiting, Down]
+        );
+        // 거절만 이어지면(커널이 돈다) 꺼진 것이 아니다
+        assert!(watch(&[Refused; 30]).iter().all(|v| *v == Waiting));
+        // 끄는 기미 없이 내내 열려 있으면 끄라는 명령이 들어가지 않았다
+        let open = watch(&[Open; 21]);
+        assert_eq!(open[19], Waiting);
+        assert_eq!(open[20], StillUp);
     }
 
     #[test]

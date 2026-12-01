@@ -1,8 +1,11 @@
 //! 컨트롤러 서비스(docs/decisions/0047-controller-service.md의 만드는 순서 3, 4, 5)를 시뮬레이션 서버에 붙여, 로봇
 //! 모듈과 같은 클라이언트(`horibot-client`)로 하루를 돌린다: 인사 → 응용은 수동 모드에서 움직이지 못함 → 일어나기 →
 //! 직선 이동 → 관절 이동 → 움직이는 중에 연결이 끊기면 보호 정지 → 사람 쪽의 확인 → 쉬러 가기 → 끄기. 끄기는
-//! 컨트롤러 파이처럼 기록을 닫은 뒤 남은 기록을 올리고(가짜) "꺼도 된다"를 알린 뒤 서비스가 끝난다. 끝나면 그
-//! 하루의 기록(MCAP)을 읽고, `tools/run_metrics.py`가 같은 기록을 읽는지 본다.
+//! 컨트롤러 파이처럼 기록을 닫은 뒤 남은 기록을 올리고(가짜) 카메라 파이를 끈 뒤(가짜) "꺼도 된다"를 알리고 서비스가
+//! 끝난다. 끝나면 그 하루의 기록(MCAP)을 읽고, `tools/run_metrics.py`가 같은 기록을 읽는지 본다.
+//!
+//! 시계는 맞지 않는 것으로 둔다 (켠 직후의 파이): 기록은 꺼짐에서 폴더를 열지 않고 기다리다가, 일어나면 바로 이름에
+//! 표시를 달아 연다. 상태의 기록 칸과 살필 것(0048의 6, 8)도 이 하루로 본다.
 
 mod common;
 
@@ -12,19 +15,22 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use common::start_server;
 use horibot_api::{
-    Backend, ClientKind, Event, Frame, Mode, Motion, MoveJoint, MoveLine, Phase, ReplyCode, Safety,
-    StopCause, Target, ToController,
+    Backend, CameraOff, ClientKind, Event, Frame, Mode, Motion, MoveJoint, MoveLine, NoticeKind,
+    Phase, ReplyCode, Safety, State, StopCause, Target, ToController, Urgency,
 };
 use horibot_client::{Error, Finished, Robot};
 use horibot_controller::collision::{self, Fingers, Model};
 use horibot_controller::installation::Installation;
 use horibot_controller::recorder;
-use horibot_controller::service::{Config, PowerOff, RecordsSetup, Service, UPLOAD_LIMIT};
+use horibot_controller::service::{
+    CAMERA_OFF_LIMIT, Config, PowerOff, RecordsSetup, Service, UPLOAD_LIMIT, UpkeepSetup,
+};
 use horibot_controller::settings::{JOINT_NAMES, Settings};
+use horibot_controller::upkeep::Probes;
 use horibot_servo::sim::{SimBus, SimServo};
 use serde_json::Value;
 
@@ -73,6 +79,24 @@ async fn wait_for<T>(robot: &mut Robot, what: &str, found: impl Fn(&Event) -> Op
         .unwrap_or_else(|_| panic!("{what}: {} s 안에 오지 않았다", FLOW.as_secs()))
 }
 
+/// 상태를 읽다가 `found`가 참인 것을 돌려준다.
+async fn state_until(robot: &mut Robot, what: &str, found: impl Fn(&State) -> bool) -> State {
+    let search = async {
+        loop {
+            let at = robot
+                .next_state()
+                .await
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            if found(&at.state) {
+                return at.state.clone();
+            }
+        }
+    };
+    tokio::time::timeout(FLOW, search)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: {} s 안에 오지 않았다", FLOW.as_secs()))
+}
+
 #[test]
 fn the_service_runs_a_day_on_the_simulation() {
     let (_server, address) = start_server();
@@ -92,12 +116,32 @@ fn the_service_runs_a_day_on_the_simulation() {
     let bus = SimBus::connect_at(&address, PERIOD, &sim_servos(&settings), &start).unwrap();
     let dir = data().join("collision");
     let model = Model::load(&dir, &settings, Fingers::Swept).unwrap();
-    let records_root = std::env::temp_dir().join(format!("horibot-serve-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&records_root);
+    let scratch = std::env::temp_dir().join(format!("horibot-serve-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let records_root = scratch.join("records");
+    // 업로드 유닛이 쓰는 파일: 두 시간 전에 시작한 올리기가 마지막 성공이다. 그 뒤 한 시간 전에 바뀐 기록 하나가
+    // 아직 못 올린 것이다
+    let now_s = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let last_ok = scratch.join("upload/last-ok");
+    fs::create_dir_all(last_ok.parent().unwrap()).unwrap();
+    fs::write(&last_ok, format!("{}\n", now_s - 7200)).unwrap();
+    let old = records_root.join("run/2026-11-29_101500_run-hori1/meta.json");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::File::create(&old)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
     // 끄기 뒤의 기록 올리기 (가짜): 받은 상한과, 그때 기록 파일이 닫혀 있었는지(끝의 요약이 있다)를 남긴다
     let upload: Arc<Mutex<Option<(Duration, bool)>>> = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&upload);
     let root = records_root.clone();
+    // 카메라 파이 끄기 (가짜): 올리기 뒤에 받은 상한을 남긴다
+    let camera: Arc<Mutex<Option<(Duration, bool)>>> = Arc::new(Mutex::new(None));
+    let camera_seen = Arc::clone(&camera);
+    let uploaded_before = Arc::clone(&upload);
     let power_off = PowerOff {
         upload: Box::new(move |limit| {
             let folder = fs::read_dir(root.join(recorder::KIND))
@@ -110,6 +154,16 @@ fn the_service_runs_a_day_on_the_simulation() {
             *seen.lock().unwrap() = Some((limit, closed));
             Ok(())
         }),
+        camera: Some(Box::new(move |limit| {
+            let after_upload = uploaded_before.lock().unwrap().is_some();
+            *camera_seen.lock().unwrap() = Some((limit, after_upload));
+            (CameraOff::Seen, "카메라 파이(시험)가 꺼졌다".to_owned())
+        })),
+    };
+    // 켠 직후의 파이처럼 시계가 맞지 않는다. 남은 공간은 넉넉하다
+    let probes = Probes {
+        clock: Arc::new(|| Some(false)),
+        free_space: Arc::new(|_| Some(20_000_000_000)),
     };
     let service = Service::start(Config {
         bus,
@@ -132,6 +186,14 @@ fn the_service_runs_a_day_on_the_simulation() {
             environment: None,
         }),
         power_off: Some(power_off),
+        upkeep: UpkeepSetup {
+            upload_status: Some(last_ok.clone()),
+            boot: None,
+            probes,
+            // 꺼짐에서는 이만큼 기다린다: 그 전에 일어나므로 바로 연다
+            clock_wait: Duration::from_secs(600),
+            scan_every: Duration::from_millis(200),
+        },
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let url = service.url();
@@ -169,6 +231,37 @@ fn the_service_runs_a_day_on_the_simulation() {
             );
         }
         assert!(off.state.tcp.is_some());
+        // 기록 칸: 시계가 맞지 않아 폴더 이름을 짓지 않고 기다린다 (모은 기록은 메모리에 있다). 올리기를 보면 두 시간
+        // 전의 마지막 성공과 그 뒤에 바뀐 기록 하나가 보이고, 그 기록은 살필 것에 "올리는 중"으로 오른다
+        let waiting = state_until(&mut pendant, "시계를 기다리는 기록 칸", |state| {
+            state.records.upload.is_some()
+                && state
+                    .records
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.starts_with("시계가 맞기를 기다린다"))
+        })
+        .await;
+        let records = &waiting.records;
+        assert!(
+            !records.recording && records.folder.is_none(),
+            "{records:?}"
+        );
+        assert_eq!(records.clock_synced, Some(false));
+        assert_eq!(records.free_gb, Some(20.0));
+        let upload = records.upload.as_ref().unwrap();
+        assert_eq!(upload.last_ms, Some((now_s - 7200) * 1000));
+        assert_eq!(upload.unsent, 1);
+        let notices: Vec<(NoticeKind, Urgency)> = waiting
+            .notices
+            .iter()
+            .map(|notice| (notice.kind, notice.urgency))
+            .collect();
+        assert_eq!(notices, [(NoticeKind::UnsentRecords, Urgency::Info)]);
+        assert!(
+            !records_root.join(recorder::KIND).exists(),
+            "꺼짐에서 기다리는 동안은 폴더가 없다"
+        );
 
         // 응용은 수동 모드에서 움직이지 못한다 (조종권은 비었을 때 받는다)
         let app = Robot::connect(&url, ClientKind::RobotModule, "응용")
@@ -201,6 +294,23 @@ fn the_service_runs_a_day_on_the_simulation() {
             _ => None,
         })
         .await;
+        // 팔이 꺼짐을 벗어나면 시계를 기다리지 않고 바로 연다: 시계가 맞지 않아 이름에 표시를 단다
+        let open = state_until(&mut pendant, "기록을 연다", |state| {
+            state.records.recording
+        })
+        .await;
+        let folder = open.records.folder.clone().unwrap();
+        assert!(
+            folder.starts_with("controller/") && folder.contains("-unsynced_serve-"),
+            "{folder}"
+        );
+        assert!(
+            open.notices
+                .iter()
+                .any(|n| n.kind == NoticeKind::Clock && n.urgency == Urgency::Warning),
+            "{:?}",
+            open.notices
+        );
 
         // 직선 이동(끝점을 30 mm 올린다) → 관절 이동(홈 자세)
         let up = tool
@@ -316,8 +426,8 @@ fn the_service_runs_a_day_on_the_simulation() {
         })
         .await;
 
-        // 끄기: 꺼짐에서는 바로 끄는 중이 되고, 기록을 닫아 남은 기록을 올린 뒤 "꺼도 된다"를 알리고, 서비스가
-        // 끝나며 연결을 닫는다
+        // 끄기: 꺼짐에서는 바로 끄는 중이 되고, 기록을 닫아 남은 기록을 올리고 카메라 파이를 끈 뒤 "꺼도 된다"를
+        // 알리고, 서비스가 끝나며 연결을 닫는다
         pendant.command(ToController::Shutdown).await.unwrap();
         wait_for(&mut pendant, "끄기", |event| match event {
             Event::PhaseChanged {
@@ -327,13 +437,27 @@ fn the_service_runs_a_day_on_the_simulation() {
             _ => None,
         })
         .await;
-        let (uploaded, detail) = wait_for(&mut pendant, "꺼도 된다", |event| match event {
-            Event::PowerOff { uploaded, detail } => Some((*uploaded, detail.clone())),
+        let notice = wait_for(&mut pendant, "꺼도 된다", |event| match event {
+            Event::PowerOff { .. } => Some(event.clone()),
             _ => None,
         })
         .await;
+        let Event::PowerOff {
+            uploaded,
+            unsent,
+            camera,
+            detail,
+        } = notice
+        else {
+            unreachable!()
+        };
         assert!(uploaded, "{detail}");
-        assert!(detail.starts_with("꺼도 된다"), "{detail}");
+        // 다 올렸으니 못 올린 기록이 없고, 카메라 파이가 꺼진 것을 봤다
+        assert_eq!((unsent, camera), (Some(0), Some(CameraOff::Seen)));
+        assert!(
+            detail.starts_with("꺼도 된다: 카메라 파이를 껐고"),
+            "{detail}"
+        );
         let closed = tokio::time::timeout(FLOW, async {
             loop {
                 if let Err(error) = pendant.next_event().await {
@@ -361,12 +485,19 @@ fn the_service_runs_a_day_on_the_simulation() {
         Some((UPLOAD_LIMIT, true)),
         "기록을 닫은 뒤에 한 번 올려야 한다"
     );
+    // 카메라 파이는 올린 뒤에 끄고, 상한은 1분이다 (올리기가 짧았다)
+    assert_eq!(
+        *camera.lock().unwrap(),
+        Some((CAMERA_OFF_LIMIT, true)),
+        "남은 기록을 올린 뒤에 카메라 파이를 꺼야 한다"
+    );
     let records = ended.records.expect("기록을 남겨야 한다");
     assert_eq!((records.files, records.dropped), (1, 0));
     assert_eq!(records.error, None);
-    check_records(&records.folder, &installation);
-    check_metrics(&records.folder);
-    fs::remove_dir_all(&records_root).unwrap();
+    let folder = records.folder.expect("기록 폴더가 있어야 한다");
+    check_records(&folder, &installation);
+    check_metrics(&folder);
+    fs::remove_dir_all(&scratch).unwrap();
 }
 
 /// 기록 파일의 메시지: 토픽 → (시각 [ns], JSON) (쓴 차례)
@@ -400,7 +531,8 @@ fn read_metadata(path: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
 /// 하루의 기록: 관절 값(꺼짐은 1초마다, 켜졌으면 박자마다), 구간, 오간 메시지, 설정.
 fn check_records(folder: &Path, installation: &Installation) {
     let name = folder.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.contains("_serve-"), "{name}");
+    // 시계가 맞지 않은 채 열어 날짜시각 뒤에 표시를 달았다
+    assert!(name.contains("-unsynced_serve-"), "{name}");
     assert_eq!(
         folder.parent().unwrap().file_name().unwrap(),
         recorder::KIND
@@ -506,6 +638,8 @@ fn check_records(folder: &Path, installation: &Installation) {
     let metadata = read_metadata(&path);
     assert_eq!(metadata["service"]["backend"], "sim");
     assert!(metadata["service"]["link"].starts_with("시뮬레이션"));
+    assert_eq!(metadata["service"]["clock"], "unsynced");
+    assert!(metadata["service"].contains_key("started"));
     let settings = &metadata["settings"];
     assert!(settings["robot_toml"].contains("[run_loop]"));
     assert_eq!(settings["installation_hash"], installation.fingerprint);

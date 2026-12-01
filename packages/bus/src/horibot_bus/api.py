@@ -679,6 +679,74 @@ class JogMode(StrEnum):
     """
 
 
+class UploadStatus(BaseModel):
+    """
+    기록 올리기 (0026의 5): 업로드 유닛이 남긴 마지막 성공과, 아직 올리지 못한 기록.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    last_ms: Annotated[int | None, Field(ge=0)] = None
+    """
+    마지막으로 올린 때: 성공한 올리기를 시작한 때, 유닉스 시각 [ms]. 아직 한 번도 올리지 못했으면 없다
+    """
+    unsent: Annotated[int, Field(ge=0)]
+    """
+    아직 올리지 못한 기록(`records/<종류>/<세션>/`) 수. 지금 쓰는 기록은 세지 않는다
+    """
+    oldest_unsent_ms: Annotated[int | None, Field(ge=0)] = None
+    """
+    못 올린 기록 가운데 가장 오래된 파일의 때, 유닉스 시각 [ms]. 못 올린 기록이 없으면 없다
+    """
+
+
+class NoticeKind(StrEnum):
+    """
+    살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다.
+    """
+
+    unsent_records = "unsent_records"
+    """
+    아직 올리지 못한 기록이 있다 (올리는 중)
+    """
+    upload_stalled = "upload_stalled"
+    """
+    올리기가 끊겼다: 못 올린 기록이 30분 넘게 그대로다
+    """
+    low_space = "low_space"
+    """
+    기록 폴더의 남은 공간이 모자라다 (5 GB 아래면 기록을 열지 않는다)
+    """
+    clock = "clock"
+    """
+    시계가 시각 서버에 맞지 않았다 (기록 폴더 이름에 표시했다)
+    """
+    boot_config = "boot_config"
+    """
+    부팅 설정이 빠졌다 (코어 3 떼어 두기)
+    """
+
+
+class Urgency(StrEnum):
+    """
+    살필 것의 급한 정도.
+    """
+
+    info = "info"
+    """
+    알아 두기: 지금 손댈 것이 없다 (올리는 중 등)
+    """
+    warning = "warning"
+    """
+    손볼 일: 그대로 두면 기록이나 실행 루프가 조용히 틀어진다
+    """
+    critical = "critical"
+    """
+    바로 손볼 일: 기록을 남기지 못하고 있다
+    """
+
+
 class DoneEvent(BaseModel):
     """
     이동이 끝났다
@@ -800,27 +868,6 @@ class PhaseChangedEvent(BaseModel):
     """
 
 
-class PowerOffEvent(BaseModel):
-    """
-    꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을
-    닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는
-    시뮬레이션에서는 오지 않는다
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    kind: Literal["power_off"] = "power_off"
-    uploaded: bool
-    """
-    남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다
-    """
-    detail: str
-    """
-    사람이 읽는 글
-    """
-
-
 class StopCause(StrEnum):
     """
     보호 정지의 까닭.
@@ -883,6 +930,25 @@ class WarningCause(StrEnum):
     low_voltage = "low_voltage"
     """
     서보 전압이 기준보다 낮다
+    """
+
+
+class CameraOff(StrEnum):
+    """
+    끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7).
+    """
+
+    seen = "seen"
+    """
+    끄라고 한 뒤 꺼진 것을 봤다 (SSH 포트가 몇 초 동안 답하지 않았다)
+    """
+    not_seen = "not_seen"
+    """
+    꺼진 것을 상한 안에 보지 못했다 (끄라는 명령이 들어가지 않았거나 늦게 꺼진다)
+    """
+    unreachable = "unreachable"
+    """
+    처음부터 닿지 않았다 (이름을 찾지 못했거나 SSH 포트가 답하지 않았다): 이미 꺼져 있었을 수 있다
     """
 
 
@@ -1217,6 +1283,61 @@ class JogStatus(BaseModel):
     """
 
 
+class RecordsStatus(BaseModel):
+    """
+    기록 칸 (0048의 8, 0026의 5): 서비스의 기록을 쓰고 있는지와 기록 폴더의 남은 공간, 기록 올리기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    recording: bool
+    """
+    기록 파일을 쓰고 있다
+    """
+    note: str | None = None
+    """
+    쓰지 않는 까닭 (시계를 기다린다, 남은 공간이 모자라다, 쓰지 못했다). 쓰고 있으면 없다
+    """
+    folder: str | None = None
+    """
+    이 서비스의 기록 폴더: 기록의 뿌리(`records/`) 아래 경로 (예: `controller/2026-12-01_093012_serve-hori1`).
+    아직 열지 않았으면 없다
+    """
+    free_gb: float | None = None
+    """
+    기록 폴더가 있는 파일 시스템의 남은 공간 [GB] (10^9 바이트). 가끔 다시 잰다. 재지 못하면 없다
+    """
+    clock_synced: bool | None = None
+    """
+    시계가 시각 서버에 맞았다. 모르면 없다 (리눅스가 아니다)
+    """
+    upload: UploadStatus | None = None
+    """
+    기록 올리기. 올리기를 보지 않으면 없다 (PC 시뮬레이션)
+    """
+
+
+class Notice(BaseModel):
+    """
+    살필 것 하나 (0048의 6): 손볼 일이나 알아 둘 일. 그 일이 풀리면 목록에서 빠진다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: NoticeKind
+    urgency: Urgency
+    detail: str
+    """
+    사람이 읽는 글: 무슨 일인지와 할 일
+    """
+    since_ms: Annotated[int, Field(ge=0)]
+    """
+    생긴 때: 유닉스 시각 [ms] (컨트롤러가 도는 컴퓨터의 벽시계)
+    """
+
+
 class ProtectiveStopEvent(BaseModel):
     """
     보호 정지: 감속해 서서 버틴다. 조종권은 컨트롤러로 돌아가고, 사람 확인 뒤에 다시 받는다
@@ -1270,6 +1391,35 @@ class WarningEvent(BaseModel):
     joint: Annotated[int | None, Field(ge=0, le=255)] = None
     """
     관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+    """
+    detail: str
+    """
+    사람이 읽는 글
+    """
+
+
+class PowerOffEvent(BaseModel):
+    """
+    꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을
+    닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는
+    시뮬레이션에서는 오지 않는다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["power_off"] = "power_off"
+    uploaded: bool
+    """
+    남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다
+    """
+    unsent: Annotated[int | None, Field(ge=0)] = None
+    """
+    아직 올리지 못한 기록 수 (다 올렸으면 0). 올리기를 보지 않으면 없다
+    """
+    camera: CameraOff | None = None
+    """
+    카메라 파이를 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 없다
     """
     detail: str
     """
@@ -1573,6 +1723,14 @@ class State(BaseModel):
     """
     링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)
     """
+    records: RecordsStatus
+    """
+    기록: 남기는지, 남은 공간, 올리기 (0048의 8)
+    """
+    notices: list[Notice]
+    """
+    살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
+    """
 
 
 class MoveJointMsg(BaseModel):
@@ -1678,5 +1836,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.3"
+API_VERSION = "0.4"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
