@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use horibot_controller::collision::{Contact, Fingers, Model, WINDOW_MM};
+use horibot_controller::collision::{self, Contact, Fingers, WINDOW_MM};
 use horibot_controller::settings::Settings;
 use serde::Deserialize;
 
@@ -55,7 +55,7 @@ fn main() -> Result<(), String> {
     )?;
     let t = Instant::now();
     // 설계 형상(메시)과 견주므로 손가락은 메시와 같은 닫은 자리에 둔다
-    let model = Model::load(Path::new("data/collision"), &settings, Fingers::At(0.0))?;
+    let model = collision::load(Path::new("data/collision"), &settings, Fingers::At(0.0))?;
     println!(
         "부품 {}, 읽기 {:.2} s, 자세 {}, 여유 {} mm",
         model.len(),

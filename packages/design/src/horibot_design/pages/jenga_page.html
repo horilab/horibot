@@ -357,6 +357,7 @@ const DATA = __DATA__;
     white: new THREE.MeshStandardMaterial({ color: lin('#f1f0ea'), roughness: 0.6, flatShading: true }),
     gauge: new THREE.MeshStandardMaterial({ color: lin('#8d9399'), roughness: 0.35, metalness: 0.45 }),
     clamp: new THREE.MeshStandardMaterial({ color: lin('#e07a2e'), roughness: 0.7, transparent: true, opacity: 0.28, depthWrite: false }),
+    ok: new THREE.MeshStandardMaterial({ color: lin('#2e9e5b'), roughness: 0.7, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }),
   };
   const edgeWhite = new THREE.LineBasicMaterial({ color: lin('#8f948f'), transparent: true, opacity: 0.4 });
   const edgeBlock = new THREE.LineBasicMaterial({ color: lin('#7d7a70'), transparent: true, opacity: 0.75 });
@@ -505,7 +506,7 @@ const DATA = __DATA__;
     g.setIndex(e.i);
     g.computeVertexNormals();
     const mat = M[e.c] || M.gauge;
-    const m = add(R, g, mat, { edges: e.c === 'white' ? edgeBlock : null, cast: e.c !== 'clamp' });
+    const m = add(R, g, mat, { edges: e.c === 'white' ? edgeBlock : null, cast: e.c !== 'clamp' && e.c !== 'ok' });
     m.visible = false;
     extras[k] = m;
   }
@@ -529,6 +530,8 @@ const DATA = __DATA__;
   tag(R, DATA.tower.x, DATA.tower.y + DATA.tower.half, 300, '젠가 탑 (15층)').cond = () => !!cur && cur.tower.length > 0;
   tag(R, DATA.pick.x[1], (DATA.pick.y[0] + DATA.pick.y[1]) / 2, 1, '집는 자리 (홈이 위로)');
   tag(R, D.wall, -200, 360, '벽');
+  // Scene labels (dimensions, where to put things): shown only in their scene.
+  for (const s of DATA.scenes) for (const t of s.tags || []) tag(R, t.p[0], t.p[1], t.p[2], t.t).cond = () => cur === s;
 
   // D405 field of view: a wedge from the lens along the optical axis, 84° wide along the baseline, 58° across.
   const FOV_LEN = 170;

@@ -1,0 +1,21 @@
+[package]
+name = "horibot-robot-module"
+description = "로봇 모듈 (docs/decisions/0046-software-foundation.md): 지금은 장면(바깥 물체)과 길 찾기, 순서 파일의 길을 PC에서 찾고 검사하는 명령"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+horibot-collision = { version = "0.1.0", path = "../collision" }
+horibot-kinematics = { version = "0.1.0", path = "../kinematics" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# 시험에서 볼록 조각의 꼭짓점을 만든다 (부딪힘 검사와 같은 판)
+parry3d = "0.28.0"

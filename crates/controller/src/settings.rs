@@ -106,38 +106,9 @@ fn jog_row([linear, rotation, joint]: [f64; 3]) -> [f64; 3] {
 /// 정밀 조그의 한 걸음이 받는 가장 큰 값 [mm, °, °]: 적은 값이 틀려 한 번에 크게 뛰지 않게 좁게 둔다
 const JOG_STEP_CAPS: [f64; 3] = [20.0, 10.0, 5.0];
 
-/// 부딪힘 검사의 기준 (docs/decisions/0041-collision-checking.md).
-#[derive(Debug, Clone, PartialEq)]
-pub struct CollisionSettings {
-    /// 여유 [mm]: 검사하는 짝이나 안전 평면이 이보다 가까운 자세는 막는다
-    pub margin_mm: f64,
-    /// 안전 평면 (베이스 좌표계). 설치 설정에 있다 ([`Settings::install`]). 달기 전에는 없다
-    pub planes: Vec<SafetyPlane>,
-    /// 쉬는 자세에서 받침에 앉는 닿음 (0037)
-    pub rest_contact: Option<RestContact>,
-}
-
-/// 안전 평면: 팔과 도구는 `normal · x ≥ offset_mm` 쪽에 있어야 한다 (0023).
-#[derive(Debug, Clone, PartialEq)]
-pub struct SafetyPlane {
-    pub name: String,
-    /// 팔이 있는 쪽을 보는 단위 벡터 (베이스 좌표계)
-    pub normal: [f64; 3],
-    /// [mm]
-    pub offset_mm: f64,
-}
-
-/// 쉬는 자세의 닿음: 두 묶음(형상 자료의 group)의 짝은, 두 링크 사이의 관절이 쉬는 자세(이름 붙은 자세 rest)와
-/// `to`(쉬는 자세 위)를 잇는 곧은 길에서 `within` 안일 때만 보지 않는다. 앉고 떠나는 길에서만 닿음을 허락한다:
-/// 쉬는 자세 둘레 몇 도를 통째로 봐주면, 쉬는 자세에서 곧게 다른 데로 가며 받침을 긁는 길도 지나간다 (0041).
-#[derive(Debug, Clone, PartialEq)]
-pub struct RestContact {
-    pub groups: [String; 2],
-    /// 쉬는 자세 위의 이름 붙은 자세
-    pub to: String,
-    /// [rad]
-    pub within: f64,
-}
+/// 부딪힘 검사의 기준(여유, 안전 평면, 쉬는 자세의 닿음)은 검사 크레이트의 타입이다 (0041, 0046의 7). 안전 평면은
+/// 설치 설정에 있다 ([`Settings::install`])
+pub use horibot_collision::{CollisionSettings, RestContact, SafetyPlane};
 
 /// 그리퍼 (0030, 0032). 서보는 관절처럼 다룬다: 관절 각은 손가락이 맞닿은 자리(영점)에서 돈 각이고, 소프트
 /// 한계는 0 ~ 다 벌림, 토크 한도는 쥐는 힘이다. 열림 폭은 피니언으로 바꾼다.

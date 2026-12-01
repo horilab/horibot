@@ -15,20 +15,20 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 # 메시지 타입의 원본 (docs/decisions/0044-controller-structure.md의 2): 동작 층이 명령, 답, 이벤트를 그대로 쓴다
 horibot-api = { version = "0.1.0", path = "../api" }
+# 부딪힘 검사와 기구학 (0041, 0033): 로봇 모듈과 같이 쓰려고 뗀 크레이트다 (0046의 7)
+horibot-collision = { version = "0.1.0", path = "../collision" }
+horibot-kinematics = { version = "0.1.0", path = "../kinematics" }
 horibot-servo = { version = "0.1.0", path = "../servo" }
 # HTTPS의 받는 쪽 (0047의 10, 0048의 7): axum이 쓰는 hyper 위에 직접 짠다 (연결 맺기를 연결마다 따로, 시간 제한)
 hyper = { version = "1.13.0", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service"] }
 # 서비스의 기록 (0047의 6, 10): 덩어리마다 zstd로 압축한다. lz4는 쓰지 않는다
 mcap = { version = "0.26.0", default-features = false, features = ["zstd"] }
-parry3d = "0.28.0"
 rsruckig = "3.0.1"
 # HTTPS (0047의 10): 암호는 aws-lc-rs. 공급자는 코드에서 직접 넘긴다 (워크스페이스의 bench가 ring도 켠다)
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# 설정 지문 (docs/decisions/0047-controller-service.md의 10): Python hashlib과 같은 SHA-256
-sha2 = "0.11.1"
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
 # API 서버의 실행기 (0047의 10): API 스레드 하나에서 돈다
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }

@@ -21,7 +21,6 @@ use std::path::{Path, PathBuf};
 
 use horibot_api::CameraInfo;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::settings::SafetyPlane;
 #[cfg(doc)]
@@ -75,8 +74,7 @@ pub fn default_path(robot_settings: &Path) -> PathBuf {
 
 /// 내용의 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리 (16진수). 같은 내용이면 어느 PC에서 읽어도 같다.
 pub fn fingerprint(text: &str) -> String {
-    let digest = Sha256::digest(text.replace("\r\n", "\n").as_bytes());
-    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+    horibot_kinematics::short_hash(text)
 }
 
 /// 카메라 파이 이름: 주소의 맨 앞 이름(`hori2.home.…`)에 그대로 쓰므로 소문자, 숫자, `-`만 받고 63자 안이며

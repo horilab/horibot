@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use horibot_controller::collision::{Fingers, Model, WINDOW_MM};
+use horibot_controller::collision::{self, Fingers, Model, WINDOW_MM};
 use horibot_controller::runner::Script;
 use horibot_controller::settings::Settings;
 
@@ -17,7 +17,7 @@ fn load() -> (Settings, Model) {
         &data().join("installation.toml"),
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let model = Model::load(&data().join("collision"), &settings, Fingers::Swept)
+    let model = collision::load(&data().join("collision"), &settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"));
     (settings, model)
 }

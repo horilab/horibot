@@ -8,10 +8,11 @@
 손가락 열림 폭, 움직이는 블록의 자리(베이스 좌표 행렬이거나, 그리퍼가 문 채면 c = True)가 있다. 문 블록은 장면의
 rel(플랜지 좌표에서 본 블록 행렬)로 플랜지를 따라간다. 무는 단계와 놓는 단계는 관절 각이 같아서 블록이 튀지 않는다.
 
-앞의 세 장면은 확인받을 제안이다: 블록 모양(양 끝면에만 펜으로 칠할 세로 홈)과, 정밀도 재기(0012)에 그대로 쓸 옛 관절
-시험대의 게이지 받침(parts/joint_test.gauge_bracket, studies/jenga.py의 old_gauge_spot). 받침, 클램프 자리, 게이지는
-extras에 베이스 좌표의 삼각형으로 넣고, 장면의 extra(늘 보임)와 단계의 x(그 단계에만 보임: 눌린 바늘과 안 눌린
-바늘)로 보인다. 장면의 cam은 "가까이" 시점의 카메라 자리다.
+앞의 장면들은 확인받을 제안이다: 블록 모양(양 끝면에만 펜으로 칠할 세로 홈)과, 정밀도 재기(0012)에 그대로 쓸 옛 관절
+시험대의 게이지 받침(parts/joint_test.gauge_bracket, studies/jenga.py의 old_gauge_spot): 놓는 자리(줄기가 들 띠와
+잰 거리, studies/precision.py의 PLACE_TOL)와 팔 모양 둘. 받침, 클램프 자리, 게이지는 extras에 베이스 좌표의
+삼각형으로 넣고, 장면의 extra(늘 보임)와 단계의 x(그 단계에만 보임: 눌린 바늘과 안 눌린 바늘)로 보인다. 장면의
+tags는 그 장면에만 보이는 이름표, cam은 "가까이" 시점의 카메라 자리다.
 
     uv run python -m horibot_design.pages.jenga_page          # build/pages/jenga.html
 """
@@ -31,6 +32,7 @@ from horibot_design.parts import joint_test as jt
 from horibot_design.parts.shapes import box, solid
 from horibot_design.statics import frame_poses
 from horibot_design.studies import jenga as jg
+from horibot_design.studies import precision as pr
 from horibot_design.studies import ur_arm
 from horibot_design.studies import ur_compare as uc
 from horibot_design.studies.packaging import DEG, MM, Z
@@ -361,21 +363,122 @@ def block_scene() -> dict:
     }
 
 
-def _old_clamp() -> Compound:
-    """옛 게이지 받침의 발을 무는 플라스틱 C 클램프 자리 (받침 좌표, 어림 상자): 위 턱과, 책상 가장자리 밖의 등."""
-    z0, z1 = jt.GAUGE_CLAMP_FOOT_PAD[1] - 15.0, jt.GAUGE_CLAMP_FOOT_PAD[1] + 15.0
-    foot_top = jt.X_DESK + jt.GAUGE_FOOT_T
-    jaw = box(
-        foot_top, foot_top + 22.0, jt.EDGE_Y - 15.0, jt.GAUGE_CLAMP_FOOT_PAD[0] + 15.0, z0, z1
-    )
-    back = box(jt.X_DESK - 60.0, foot_top + 22.0, jt.EDGE_Y - 30.0, jt.EDGE_Y - 15.0, z0, z1)
-    return solid(jaw + back)
+def _bar(y0: float, y1: float, z: float, x: float) -> Compound:
+    """책상 앞면 위의 치수선: y0 ~ y1, 높이 z, 끝마다 세로 눈금."""
+    lo, hi = min(y0, y1), max(y0, y1)
+    line = box(x, x + 1.2, lo, hi, z - 0.7, z + 0.7)
+    for y in (lo, hi):
+        line += box(x, x + 1.2, y - 0.7, y + 0.7, z - 6.0, z + 6.0)
+    return solid(line)
+
+
+def placement_scene(spot: jg.OldGaugeSpot, fixed: list[str]) -> tuple[dict, dict[str, dict]]:
+    """게이지 받침과 기둥을 놓는 자리 (0012): 캘리퍼스로 잴 거리(studies/precision.py의 feet: 받침에 가까운 책상 옆
+    끝 → 받침 발 옆면, 받침 발 → 기둥 발), 받침 발 옆면이 들어야 할 띠(±PLACE_TOL), 렌즈 끝에서 눈금판까지. 두 발의
+    앞 끝은 책상 앞 가장자리에 맞춘다. 팔은 쉬는 자세에서 순서의 길(찾은 길의 경유 자세)로 처음 누르기 전 멈춤(밑)까지
+    간다."""
+    x, y = spot.axis_xy
+    edge, corner = jg.DESK_X[1], jg.DESK_Y[1]
+    tol = pr.PLACE_TOL
+    tip = pr.lens_tip()
+    face_y = y - pr.DIAL_DEPTH / 2
+    feet = pr.feet()
+    (bracket_lo, bracket_hi), (tower_lo, tower_hi) = feet.bracket, feet.tower
+    to_bracket, to_tower = feet.to_bracket, feet.to_tower
+    back = x - 44.0
+    meshes = {
+        "place-band": {
+            **_mesh(
+                solid(
+                    box(back, edge + 1.0, bracket_hi - tol, bracket_hi + tol, 0.0, 14.0)
+                    + box(edge, edge + 1.0, bracket_hi - tol, bracket_hi + tol, -40.0, 0.0)
+                )
+            ),
+            "c": "ok",
+        },
+        "place-dims": {
+            **_mesh(
+                solid(
+                    _bar(bracket_hi, corner, -31.0, edge + 0.3)
+                    + _bar(tower_hi, bracket_lo, -10.0, edge + 0.3)
+                    + box(x - 0.5, x + 0.5, tip[1], face_y, pr.DIAL_Z - 0.5, pr.DIAL_Z + 0.5)
+                )
+            ),
+            "c": "ink",
+        },
+    }
+    paths = pr.planned()["paths"]
+    way = [
+        *paths["쉬는 자세 → 홈"],
+        *paths["① 홈 → 먼 자세"][1:],
+        *paths["① 먼 자세 → 들어옴"][1:],
+        *paths["① 들어옴 → 밑"][1:],
+    ]
+    steps = [
+        _step(way[0], 0.0, None, False, "놓을 때: 팔은 쉬는 자세 (손가락은 닫음)"),
+        *(
+            _step(
+                q, 0.0, None, False, f"순서의 길 {k + 1}/{len(way) - 2}: 받침·기둥·카메라를 비켜 감"
+            )
+            for k, q in enumerate(way[1:-1])
+        ),
+        _step(
+            way[-1], 0.0, None, False, "처음 누르기 전 멈춤: 바늘 끝이 그리퍼 윗면 가운데 3 mm 위"
+        ),
+    ]
+    tags = [
+        {
+            "p": _r([edge + 2.0, corner - 25.0, -31.0], 1),
+            "t": f"책상 옆 끝 ↔ 받침 발 {to_bracket:.0f} mm",
+        },
+        {
+            "p": _r([edge + 2.0, (tower_hi + bracket_lo) / 2, -10.0], 1),
+            "t": f"받침 발 ↔ 기둥 발 {to_tower:.0f} mm",
+        },
+        {
+            "p": _r([edge + 1.0, bracket_hi, 14.0], 1),
+            "t": f"받침 발 옆면: 초록 띠 안 ({to_bracket - tol:.0f} ~ {to_bracket + tol:.0f} mm)",
+        },
+        {
+            "p": _r([x, (tip[1] + face_y) / 2, pr.DIAL_Z + 1.0], 1),
+            "t": f"렌즈 끝 ↔ 눈금판 {face_y - tip[1]:.0f} mm",
+        },
+        {
+            "p": _r([edge, (tower_lo + tower_hi) / 2, 4.0], 1),
+            "t": "두 발의 앞 끝 = 책상 앞 가장자리",
+        },
+    ]
+    scene = {
+        "key": "gauge-place",
+        "title": "게이지 받침과 기둥: 놓는 자리",
+        "text": "캘리퍼스로 잴 거리예요. 받침과 기둥은 둘 다 발의 앞 끝을 책상 앞 가장자리에 맞춰요. 받침은 받침에 "
+        f"가까운 책상 옆 끝에서 받침 발 옆면까지 {to_bracket:.0f} mm예요. 초록 띠 안({to_bracket - tol:.0f} ~ "
+        f"{to_bracket + tol:.0f} mm)이면 돼요: 띠 안 어디에 놓아도 바늘이 같은 높이의 평평한 면을 눌러요. 기둥은 "
+        f"받침 발에서 기둥 발까지 {to_tower:.0f} mm 떨어뜨려요: 렌즈 끝에서 눈금판까지 {face_y - tip[1]:.0f} mm가 "
+        "되고, 팔이 쉬는 자세에서 J2만 세워 일어날 때 손가락이 기둥을 비켜 가요. 초점은 렌즈를 돌려 맞춰요. 놓은 뒤 "
+        "두 거리를 재서 알려 주세요: 놓인 자리로 길을 다시 찾아, 팔이 받침·게이지·기둥·카메라·바늘과 "
+        f"{pr.MARGIN:g} mm 넘게 떨어져 지나가게 해요. 처음 누르기 전에 팔이 바늘 끝 3 mm 밑에 멈추면, 바늘이 그리퍼 "
+        "윗면 가운데 위에 오는지 봐요.",
+        "tower": [],
+        "loose": [],
+        "steps": steps,
+        "rel": None,
+        "view": "near",
+        "extra": [*fixed, *meshes],
+        "tags": tags,
+        "cam": {
+            "pos": _r(np.array([edge + 650.0, y + 10.0, 520.0]), 1),
+            "target": _r(np.array([edge - 55.0, y - 20.0, 105.0]), 1),
+        },
+    }
+    return scene, meshes
 
 
 def gauge_scenes(t: jg.Tower) -> tuple[list[dict], dict[str, dict]]:
     """다이얼 게이지 받침 장면 둘 (0012)과 그 형상: 옛 관절 시험대의 받침을 그대로 쓴다. 재는 동안 탑은 치운다."""
     scenes_out: list[dict] = []
     meshes: dict[str, dict] = {}
+    place: dict | None = None
     bracket = jt.gauge_bracket()
     titles = ("게이지 받침: 팔 모양 ①", "게이지 받침: 팔 모양 ②")
     caps = {
@@ -388,14 +491,28 @@ def gauge_scenes(t: jg.Tower) -> tuple[list[dict], dict[str, dict]]:
         if spot is None:
             raise RuntimeError(f"젠가 페이지의 자세를 풀지 못했다: 게이지 {edge} {elbow}")
         meshes[f"stand-{edge}"] = {**_mesh(spot.place(bracket)), "c": "white"}
-        meshes[f"clamp-{edge}"] = {**_mesh(spot.place(_old_clamp())), "c": "clamp"}
+        meshes[f"clamp-{edge}"] = {**_mesh(spot.place(pr.bracket_clamp())), "c": "clamp"}
+        # 다이얼 게이지: 눈금판이 로봇 오른쪽(카메라 쪽)을 본다 (studies/precision)
+        colors = {"몸통": "gauge", "눈금 면": "white", "긴 바늘": "ink", "줄기": "metal"}
         for pressed, tag in ((0.0, "free"), (5.0, "pressed")):
-            for k, v in spot.gauge(pressed).items():
+            for k, v in pr.gauge(pressed).items():
                 if k != "바늘" and tag == "free":
-                    meshes[f"gauge-{edge}-{k}"] = {**_mesh(v), "c": "gauge"}
+                    meshes[f"gauge-{edge}-{k}"] = {**_mesh(v), "c": colors[k]}
                 elif k == "바늘":
                     meshes[f"needle-{edge}-{tag}"] = {**_mesh(v), "c": "metal"}
-        fixed = [f"stand-{edge}", f"clamp-{edge}", f"gauge-{edge}-줄기", f"gauge-{edge}-눈금판"]
+        # 셀 카메라: 받침을 모니터에서 들어 게이지 기둥 위에 끼워 눈금판을 찍는다
+        rig = {k: v for k, v in pr.rig().items() if k != "카메라"}
+        for k, v in rig.items():
+            meshes[f"cam-{k}"] = {**_mesh(v), "c": "clamp" if k == "클램프" else "white"}
+        piece_colors = {"기판": "servo", "렌즈": "lens", "선 단자": "white"}
+        for k, v in pr.rig_camera_pieces().items():
+            meshes[f"cam-{k}"] = {**_mesh(v), "c": piece_colors[k]}
+        fixed = [
+            f"stand-{edge}",
+            f"clamp-{edge}",
+            *(f"gauge-{edge}-{k}" for k in colors),
+            *(f"cam-{k}" for k in (*rig, *piece_colors)),
+        ]
         steps = []
         for pose, q in spot.poses.items():
             st = _step(q, 0.0, None, False, caps.get(pose, pose))
@@ -404,6 +521,9 @@ def gauge_scenes(t: jg.Tower) -> tuple[list[dict], dict[str, dict]]:
         x, y = spot.axis_xy
         h = jg.arm(0.0, 0.0)
         load = max(float(h.torque(q)[1:].max()) for q in spot.poses.values())
+        cam_gap = min(pr.arm_gaps(q, pr.rig())[0] for q in spot.poses.values())
+        tip = pr.lens_tip()
+        working = y - pr.DIAL_DEPTH / 2 - tip[1]
         scenes_out.append(
             {
                 "key": f"gauge-{n + 1}",
@@ -413,8 +533,11 @@ def gauge_scenes(t: jg.Tower) -> tuple[list[dict], dict[str, dict]]:
                 "상자가 클램프 자리, 어림). 같은 바늘 자리를 팔꿈치를 꺾는 쪽이 다른 두 팔 모양으로 눌러, 그리퍼 몸통 "
                 f"윗면의 높이가 몇 번 돌아와도 같은지 다이얼 게이지로 30번씩 재요. 서보 힘은 정격의 {load:.2f}배로, 탑을 "
                 "미는 자세 가운데 무거운 쪽과 비슷해요. 게이지를 세로 집게에 끝까지 꽂고 M3 × 10 나사로 잡으면, 8층 "
-                "블록을 미는 높이에서 바늘이 5 mm 눌려요. 회색 원통은 게이지 눈금판이 돌아가도 차지할 자리예요. 잴 때는 "
-                "손가락을 닫고, 탑은 치워요.",
+                "블록을 미는 높이에서 바늘이 5 mm 눌려요. 눈금판은 로봇 오른쪽을 보게 돌려 꽂아요. 셀 카메라 받침을 "
+                "모니터에서 들어 게이지 기둥 위에 끼우면 카메라가 눈금판 가운데 높이에서 "
+                f"{working:.0f} mm 앞에서 곧게 봐요. 기둥 발은 남은 플라스틱 클램프로 책상 앞 가장자리에 물어요. 팔은 "
+                f"게이지 왼쪽에서 들어와서 기둥·카메라와 {cam_gap:.0f} mm 넘게 떨어져요. 잴 때는 손가락을 닫고, 탑은 "
+                "치워요.",
                 "tower": [],
                 "loose": [],
                 "steps": steps,
@@ -427,6 +550,12 @@ def gauge_scenes(t: jg.Tower) -> tuple[list[dict], dict[str, dict]]:
                 },
             }
         )
+        if n == 0:
+            place, place_meshes = placement_scene(spot, [*fixed, f"needle-{edge}-free"])
+            meshes.update(place_meshes)
+    if place is None:
+        raise RuntimeError("게이지 받침을 놓는 장면을 만들지 못했다")
+    scenes_out.insert(0, place)
     return scenes_out, meshes
 
 

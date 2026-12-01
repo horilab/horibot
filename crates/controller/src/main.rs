@@ -66,6 +66,9 @@ const USAGE: &str = "\
 
 명령:
   settings            로봇 설정과 설치 설정을 읽어 검사하고 보여 준다
+  model               로봇 모델 파일(JSON)을 쓴다: 기구학, 도구 끝점, 관절 한계, 이름 붙은 자세, 부딪힘 검사의
+                      기준. PC의 로봇 모듈(길 찾기)과 카메라 캘리브레이션 모듈이 읽는다 (0046). --out이 없으면
+                      화면에 낸다. 서보에 닿지 않는다
   ports               이 컴퓨터의 시리얼 포트를 보여 준다
   apply               값 적용: 서보의 EEPROM을 로봇 설정과 견주어 다른 칸을 보여 주고,
                       --yes가 있으면 쓴다. 토크가 꺼져 있어야 하고, 서보는 움직이지 않는다
@@ -121,6 +124,7 @@ const USAGE: &str = "\
   --records <폴더>    기록 폴더. 기본 records (그 아래 servo/, run/에 쓴다)
   --direction <1|-1>  영점을 잴 때 방향을 재지 않고 이 값을 쓴다 (zero)
   --script <파일>     시험 순서 (run). 쓰는 법은 crates/controller/src/runner.rs
+  --out <파일>        쓸 파일 (model)
   --sim <주소>        서보 대신 시뮬레이션 서버에 붙는다 (run, serve, 예: 127.0.0.1:5600)
   --no-realtime       리눅스에서도 실행 루프를 보통 스레드로 돌린다 (run, timing, serve. 실시간 설정이 안 걸릴
                       때만)
@@ -170,6 +174,7 @@ const LOOP_PERIOD: Duration = Duration::from_millis(10);
 #[derive(Debug, PartialEq)]
 enum Command {
     Settings,
+    Model,
     Ports,
     Apply,
     Check,
@@ -196,6 +201,8 @@ struct Options {
     records: PathBuf,
     direction: Option<Direction>,
     script: Option<PathBuf>,
+    /// 쓸 파일 (model)
+    out: Option<PathBuf>,
     sim: Option<String>,
     no_realtime: bool,
     no_collision: bool,
@@ -273,6 +280,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         records: PathBuf::from("records"),
         direction: None,
         script: None,
+        out: None,
         sim: None,
         no_realtime: false,
         no_collision: false,
@@ -351,6 +359,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                     args.next().ok_or("--script 뒤에 파일이 없다")?,
                 ))
             }
+            "--out" => {
+                options.out = Some(PathBuf::from(args.next().ok_or("--out 뒤에 파일이 없다")?))
+            }
             "--sim" => options.sim = Some(args.next().ok_or("--sim 뒤에 주소가 없다")?),
             "--no-realtime" => options.no_realtime = true,
             "--no-collision" => options.no_collision = true,
@@ -423,6 +434,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             name if command.is_none() && !name.starts_with('-') => {
                 command = Some(match name {
                     "settings" => Command::Settings,
+                    "model" => Command::Model,
                     "ports" => Command::Ports,
                     "apply" => Command::Apply,
                     "check" => Command::Check,
@@ -543,6 +555,7 @@ fn main() -> ExitCode {
     };
     let result = match options.command {
         Command::Settings => show_settings(&options),
+        Command::Model => write_model(&options),
         Command::Ports => show_ports(),
         Command::Apply => apply(&options),
         Command::Check => run_check(&options),
@@ -574,6 +587,44 @@ fn show_settings(options: &Options) -> Result<(), String> {
         installation.fingerprint
     );
     print!("{}", installation.summary());
+    Ok(())
+}
+
+/// 로봇 모델 파일 (0046의 5): 로봇 설정에 설치 설정을 달아 PC의 모듈이 읽을 값을 쓴다.
+fn write_model(options: &Options) -> Result<(), String> {
+    let (settings, _) = Settings::load_installed(&options.settings, &options.installation_path())?;
+    let collision = settings
+        .collision
+        .as_ref()
+        .ok_or("로봇 설정에 [collision]이 없다 (0041)")?;
+    let mut limits = [[0.0; 2]; 6];
+    for (slot, joint) in limits.iter_mut().zip(&settings.joints) {
+        *slot = [joint.lower, joint.upper];
+    }
+    let file = collision::RobotFile::new(
+        &settings.kinematics,
+        collision,
+        limits,
+        &settings.poses,
+        settings.gripper.as_ref().map(|gripper| gripper.max_width),
+    );
+    let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?
+        + "
+";
+    match &options.out {
+        Some(path) => {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!(
+                "로봇 모델: {} (기구학 지문 {})",
+                path.display(),
+                file.kinematics_hash
+            );
+        }
+        None => print!("{text}"),
+    }
     Ok(())
 }
 
@@ -1286,7 +1337,7 @@ fn run_script(options: &Options) -> Result<(), String> {
     let model = if options.no_collision {
         None
     } else {
-        Some(Model::load(
+        Some(collision::load(
             &collision_dir(options),
             &settings,
             Fingers::Swept,
@@ -1461,7 +1512,7 @@ fn serve(options: &Options) -> Result<(), String> {
         installation.tool
     );
     let dir = collision_dir(options);
-    let model = Model::load(&dir, &settings, Fingers::Swept)?;
+    let model = collision::load(&dir, &settings, Fingers::Swept)?;
     let collision_hash = collision::fingerprint(&dir)?;
     let listen = options
         .listen

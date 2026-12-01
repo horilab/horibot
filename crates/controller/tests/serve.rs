@@ -25,7 +25,7 @@ use horibot_api::{
     ReplyCode, Safety, State, StopCause, Target, ToController, Urgency,
 };
 use horibot_client::{Error, Finished, Robot};
-use horibot_controller::collision::{self, Fingers, Model};
+use horibot_controller::collision::{self, Fingers};
 use horibot_controller::installation::Installation;
 use horibot_controller::recorder;
 use horibot_controller::service::{
@@ -118,7 +118,7 @@ fn the_service_runs_a_day_on_the_simulation() {
         .collect();
     let bus = SimBus::connect_at(&address, PERIOD, &sim_servos(&settings), &start).unwrap();
     let dir = data().join("collision");
-    let model = Model::load(&dir, &settings, Fingers::Swept).unwrap();
+    let model = collision::load(&dir, &settings, Fingers::Swept).unwrap();
     let scratch = std::env::temp_dir().join(format!("horibot-serve-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     let records_root = scratch.join("records");

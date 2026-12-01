@@ -1,0 +1,16 @@
+[package]
+name = "horibot-kinematics"
+description = "팔의 기구학: 정기구학과 닫힌 해 IK, 로봇 모델의 지문. 컨트롤러와 로봇 모듈이 같이 쓴다 (docs/decisions/0033-planning-and-simulation.md, 0046의 7)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = "1.0.154"
+# 로봇 모델의 지문 (0044의 4): Python hashlib과 같은 SHA-256
+sha2 = "0.11.1"
+
+[lints]
+workspace = true

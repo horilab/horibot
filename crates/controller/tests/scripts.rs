@@ -1,7 +1,9 @@
 //! 순서 파일(data/scripts/)을 실물 전에 본다: 레포의 로봇 설정과 부딪힘 검사의 형상(0041)으로 순서를 읽어 쉬는 자세에서
 //! 모든 이동을 거르고, 시뮬레이션 서버에서 실행 루프로 끝까지 돌린다. 처음 전원 순서(docs/decisions/0034의 처음 전원
-//! 순서), 쉬는 자세로 가는 순서, 떨림·처짐 재기 순서(0042의 재는 법)다. 영점을 아직 재지 않은 관절은 시뮬레이션처럼
-//! 범위 가운데가 서보 값 2048로 읽히는 영점을 준다.
+//! 순서), 쉬는 자세로 가는 순서, 떨림·처짐 재기 순서(0042의 재는 법), 정밀도 재기 순서(0012)다. 정밀도 재기의
+//! 게이지·받침·기둥·카메라는 컨트롤러가 모르는 장면이라, 그 틈은 로봇 모듈의 길 찾기가 순서의 길을 찾으며 본다
+//! (studies/precision.py의 paths, 답은 data/scripts/precision/paths.json). 영점을
+//! 아직 재지 않은 관절은 시뮬레이션처럼 범위 가운데가 서보 값 2048로 읽히는 영점을 준다.
 
 mod common;
 
@@ -9,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use common::start_server;
 use horibot_controller::check::Console;
-use horibot_controller::collision::{Fingers, Model};
+use horibot_controller::collision::{self, Fingers};
 use horibot_controller::installation::Installation;
 use horibot_controller::joints::{Caps, Joints, Servo};
 use horibot_controller::runloop::RunLoop;
@@ -61,11 +63,13 @@ fn settings() -> Settings {
 }
 
 /// 폴더의 순서: (파일 이름, 내용), 이름 순
+/// 폴더의 순서 파일(.toml). 옆의 다른 파일(정밀도 재기의 찾은 길 paths.json)은 순서가 아니다.
 fn scripts_in(folder: &str) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = std::fs::read_dir(data().join("scripts").join(folder))
         .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "toml"))
+        .map(|path| {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             (name, std::fs::read_to_string(&path).unwrap())
         })
@@ -83,6 +87,11 @@ fn first_power() -> Vec<(String, String)> {
 /// 여섯 묶음), J4 ~ J6 왕복
 fn tuning() -> Vec<(String, String)> {
     scripts_in("tuning")
+}
+
+/// 정밀도 재기의 순서: 높이 반복 정밀도 (0012, studies/precision.py가 만든다)
+fn precision() -> Vec<(String, String)> {
+    scripts_in("precision")
 }
 
 fn parse(name: &str, text: &str, settings: &Settings) -> Script {
@@ -111,15 +120,16 @@ fn poses_of(script: &Script, start: &[f64]) -> Vec<Vec<f64>> {
 #[test]
 fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
     let settings = settings();
-    let model = Model::load(&data().join("collision"), &settings, Fingers::Swept)
+    let model = collision::load(&data().join("collision"), &settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"));
     let rest = *settings.pose("rest").unwrap();
     let above = *settings.pose("rest_above").unwrap();
-    let (first, tuning) = (first_power(), tuning());
+    let (first, tuning, precision) = (first_power(), tuning(), precision());
     let names = |scripts: &[(String, String)]| -> Vec<String> {
         scripts.iter().map(|(name, _)| name.clone()).collect()
     };
     assert_eq!(first.len(), 3, "{:?}", names(&first));
+    assert_eq!(names(&precision), ["height.toml"], "정밀도 재기 순서");
     assert_eq!(
         names(&tuning),
         [
@@ -134,7 +144,7 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
         ],
         "떨림·처짐 재기 순서"
     );
-    for (name, text) in first.iter().chain(&tuning) {
+    for (name, text) in first.iter().chain(&tuning).chain(&precision) {
         let script = parse(name, text, &settings);
         // 여섯 관절을 다 켠다 (켜지 않은 관절은 힘없이 늘어진다)
         assert_eq!(
@@ -184,7 +194,7 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
 #[test]
 fn the_way_back_to_rest_passes_from_the_holding_and_measuring_poses() {
     let settings = settings();
-    let model = Model::load(&data().join("collision"), &settings, Fingers::Swept)
+    let model = collision::load(&data().join("collision"), &settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"));
     let back = |name: &str| {
         let text = std::fs::read_to_string(data().join("scripts").join(name)).unwrap();
@@ -238,7 +248,7 @@ fn the_way_back_to_rest_passes_from_the_holding_and_measuring_poses() {
 #[test]
 fn the_way_from_the_shelf_passes_when_the_wrist_was_turned() {
     let settings = settings();
-    let model = Model::load(&data().join("collision"), &settings, Fingers::Swept)
+    let model = collision::load(&data().join("collision"), &settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"));
     let read = |name: &str| {
         let text = std::fs::read_to_string(data().join("scripts").join(name)).unwrap();
@@ -554,10 +564,10 @@ fn scripts_run_to_the_end_on_the_simulation() {
     let settings = settings();
     let rest = *settings.pose("rest").unwrap();
     let none = Trials::default();
-    for (name, text) in first_power().into_iter().chain(tuning()) {
+    for (name, text) in first_power().into_iter().chain(tuning()).chain(precision()) {
         let mut script = parse(&name, &text, &settings);
-        // 떨림·처짐 재기는 길어서(느린 움직임 재기는 45분) 움직이기를 10배 빠르게 돌린다: 길과 단계, 시험 값의 쓰고
-        // 되돌리기, 끝자리는 그대로 본다
+        // 떨림·처짐 재기와 정밀도 재기는 길어서(느린 움직임 재기는 45분) 움직이기를 10배 빠르게 돌린다: 길과 단계,
+        // 시험 값의 쓰고 되돌리기, 끝자리는 그대로 본다
         if !first_power().iter().any(|(first, _)| *first == name) {
             script.speed_up(10.0);
         }

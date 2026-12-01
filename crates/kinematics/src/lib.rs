@@ -7,9 +7,21 @@
 //! IK는 이 팔의 꼴(UR형)만 푼다: J1 z, J2·J3·J4 y(나란함), J5 z, J6 y. J6의 원점은 J5 축 위여야 하고(옆으로
 //! 비키면 J1의 식이 바뀐다), J3과 J4의 원점은 x가 0이어야 한다 (평면 두 링크). 해는 최대 8개다: J1 둘(어깨
 //! 왼쪽·오른쪽) × J5 둘(손목 위·아래) × J3 둘(팔꿈치 위·아래). 각은 -π~π로 내고, 관절 한계는 보지 않는다.
-//! 맞는지는 설계의 EAIK와 많은 자세로 견준다 (`tests/ik_eaik.rs`).
+//! 맞는지는 설계의 EAIK와 많은 자세로 견준다 (컨트롤러의 `tests/ik_eaik.rs`).
+//!
+//! 컨트롤러와 로봇 모듈이 같이 쓰려고 컨트롤러에서 떼어 낸 크레이트다 (docs/decisions/0046-software-foundation.md의
+//! 7): 로봇 모듈이 같은 모델로 계산하고 같은 지문으로 견준다.
 
 use std::f64::consts::PI;
+
+use sha2::{Digest, Sha256};
+
+/// 글의 짧은 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리. 로봇 모델, 설치 설정의 지문이 이 꼴이다 (0044의 4,
+/// 0047의 7).
+pub fn short_hash(text: &str) -> String {
+    let digest = Sha256::digest(text.replace("\r\n", "\n").as_bytes());
+    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
 
 pub type Vec3 = [f64; 3];
 pub type Mat3 = [[f64; 3]; 3];
@@ -162,7 +174,7 @@ impl Kinematics {
             &self.tool,
         );
         let text = serde_json::to_string(&model).unwrap_or_default();
-        crate::installation::fingerprint(&text)
+        short_hash(&text)
     }
 
     /// 도구 끝점의 자세: 회전은 플랜지와 같고, 위치는 도구 끝점이다.
@@ -225,6 +237,16 @@ impl Kinematics {
     /// 관절마다의 축 (링크 좌표계에서, 영점 자세에서는 베이스 좌표계와 같다).
     pub fn axes(&self) -> [Vec3; 6] {
         AXES
+    }
+
+    /// 플랜지의 회전: J6 좌표계에서 본 플랜지 좌표계 (행이 먼저).
+    pub fn flange_rotation(&self) -> Mat3 {
+        self.flange_rotation
+    }
+
+    /// 플랜지의 위치: J6 좌표계에서 본 위치 [m].
+    pub fn flange_position(&self) -> Vec3 {
+        self.flange_position
     }
 
     /// 관절 각에서 링크 1 ~ 6 좌표계의 자세: 베이스에서 본 회전과 원점 [m] (부딪힘 검사가 부품을 놓는다, 0041).

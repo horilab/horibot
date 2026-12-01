@@ -1,0 +1,20 @@
+[package]
+name = "horibot-collision"
+description = "부딪힘 검사: 볼록 조각과 parry3d, 로봇 자신·책상·벽과 장면의 물체. 컨트롤러와 로봇 모듈이 같이 쓴다 (docs/decisions/0041-collision-checking.md, 0046의 7)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+horibot-kinematics = { version = "0.1.0", path = "../kinematics" }
+parry3d = "0.28.0"
+serde = { version = "1.0.229", features = ["derive"] }
+# 로봇 모델 파일의 수를 쓴 그대로 읽는다 (기구학 지문이 같아야 한다)
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+# 형상 자료의 지문 (0046의 5): Python hashlib과 같은 SHA-256
+sha2 = "0.11.1"
+
+[lints]
+workspace = true

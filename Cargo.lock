@@ -762,6 +762,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "horibot-collision"
+version = "0.1.0"
+dependencies = [
+ "horibot-kinematics",
+ "parry3d",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "horibot-controller"
 version = "0.1.0"
 dependencies = [
@@ -771,24 +782,43 @@ dependencies = [
  "futures-util",
  "horibot-api",
  "horibot-client",
+ "horibot-collision",
+ "horibot-kinematics",
  "horibot-servo",
  "hyper",
  "hyper-util",
  "libc",
  "mcap",
- "parry3d",
  "rcgen",
  "rsruckig",
  "rustls",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
  "toml",
  "tower",
  "tower-http",
+]
+
+[[package]]
+name = "horibot-kinematics"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "horibot-robot-module"
+version = "0.1.0"
+dependencies = [
+ "horibot-collision",
+ "horibot-kinematics",
+ "parry3d",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,540 @@
+//! 길 찾기: 관절 공간에서 장면의 물체와 로봇 자신·책상·벽을 피해 가는 길 (docs/decisions/0046의 5).
+//!
+//! - 곧은 길(관절 공간의 곧은 길, 컨트롤러의 관절 이동)이 지나가면 그것을 쓴다.
+//! - 막히면 RRT-Connect로 찾는다: 시작과 끝에서 나무 둘을 키워, 한쪽이 마구 고른 자세 쪽으로 한 걸음 뻗으면 다른
+//!   쪽이 그 자세로 닿을 때까지 뻗는다. 닿으면 잇는다.
+//! - 찾은 길은 지름길로 줄인다: 두 경유 자세 사이가 곧게 지나가면 그 사이를 뺀다.
+//! - 마구 고르기는 씨앗을 정한 수열이라, 같은 장면·같은 씨앗이면 늘 같은 길이 나온다. 정밀도 재기처럼 늘 같은 길로
+//!   와야 하는 순서는 찾은 길을 순서 파일에 박아 되풀이한다.
+//!
+//! 관절 공간의 거리는 팔이 움직이는 거리로 잰다: 관절마다 1 rad 돌 때 팔의 점이 움직이는 거리의 상한(검사의
+//! `reach`)을 곱해 더한다 [mm]. 어깨 쪽 관절이 같은 각에 더 멀리 움직이는 것을 따른다.
+//!
+//! 길의 검사는 부딪힘 검사의 곧은 길 검사([`Model::check_path`])다: 남는 거리만큼 건너뛰며 길 위의 모든 자세가
+//! 여유를 지키는지 본다.
+//!
+//! 쉬는 자세에서 떠나고 쉬는 자세로 오는 길은 늘 쉬는 자세 위를 거친다: 그 사이는 J2만 움직이는 곧은 길이다
+//! (docs/decisions/0037). 부딪힘 검사는 받침에 앉는 짝을 그 길 둘레(관절마다 2°)에서 보지 않아서, 그 둘레 안에서
+//! 옆으로 가는 길은 받침을 누르거나 긁을 수 있다. 그래서 그 밖의 길은 받침에 앉는 짝도 늘 보는 모형으로 찾는다.
+
+use horibot_collision::{Clearance, Model, Scene};
+
+/// 나무를 한 번에 뻗는 걸음 [mm] (팔이 움직이는 거리)
+pub const STEP_MM: f64 = 60.0;
+/// 나무 둘의 자세 수 상한. 넘으면 찾지 못한 것으로 본다
+pub const MAX_NODES: usize = 20_000;
+/// 지름길을 찾아보는 횟수
+pub const SHORTCUT_TRIES: usize = 200;
+/// 마구 고를 때 다른 나무의 뿌리를 고르는 몫 (그쪽으로 끌린다)
+const GOAL_BIAS: f64 = 0.05;
+
+/// 찾은 길.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// 시작부터 끝까지 경유 자세 [rad] (시작과 끝을 넣는다)
+    pub waypoints: Vec<[f64; 6]>,
+    /// 곧은 길로 지나갔다
+    pub direct: bool,
+    /// 길 전체에서 가장 빠듯한 것
+    pub tightest: Clearance,
+    /// 찾는 동안 만든 자세 수 (곧은 길이면 0)
+    pub nodes: usize,
+}
+
+/// 씨앗을 정한 마구 수열 (SplitMix64).
+#[derive(Debug, Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// [0, 1)
+    fn unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// [0, n)
+    fn below(&mut self, n: usize) -> usize {
+        (self.unit() * n as f64) as usize % n.max(1)
+    }
+}
+
+/// 길 찾기.
+pub struct Planner<'a> {
+    model: &'a Model,
+    /// 받침에 앉는 짝도 늘 보는 모형: 앉고 떠나는 길 밖의 길을 찾고 줄일 때 쓴다
+    strict: Model,
+    scene: &'a Scene,
+    /// 관절마다 [아래, 위] [rad]
+    limits: [[f64; 2]; 6],
+    /// 관절마다 1 rad가 팔에서 움직이는 거리 [mm]
+    weights: [f64; 6],
+    rng: Rng,
+}
+
+/// 나무: 자세와 부모.
+struct Tree {
+    nodes: Vec<[f64; 6]>,
+    parent: Vec<usize>,
+}
+
+impl Tree {
+    fn new(root: [f64; 6]) -> Self {
+        Self {
+            nodes: vec![root],
+            parent: vec![0],
+        }
+    }
+
+    /// 뿌리까지의 자세 (이 자세부터).
+    fn chain(&self, mut index: usize) -> Vec<[f64; 6]> {
+        let mut out = vec![self.nodes[index]];
+        while index != 0 {
+            index = self.parent[index];
+            out.push(self.nodes[index]);
+        }
+        out
+    }
+}
+
+/// 한 걸음 뻗은 결과.
+enum Extend {
+    /// 목표에 닿았다 (새 자세 번호)
+    Reached(usize),
+    /// 목표 쪽으로 한 걸음 갔다 (새 자세 번호)
+    Advanced(usize),
+    /// 막혔다
+    Trapped,
+}
+
+impl<'a> Planner<'a> {
+    pub fn new(model: &'a Model, scene: &'a Scene, limits: [[f64; 2]; 6], seed: u64) -> Self {
+        let reach = model.reach();
+        Self {
+            model,
+            strict: model.without_rest_contact(),
+            scene,
+            limits,
+            weights: reach.map(f64::from),
+            rng: Rng::new(seed),
+        }
+    }
+
+    /// 두 자세 사이의 거리 [mm]: 관절마다 돈 각에 그 관절의 팔 길이를 곱해 더한다.
+    pub fn distance(&self, a: &[f64; 6], b: &[f64; 6]) -> f64 {
+        (0..6).map(|k| self.weights[k] * (a[k] - b[k]).abs()).sum()
+    }
+
+    /// 곧은 길이 지나가는가 (받침에 앉는 짝도 본다).
+    fn free(&self, a: &[f64; 6], b: &[f64; 6]) -> bool {
+        self.strict.check_path(a, b, self.scene).is_ok()
+    }
+
+    fn within_limits(&self, q: &[f64; 6]) -> bool {
+        q.iter()
+            .zip(&self.limits)
+            .all(|(v, [lo, hi])| *v >= *lo - 1e-9 && *v <= *hi + 1e-9)
+    }
+
+    fn sample(&mut self) -> [f64; 6] {
+        let limits = self.limits;
+        std::array::from_fn(|k| limits[k][0] + (limits[k][1] - limits[k][0]) * self.rng.unit())
+    }
+
+    /// 길의 모든 곧은 토막을 검사해 가장 빠듯한 것을 낸다. 막힌 토막이 있으면 그 결과를 `Err`로.
+    pub fn check(&self, waypoints: &[[f64; 6]]) -> Result<Clearance, Clearance> {
+        let mut tightest: Option<Clearance> = None;
+        for pair in waypoints.windows(2) {
+            match self.model.check_path(&pair[0], &pair[1], self.scene) {
+                Ok(report) => {
+                    if tightest
+                        .as_ref()
+                        .is_none_or(|t| report.tightest.slack < t.slack)
+                    {
+                        tightest = Some(report.tightest);
+                    }
+                }
+                Err(report) => return Err(report.tightest),
+            }
+        }
+        match tightest {
+            Some(t) => Ok(t),
+            None => {
+                let q = waypoints.first().copied().unwrap_or([0.0; 6]);
+                let here = self
+                    .model
+                    .clearance(&q, self.scene, horibot_collision::WINDOW_MM);
+                if here.slack < 0.0 {
+                    Err(here)
+                } else {
+                    Ok(here)
+                }
+            }
+        }
+    }
+
+    /// `from`에서 `to`까지 길을 찾는다. 쉬는 자세 둘레(앉고 떠나는 길 위)의 끝은 쉬는 자세 위를 거친다.
+    pub fn plan(&mut self, from: [f64; 6], to: [f64; 6]) -> Result<Plan, String> {
+        for (name, q) in [("시작", &from), ("끝", &to)] {
+            if !self.within_limits(q) {
+                return Err(format!("{name} 자세가 관절 한계 밖이다"));
+            }
+            let here = self
+                .model
+                .clearance(q, self.scene, horibot_collision::WINDOW_MM);
+            if here.slack < 0.0 {
+                return Err(format!(
+                    "{name} 자세가 막혔다: {} (여유를 {:.1} mm 넘었다)",
+                    here.what, -here.slack
+                ));
+            }
+        }
+        let model = self.model;
+        let above = model.rest_path().map(|(_, above)| above);
+        let via_above = |q: [f64; 6]| match above {
+            Some(above) if model.on_rest_path(&q) => above,
+            _ => q,
+        };
+        let (start, end) = (via_above(from), via_above(to));
+        let (middle, nodes) = if start == end {
+            (vec![start], 0)
+        } else if self.free(&start, &end) {
+            (vec![start, end], 0)
+        } else {
+            for (name, q) in [("시작", &start), ("끝", &end)] {
+                let here = self
+                    .strict
+                    .clearance(q, self.scene, horibot_collision::WINDOW_MM);
+                if here.slack < 0.0 {
+                    return Err(format!(
+                        "{name} 쪽에서 길을 찾을 자세가 막혔다: {} (여유를 {:.1} mm 넘었다)",
+                        here.what, -here.slack
+                    ));
+                }
+            }
+            let (raw, nodes) = self.connect(start, end)?;
+            (self.shortcut(raw), nodes)
+        };
+        let mut waypoints = Vec::with_capacity(middle.len() + 2);
+        if start != from {
+            waypoints.push(from);
+        }
+        waypoints.extend(middle);
+        if end != to {
+            waypoints.push(to);
+        }
+        let tightest = self
+            .check(&waypoints)
+            .map_err(|t| format!("찾은 길을 다시 보니 막혔다: {}", t.what))?;
+        Ok(Plan {
+            direct: waypoints.len() == 2 && nodes == 0,
+            waypoints,
+            tightest,
+            nodes,
+        })
+    }
+
+    /// RRT-Connect: 길(시작부터 끝까지)과 만든 자세 수.
+    fn connect(&mut self, from: [f64; 6], to: [f64; 6]) -> Result<(Vec<[f64; 6]>, usize), String> {
+        let mut trees = [Tree::new(from), Tree::new(to)];
+        // trees[0]이 지금 뻗는 쪽. 바꿀 때마다 뒤집혔는지 적는다 (뒤집혔으면 trees[0]의 뿌리가 끝이다)
+        let mut swapped = false;
+        while trees[0].nodes.len() + trees[1].nodes.len() < MAX_NODES {
+            let target = if self.rng.unit() < GOAL_BIAS {
+                trees[1].nodes[0]
+            } else {
+                self.sample()
+            };
+            if let Extend::Reached(a) | Extend::Advanced(a) = self.extend(&mut trees[0], &target) {
+                let reached = trees[0].nodes[a];
+                // 다른 나무가 새 자세에 닿을 때까지 뻗는다
+                let mut result = self.extend(&mut trees[1], &reached);
+                while let Extend::Advanced(_) = result {
+                    result = self.extend(&mut trees[1], &reached);
+                }
+                if let Extend::Reached(b) = result {
+                    let mut first = trees[0].chain(a);
+                    first.reverse(); // 뿌리 → a
+                    let second = trees[1].chain(b); // b → 뿌리
+                    first.extend(second.into_iter().skip(1));
+                    if swapped {
+                        first.reverse();
+                    }
+                    return Ok((first, trees[0].nodes.len() + trees[1].nodes.len()));
+                }
+            }
+            trees.swap(0, 1);
+            swapped = !swapped;
+        }
+        Err(format!("자세 {MAX_NODES}개를 만들어도 길을 찾지 못했다"))
+    }
+
+    /// 나무에서 목표에 가장 가까운 자세로부터 목표 쪽으로 한 걸음 뻗는다.
+    fn extend(&mut self, tree: &mut Tree, target: &[f64; 6]) -> Extend {
+        let (near, distance) = tree
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, q)| (i, self.distance(q, target)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("나무에는 뿌리가 있다");
+        let start = tree.nodes[near];
+        let (next, reached) = if distance <= STEP_MM {
+            (*target, true)
+        } else {
+            let u = STEP_MM / distance;
+            (
+                std::array::from_fn(|k| start[k] + (target[k] - start[k]) * u),
+                false,
+            )
+        };
+        if !self.within_limits(&next) || !self.free(&start, &next) {
+            return Extend::Trapped;
+        }
+        tree.nodes.push(next);
+        tree.parent.push(near);
+        let index = tree.nodes.len() - 1;
+        if reached {
+            Extend::Reached(index)
+        } else {
+            Extend::Advanced(index)
+        }
+    }
+
+    /// 지름길: 마구 고른 두 경유 자세 사이가 곧게 지나가면 사이를 뺀다. 끝에 앞에서부터 가장 멀리 곧게 닿는 자세로
+    /// 건너뛰기를 한 번 한다.
+    fn shortcut(&mut self, mut path: Vec<[f64; 6]>) -> Vec<[f64; 6]> {
+        for _ in 0..SHORTCUT_TRIES {
+            if path.len() <= 2 {
+                break;
+            }
+            let i = self.rng.below(path.len() - 2);
+            let j = i + 2 + self.rng.below(path.len() - i - 2);
+            if self.free(&path[i], &path[j]) {
+                path.drain(i + 1..j);
+            }
+        }
+        let mut out = vec![path[0]];
+        let mut i = 0;
+        while i < path.len() - 1 {
+            let mut j = path.len() - 1;
+            while j > i + 1 && !self.free(&path[i], &path[j]) {
+                j -= 1;
+            }
+            out.push(path[j]);
+            i = j;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_random_sequence_repeats_with_the_same_seed() {
+        let mut a = Rng::new(7);
+        let mut b = Rng::new(7);
+        let mut c = Rng::new(8);
+        let xs: Vec<f64> = (0..5).map(|_| a.unit()).collect();
+        let ys: Vec<f64> = (0..5).map(|_| b.unit()).collect();
+        let zs: Vec<f64> = (0..5).map(|_| c.unit()).collect();
+        assert_eq!(xs, ys);
+        assert_ne!(xs, zs);
+        assert!(xs.iter().all(|x| (0.0..1.0).contains(x)));
+        assert!((0..100).all(|_| a.below(3) < 3));
+    }
+
+    use std::sync::Arc;
+
+    use horibot_collision::{CollisionSettings, PartSpec, RestContact};
+    use horibot_kinematics::Kinematics;
+    use parry3d::math::Vector;
+
+    /// 지금 팔과 같은 꼴의 기구학 (로봇 설정의 [kinematics])
+    fn arm() -> Kinematics {
+        let mm = |x: f64, y: f64, z: f64| [x * 1e-3, y * 1e-3, z * 1e-3];
+        Kinematics::new(
+            [
+                mm(0.0, 0.0, 0.0),
+                mm(0.0, 0.0, 160.0),
+                mm(0.0, 0.0, 220.0),
+                mm(0.0, 0.0, 180.0),
+                mm(0.0, 79.21, 0.0),
+                mm(0.0, 0.0, 70.31),
+            ],
+            [
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+            ],
+            [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+            mm(0.0, 32.6, 0.0),
+        )
+        .expect("팔")
+    }
+
+    fn cube(center: [f32; 3], half: f32) -> Vec<Vector> {
+        let mut points = Vec::new();
+        for x in [-half, half] {
+            for y in [-half, half] {
+                for z in [-half, half] {
+                    points.push(Vector::new(center[0] + x, center[1] + y, center[2] + z));
+                }
+            }
+        }
+        points
+    }
+
+    /// 링크 6 원점에 상자 하나만 단 팔과, J1만 돌리는 곧은 길의 가운데(손목이 지나가는 자리)에 놓은 상자 물체.
+    fn blocked_scene() -> (Model, Scene, [f64; 6], [f64; 6]) {
+        let kinematics = arm();
+        let hand = PartSpec {
+            name: "손".to_owned(),
+            group: "손".to_owned(),
+            frame: String::new(),
+            link: 6,
+            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            translation_mm: [0.0; 3],
+            pieces: Arc::new(vec![cube([0.0; 3], 15.0)]),
+            sweep: None,
+        };
+        let settings = CollisionSettings {
+            margin_mm: 3.0,
+            planes: Vec::new(),
+            rest_contact: None,
+        };
+        let model = Model::new(&kinematics, vec![hand], &settings, None).expect("모델");
+        let from = [-0.6, 0.5, 1.2, 0.0, 0.0, 0.0];
+        let to = [0.6, 0.5, 1.2, 0.0, 0.0, 0.0];
+        let middle = kinematics.link_frames(&[0.0, 0.5, 1.2, 0.0, 0.0, 0.0])[5].position;
+        let mut scene = Scene::default();
+        let center = middle.map(|v| (v * 1e3) as f32);
+        scene
+            .add("가운데 상자", 5.0, &[cube(center, 25.0)])
+            .expect("물체");
+        (model, scene, from, to)
+    }
+
+    fn limits() -> [[f64; 2]; 6] {
+        [
+            [-PI_2, PI_2],
+            [-0.5, 1.5],
+            [0.0, 2.5],
+            [-PI_2, PI_2],
+            [-PI_2, PI_2],
+            [-0.1, 0.1],
+        ]
+    }
+
+    const PI_2: f64 = std::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn a_blocked_straight_path_is_routed_around_the_object() {
+        let (model, scene, from, to) = blocked_scene();
+        assert!(
+            model.check_path(&from, &to, &scene).is_err(),
+            "곧은 길이 막혀야 시험이 된다"
+        );
+        let mut planner = Planner::new(&model, &scene, limits(), 3);
+        let plan = planner.plan(from, to).expect("길");
+        assert!(!plan.direct);
+        assert!(plan.waypoints.len() >= 3);
+        assert_eq!(plan.waypoints[0], from);
+        assert_eq!(*plan.waypoints.last().unwrap(), to);
+        assert!(plan.tightest.slack >= 0.0);
+        assert!(planner.check(&plan.waypoints).is_ok());
+    }
+
+    #[test]
+    fn the_same_seed_finds_the_same_path() {
+        let (model, scene, from, to) = blocked_scene();
+        let first = Planner::new(&model, &scene, limits(), 5)
+            .plan(from, to)
+            .expect("길");
+        let second = Planner::new(&model, &scene, limits(), 5)
+            .plan(from, to)
+            .expect("길");
+        assert_eq!(first.waypoints, second.waypoints);
+    }
+
+    /// 쉬는 자세(J2만 다른 쉬는 자세 위의 밑)에서 떠나고 오는 길: 곧은 길이 비어 있어도 쉬는 자세 위를 거친다.
+    #[test]
+    fn leaving_and_reaching_rest_go_through_the_pose_above_it() {
+        let kinematics = arm();
+        let part = |name: &str, link: usize, center: [f32; 3]| PartSpec {
+            name: name.to_owned(),
+            group: name.to_owned(),
+            frame: String::new(),
+            link,
+            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            translation_mm: [0.0; 3],
+            pieces: Arc::new(vec![cube(center, 15.0)]),
+            sweep: None,
+        };
+        let settings = CollisionSettings {
+            margin_mm: 3.0,
+            planes: Vec::new(),
+            rest_contact: Some(RestContact {
+                groups: ["손".to_owned(), "받침".to_owned()],
+                to: "rest_above".to_owned(),
+                within: 2f64.to_radians(),
+            }),
+        };
+        let rest = [-0.6, 0.5, 1.2, 0.0, 0.0, 0.0];
+        let above = [-0.6, 0.3, 1.2, 0.0, 0.0, 0.0];
+        let parts = vec![part("손", 6, [0.0; 3]), part("받침", 0, [0.0, 0.0, -500.0])];
+        let model = Model::new(&kinematics, parts, &settings, Some((&rest, &above))).expect("모델");
+        let empty = Scene::default();
+        let far = [0.6, 0.5, 1.2, 0.0, 0.0, 0.0];
+        assert!(model.check_path(&rest, &far, &empty).is_ok());
+        let plan = |from, to| {
+            Planner::new(&model, &empty, limits(), 1)
+                .plan(from, to)
+                .expect("길")
+                .waypoints
+        };
+        assert_eq!(plan(rest, far), vec![rest, above, far]);
+        assert_eq!(plan(far, rest), vec![far, above, rest]);
+        assert_eq!(plan(rest, above), vec![rest, above]);
+        assert_eq!(plan(above, rest), vec![above, rest]);
+        assert_eq!(plan(above, far), vec![above, far]);
+    }
+
+    #[test]
+    fn a_free_straight_path_is_kept_and_blocked_ends_are_refused() {
+        let (model, _, from, to) = blocked_scene();
+        let empty = Scene::default();
+        let plan = Planner::new(&model, &empty, limits(), 1)
+            .plan(from, to)
+            .expect("길");
+        assert!(plan.direct);
+        assert_eq!(plan.waypoints, vec![from, to]);
+        // 끝 자세가 물체 안이면 찾지 않는다
+        let (model, scene, from, _) = blocked_scene();
+        let inside = [0.0, 0.5, 1.2, 0.0, 0.0, 0.0];
+        let error = Planner::new(&model, &scene, limits(), 1)
+            .plan(from, inside)
+            .unwrap_err();
+        assert!(error.contains("끝 자세가 막혔다"), "{error}");
+        // 한계 밖
+        let error = Planner::new(&model, &scene, limits(), 1)
+            .plan(from, [0.0, 0.5, 3.0, 0.0, 0.0, 0.0])
+            .unwrap_err();
+        assert!(error.contains("관절 한계 밖"), "{error}");
+    }
+}

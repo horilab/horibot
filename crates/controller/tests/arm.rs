@@ -14,7 +14,7 @@ use horibot_api::{
     Client, ClientKind, Event, Frame, MoveJoint, MoveLine, Phase, ReplyCode, Target, ToController,
 };
 use horibot_controller::arm::{Arm, Parts, Request, rest_routes, wake_routes};
-use horibot_controller::collision::{Fingers, Model};
+use horibot_controller::collision::{self, Fingers, Model};
 use horibot_controller::installation::Installation;
 use horibot_controller::motion::{Context, Job, Worker, plan};
 use horibot_controller::settings::{JOINT_NAMES, Settings};
@@ -37,7 +37,7 @@ fn settings() -> Settings {
 }
 
 fn model(settings: &Settings) -> Model {
-    Model::load(&data().join("collision"), settings, Fingers::Swept)
+    collision::load(&data().join("collision"), settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use common::start_server;
 use horibot_controller::check::Console;
-use horibot_controller::collision::{Fingers, Model, WINDOW_MM};
+use horibot_controller::collision::{self, Fingers, Model, WINDOW_MM};
 use horibot_controller::gamepad::{Buzz, PadState, button};
 use horibot_controller::jog::{Command, Guard, JogKit, PadJog, approach_window, assess};
 use horibot_controller::joints::{Caps, Joints, Servo};
@@ -35,7 +35,7 @@ fn settings() -> Settings {
 }
 
 fn model(settings: &Settings) -> Model {
-    Model::load(&data().join("collision"), settings, Fingers::Swept)
+    collision::load(&data().join("collision"), settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
