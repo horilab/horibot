@@ -339,6 +339,10 @@ fn the_guard_slows_and_stops_before_the_desk() {
         "{near:?}"
     );
     assert_eq!(near.scale, stopped.scale);
+    // 3D가 잇는 두 점: 부품 위의 점이 책상 면(z 0)에서 그 거리만큼 위에 있다
+    let [on_part, on_desk] = near.points.expect("두 점");
+    assert!(on_desk[2].abs() < 1e-3, "{near:?}");
+    assert!((on_part[2] - near.distance).abs() < 0.05, "{near:?}");
     // 그 자리에서 위로는 세우지 않는다
     let up = assess(&model, &q, &down(&q, -1.0), accel, WINDOW_MM, 9999);
     assert!(up.stop.is_none(), "{up:?}");

@@ -1,8 +1,9 @@
 // 펜던트 화면의 ESLint 설정 (docs/decisions/0048-pendant-screen.md의 9).
 //
-// 경계: 보여 주기 조각(packages/panels)과 데이터 약속(packages/contract)은 연결, 기억, 상태 저장, 화면 틀을 갖지
-// 않는다. 이름으로 막는 규칙이라 주석에 헛걸리지 않고 `globalThis.fetch` 같은 우회도 잡는다. 꾸러미는 제
-// package.json에 적은 것만 가져온다 (무엇을 적어도 되는지는 tests/test_structure.py가 본다).
+// 경계: 보여 주기 조각(packages/panels), 3D 조각(packages/scene), 데이터 약속(packages/contract)은 연결, 기억,
+// 상태 저장, 화면 틀을 갖지 않는다 (3D 조각은 받은 주소에서 모양 파일만 읽는다). 이름으로 막는 규칙이라 주석에
+// 헛걸리지 않고 `globalThis.fetch` 같은 우회도 잡는다. 꾸러미는 제 package.json에 적은 것만 가져온다 (무엇을 적어도
+// 되는지는 tests/test_structure.py가 본다).
 
 import { join } from "node:path";
 
@@ -70,11 +71,18 @@ export default defineConfig(
   },
   ownDependencies("packages/contract"),
   ownDependencies("packages/panels"),
+  ownDependencies("packages/scene"),
   ownDependencies("app"),
   reactHooks.configs.flat.recommended,
+  {
+    // 3D 조각과 3D 칸은 three의 장면(메시, 행렬, 카메라, 보는 방향 조작)을 장마다 고쳐 그린다 (R3F의 방식). React가
+    // 그리는 값이 아니라서, 훅이 준 값을 바꾸지 말라는 규칙을 이 두 곳에서만 끈다
+    files: ["packages/scene/src/**", "app/src/view/**"],
+    rules: { "react-hooks/immutability": "off" },
+  },
   { files: ["app/src/**/*.tsx"], ...reactRefresh.configs.vite },
   {
-    files: ["packages/panels/src/**", "packages/contract/src/**"],
+    files: ["packages/panels/src/**", "packages/contract/src/**", "packages/scene/src/**"],
     rules: {
       "no-restricted-globals": ["error", ...BANNED.map((name) => ({ name, message: DATA_ONLY }))],
       "no-restricted-properties": [

@@ -56,6 +56,7 @@ const WELCOME: Welcome = {
   installation_hash: "00000000",
   poses: ["home"],
   limits: exampleWelcome().limits,
+  geometry: exampleWelcome().geometry,
 };
 
 function setup() {

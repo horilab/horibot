@@ -548,19 +548,27 @@ impl PadJog {
 }
 
 /// 직교 조그의 사람 기준 축 (베이스 좌표계의 단위 벡터): 오른쪽, 멀리, 위. 베이스 기준은 사람이 팔을 보는 방향
-/// `facing` [rad]에서, 도구 기준은 도구의 축에서 고른다 (도구 y가 오른쪽, x가 멀리, -z가 위).
+/// `facing` [rad]에서([`base_axes`]), 도구 기준은 도구의 축에서 고른다([`tool_axes`]).
 fn frame_axes(frame: Frame, facing: f64, tool: &Mat3) -> ([f64; 3], [f64; 3], [f64; 3]) {
-    match frame {
-        Frame::Base => {
-            let (s, c) = facing.sin_cos();
-            ([s, -c, 0.0], [c, s, 0.0], [0.0, 0.0, 1.0])
-        }
-        Frame::Tool => {
-            let column = |k: usize| [tool[0][k], tool[1][k], tool[2][k]];
-            let z = column(2);
-            (column(1), column(0), [-z[0], -z[1], -z[2]])
-        }
-    }
+    let [right, forward, up] = match frame {
+        Frame::Base => base_axes(facing),
+        Frame::Tool => tool_axes(tool),
+    };
+    (right, forward, up)
+}
+
+/// 베이스 기준의 쪽 [오른쪽, 멀리, 위]: 사람이 팔을 보는 방향 `facing` [rad]에서 (인사의 `jog_base_axes`, 3D의
+/// 조그 화살표).
+pub fn base_axes(facing: f64) -> [[f64; 3]; 3] {
+    let (s, c) = facing.sin_cos();
+    [[s, -c, 0.0], [c, s, 0.0], [0.0, 0.0, 1.0]]
+}
+
+/// 도구 기준의 쪽 [오른쪽, 멀리, 위]: 도구 y가 오른쪽, x가 멀리, -z가 위 (상태의 조그 `tool_axes`).
+pub fn tool_axes(tool: &Mat3) -> [[f64; 3]; 3] {
+    let column = |k: usize| [tool[0][k], tool[1][k], tool[2][k]];
+    let z = column(2);
+    [column(1), column(0), [-z[0], -z[1], -z[2]]]
 }
 
 /// API 조그의 축 → 조그 명령 (0048의 8). 관절 조그의 축은 J1 ~ J6 (+는 관절의 + 쪽)이고, 직교 조그의 축은
@@ -664,6 +672,8 @@ pub struct Near {
     pub distance: f32,
     /// 조그 속도에 곱하는 몫 ([`Watch::scale`])
     pub scale: f64,
+    /// 가장 가까운 두 점 (베이스 좌표계 [mm]): 팔의 부품 쪽, 짝 쪽. 겹쳤으면 없다 (3D가 잇는다, 0048의 5)
+    pub points: Option<[[f32; 3]; 2]>,
 }
 
 /// 지금 자세 `q`에서 관절 속도 `qd`로 반응 시간만큼 더 가고 가속 한계로 서는 길 위의 자세들이 여유 안에 드는지,
@@ -703,6 +713,9 @@ pub fn assess(
                 other,
                 distance: *d,
                 scale: 1.0,
+                points: model
+                    .closest_points(q, contact, *d + 1.0)
+                    .map(|points| points.map(|p| [p.x, p.y, p.z])),
             }
         });
     let mut watch = Watch {

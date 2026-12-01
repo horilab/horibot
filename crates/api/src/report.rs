@@ -85,7 +85,37 @@ pub enum Answer {
         poses: Vec<String>,
         /// 한계와 단의 값: 화면이 색과 조그 단의 값을 그린다 (로봇 설정, 0048의 8)
         limits: Box<Limits>,
+        /// 3D에 그릴 로봇과 설치의 생김새: 관절 축, 직교 조그의 쪽, 안전 평면 (0048의 5)
+        geometry: Box<Geometry>,
     },
+}
+
+/// 3D에 그릴 로봇과 설치의 생김새 (0048의 5): 화면은 기구학을 계산하지 않고, 상태의 링크 자리에 이 값을 얹어
+/// 그린다 (0044의 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Geometry {
+    /// 관절 J1 ~ J6의 축: 그 관절이 돌리는 링크(J1이면 링크 1)의 좌표계에서 본 단위 벡터. 링크는 제 원점(상태의
+    /// 링크 자리)을 지나는 이 축 둘레로 돌고, 관절 각이 커지는 쪽이 오른손 법칙의 쪽이다
+    pub joint_axes: [[f64; 3]; 6],
+    /// 직교 조그의 베이스 기준 쪽: 오른쪽, 멀리, 위의 단위 벡터 (베이스 좌표계). 사람이 서는 쪽(설치 설정)에서
+    /// 나온다: 사람은 멀리의 반대쪽에 서서 멀리를 본다. 조그의 축 1 ~ 3은 이 쪽으로 옮기고, 축 4 ~ 6은 이 축 둘레로
+    /// 끝점을 둔 채 돌린다. 도구 기준은 상태의 조그(`tool_axes`)에 있다
+    pub jog_base_axes: [[f64; 3]; 3],
+    /// 안전 평면 (설치 설정): 3D에 보이기만 한다
+    pub planes: Vec<SafetyPlane>,
+}
+
+/// 안전 평면 하나 (베이스 좌표계): 팔과 도구는 `normal · x ≥ offset_mm` 쪽에 있다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SafetyPlane {
+    /// 이름 ("책상", "벽")
+    pub name: String,
+    /// 팔이 있는 쪽을 보는 단위 벡터
+    pub normal: [f64; 3],
+    /// [mm]
+    pub offset_mm: f64,
 }
 
 /// 한계와 단의 값 (로봇 설정): 화면이 온도와 전압의 색, 조그 단 옆의 값, 그리퍼 폭 막대를 그린다 (0048의 4).
@@ -453,6 +483,10 @@ pub struct JogStatus {
     /// 가장 가까운 짝: 조그 중에 부딪힘 지킴이가 느려지기 시작하는 창 안에 든 짝이 있을 때만 있다 (0048의 4)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<Near>,
+    /// 직교 조그의 도구 기준 쪽: 지금 도구 자세에서 오른쪽, 멀리, 위의 단위 벡터 (베이스 좌표계. 축의 뜻은 인사의
+    /// `jog_base_axes`와 같다). 끝점을 모르면(관절을 다 읽지 못했으면) 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_axes: Option<[[f64; 3]; 3]>,
 }
 
 /// 조그 중 가장 가까운 짝 (0043의 5, 0048의 4): 화면이 "그리퍼 ↔ 책상 24 mm"처럼 보인다.
@@ -467,6 +501,10 @@ pub struct Near {
     pub distance_mm: f64,
     /// 조그 빠르기에 곱하는 몫 (0 ~ 1): 다가가며 느려지면 1보다 작다
     pub scale: f64,
+    /// 가장 가까운 두 점 (베이스 좌표계 [mm]): 팔의 부품 위, 짝 위 (안전 평면이면 평면 위). 3D가 둘을 잇는다.
+    /// 겹쳤으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points_mm: Option<[[f64; 3]; 2]>,
 }
 
 /// 이벤트 (`kind`로 가른다, 0023의 2).

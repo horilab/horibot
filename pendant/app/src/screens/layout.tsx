@@ -5,6 +5,7 @@
 //   자리)에서 띄운다.
 // - 넓은 배치 (PC): 위에 상태 띠와 정지, 왼쪽에 까닭 카드·흐름·자세·그리퍼와 허용, 가운데에 3D와 그 밑의 관절 값
 //   표, 오른쪽에 카메라와 조그(키 안내와 같이).
+// - 3D(view/Viewer.tsx)의 조그 화살표는 조그 칸이 보일 때만 그린다 (좁은 배치는 조그 칸을 골랐을 때).
 
 import { ReasonCard, StatusBand, type Connection } from "@horibot/panels";
 
@@ -23,6 +24,7 @@ import { EnableButton } from "../hold/EnableButton";
 import type { JogDriver } from "../jog/drive";
 import type { Commander } from "../link/link";
 import { usePendant } from "../store/store";
+import { ViewerSlot } from "../view/ViewerSlot";
 import { Later } from "./Later";
 
 interface LayoutProps {
@@ -84,13 +86,15 @@ function Doing({ commander, jog }: { commander: Commander; jog: JogDriver }) {
 }
 
 export function Narrow({ commander, signal, jog }: LayoutProps) {
+  // 조그 칸을 볼 때만 3D에 조그 화살표를 그린다
+  const tab = usePendant((store) => store.tab);
   return (
     <div className="flex h-dvh flex-col bg-panel">
       <Band commander={commander} wide={false} />
       <LostBar />
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pt-2 pb-2">
         <Reason commander={commander} />
-        <Later label="3D" className="h-[132px] flex-none" />
+        <ViewerSlot className="h-[210px] flex-none" arrows={tab === "jog"} />
         <FlowCard commander={commander} />
         <Tabs />
         <Doing commander={commander} jog={jog} />
@@ -125,7 +129,7 @@ export function Wide({ commander, signal, jog }: LayoutProps) {
           </div>
         </aside>
         <main className="flex min-h-0 flex-col gap-2 overflow-y-auto p-2.5">
-          <Later label="3D" className="min-h-[240px] flex-1" />
+          <ViewerSlot className="min-h-[240px] flex-1" arrows />
           <StatusPanel className="flex-none" />
         </main>
         <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-l border-line p-2.5">

@@ -31,7 +31,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horibot_api::{
-    Backend, CameraOff, Event, JogSpeeds, JogSteps, Limits, Phase, Safety, SpeedLevel, StepLevel,
+    Backend, CameraOff, Event, Geometry, JogSpeeds, JogSteps, Limits, Phase, Safety,
+    SafetyPlane as ApiPlane, SpeedLevel, StepLevel,
 };
 
 use horibot_servo::feetech::ServoBus;
@@ -40,7 +41,7 @@ use crate::arm::{Activity, Arm, Parts};
 use crate::collision::Model;
 use crate::gamepad::{Buzz, Gamepad, PadShared, PadState};
 use crate::installation::Installation;
-use crate::jog::JogKit;
+use crate::jog::{self, JogKit};
 use crate::motion::{Context, Worker};
 use crate::plan::{MotionLimits, Planner};
 use crate::record;
@@ -243,6 +244,7 @@ impl Service {
             installation_hash: installation.fingerprint.clone(),
             poses: settings.poses.keys().cloned().collect(),
             limits: limits(&settings),
+            geometry: geometry(&settings),
             period: period_s,
             liveness,
         };
@@ -813,6 +815,30 @@ pub fn limits(settings: &Settings) -> Limits {
             large: step(large),
         },
         gripper_max_width_mm: settings.gripper.as_ref().map(|gripper| gripper.max_width),
+    }
+}
+
+/// 인사에 싣는 3D의 생김새 (0048의 5): 기구학의 관절 축, 사람이 서는 쪽에서 낸 직교 조그의 베이스 기준 쪽,
+/// 부딪힘 검사가 지키는 안전 평면 (부딪힘 검사가 없으면 지키는 평면도 없다).
+pub fn geometry(settings: &Settings) -> Geometry {
+    let planes = settings
+        .collision
+        .as_ref()
+        .map_or_else(Vec::new, |collision| {
+            collision
+                .planes
+                .iter()
+                .map(|plane| ApiPlane {
+                    name: plane.name.clone(),
+                    normal: plane.normal,
+                    offset_mm: plane.offset_mm,
+                })
+                .collect()
+        });
+    Geometry {
+        joint_axes: settings.kinematics.axes(),
+        jog_base_axes: server::axes_of(jog::base_axes(settings.jog.facing)),
+        planes,
     }
 }
 

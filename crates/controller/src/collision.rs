@@ -714,6 +714,19 @@ impl Model {
     /// 닿은 자리에서 가장 가까운 조각을 놓쳐 거리를 크게 낸 일이 있었다 (parry3d 0.28, 2026-11-27: 메시 0.44 mm인
     /// 짝을 1.77 mm로 냈다. 같은 조각 짝을 하나씩 물으면 맞았다).
     fn part_distance(&self, i: usize, j: usize, placed: &Placed, window: f32) -> Option<f32> {
+        self.part_closest(i, j, placed, window)
+            .map(|(distance, _)| distance)
+    }
+
+    /// [`Self::part_distance`]와 같고, 가장 가까운 두 점(베이스 좌표계, 부품 i 위와 j 위)을 같이 낸다. 겹쳤으면 거리
+    /// 0에 점이 없다.
+    fn part_closest(
+        &self,
+        i: usize,
+        j: usize,
+        placed: &Placed,
+        window: f32,
+    ) -> Option<(f32, Option<[Vector; 2]>)> {
         let (pi, pj) = (&self.parts[i], &self.parts[j]);
         let (wi, wj) = (&placed.world[i], &placed.world[j]);
         let boxes_j: Vec<Aabb> = pj
@@ -722,7 +735,7 @@ impl Model {
             .map(|p| p.local_box.transform_by(wj))
             .collect();
         let mut best = window;
-        let mut found = false;
+        let mut found = None;
         for a in pi.pieces.iter() {
             let box_a = a.local_box.transform_by(wi);
             if gap(&box_a, &placed.boxes[j]) >= best {
@@ -732,19 +745,54 @@ impl Model {
                 if gap(&box_a, box_b) >= best {
                     continue;
                 }
-                let distance = match query::closest_points(wi, &a.shape, wj, &b.shape, best) {
-                    // 볼록 다면체끼리는 늘 된다. 안 되면 겹친 것으로 본다 (안전한 쪽)
-                    Ok(ClosestPoints::Intersecting) | Err(_) => return Some(0.0),
-                    Ok(ClosestPoints::WithinMargin(p1, p2)) => (p1 - p2).length(),
-                    Ok(ClosestPoints::Disjoint) => continue,
-                };
+                let (distance, points) =
+                    match query::closest_points(wi, &a.shape, wj, &b.shape, best) {
+                        // 볼록 다면체끼리는 늘 된다. 안 되면 겹친 것으로 본다 (안전한 쪽)
+                        Ok(ClosestPoints::Intersecting) | Err(_) => return Some((0.0, None)),
+                        Ok(ClosestPoints::WithinMargin(p1, p2)) => ((p1 - p2).length(), [p1, p2]),
+                        Ok(ClosestPoints::Disjoint) => continue,
+                    };
                 if distance < best {
                     best = distance;
-                    found = true;
+                    found = Some(points);
                 }
             }
         }
-        found.then_some(best)
+        found.map(|points| (best, Some(points)))
+    }
+
+    /// 짝의 가장 가까운 두 점 (베이스 좌표계 [mm]): 움직이는 팔의 부품 쪽이 앞이다 ([`Self::pair_names`]와 같은
+    /// 차례). 안전 평면이면 뒤가 평면 위의 점이다. 겹쳤거나 `window` [mm] 밖이면 없다 (3D가 두 점을 잇는다, 0048의
+    /// 5).
+    pub fn closest_points(
+        &self,
+        q: &[f64; 6],
+        contact: &Contact,
+        window: f32,
+    ) -> Option<[Vector; 2]> {
+        let placed = self.place(q);
+        match *contact {
+            Contact::Parts(a, b) => {
+                let [on_a, on_b] = self.part_closest(a, b, &placed, window)?.1?;
+                Some(if self.parts[a].link == 0 {
+                    [on_b, on_a]
+                } else {
+                    [on_a, on_b]
+                })
+            }
+            Contact::Plane(a, p) => {
+                let plane = &self.planes[p];
+                let pose = &placed.world[a];
+                let lowest = self.parts[a]
+                    .points
+                    .iter()
+                    .map(|point| pose.rotation * *point + pose.translation)
+                    .min_by(|x, y| plane.normal.dot(*x).total_cmp(&plane.normal.dot(*y)))?;
+                let distance = plane.normal.dot(lowest) - plane.offset;
+                (distance > 0.0 && distance < window)
+                    .then(|| [lowest, lowest - plane.normal * distance])
+            }
+        }
     }
 
     /// 창 안의 짝과 평면마다 거리를 재 알린다. 알림이 Shrink를 돌려주면 그 뒤로는 그보다 가까운 것만 찾는다.
@@ -1129,6 +1177,46 @@ mod tests {
         assert!(n.distance > 5.0 && n.distance < 15.0, "{n:?}");
         assert!(model.first_within(&q, 3.0).is_none());
         assert!(model.first_within(&q, n.distance + 0.5).is_some());
+    }
+
+    #[test]
+    fn closest_points_join_the_pair_moving_part_first() {
+        // 위의 베이스 상자와 위팔 상자: J2 120°에서 위팔 상자의 아래 모서리가 베이스 상자 윗면(z 110)에 가깝다
+        let base = cube("베이스/몸통", "베이스", 0, [60.0, 0.0, 100.0], 10.0);
+        let upper = cube("위팔/위팔", "위팔", 2, [0.0, 0.0, 50.0], 10.0);
+        let model = Model::new(&arm(), vec![base, upper], &settings(vec![]), None).expect("모델");
+        let q = [0.0, 120f64.to_radians(), 0.0, 0.0, 0.0, 0.0];
+        let n = model.nearest(&q, WINDOW_MM);
+        let contact = n.contact.unwrap();
+        assert_eq!(model.pair_names(&contact).0, "위팔/위팔");
+        let [moving, other] = model.closest_points(&q, &contact, WINDOW_MM).unwrap();
+        assert!(
+            ((moving - other).length() - n.distance).abs() < 1e-3,
+            "{n:?}"
+        );
+        // 앞이 움직이는 위팔 쪽: 베이스 상자 윗면 위에 있고, 뒤는 그 윗면 위의 점이다
+        assert!(
+            moving.z > 110.0 && (other.z - 110.0).abs() < 1e-3,
+            "{moving} {other}"
+        );
+        assert!(
+            model
+                .closest_points(&q, &contact, n.distance - 1.0)
+                .is_none(),
+            "창 밖"
+        );
+
+        // 안전 평면: 뒤의 점은 평면 위, 앞의 점은 그 바로 위
+        let tip = cube("위팔/끝", "위팔", 2, [0.0, 0.0, 200.0], 5.0);
+        let model = Model::new(&arm(), vec![tip], &settings(vec![desk()]), None).expect("모델");
+        let q = [0.0, 125f64.to_radians(), 0.0, 0.0, 0.0, 0.0];
+        let [above, on] = model
+            .closest_points(&q, &Contact::Plane(0, 0), 100.0)
+            .unwrap();
+        assert!(on.z.abs() < 1e-4 && above.z > 0.0, "{above} {on}");
+        assert!((above.x - on.x).abs() < 1e-4 && (above.y - on.y).abs() < 1e-4);
+        let gap = model.plane_clearance(&q, 2).distance;
+        assert!((above.z - gap).abs() < 1e-3, "{above} {gap}");
     }
 
     #[test]

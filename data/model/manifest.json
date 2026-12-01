@@ -1,0 +1,13 @@
+{"about": "펜던트 화면의 3D 모양 파일 (docs/decisions/0048-pendant-screen.md의 5). uv run python -m horibot_design.model build이 만든다. 손으로 고치지 않는다.", "format": 1, "units": "mm", "source": "095e7aabf004f193", "gltfpack": "1.3.0", "triangles": 91974, "meshes": 26, "bytes": 548088, "camera": {"name": "D405", "link": 5, "xyz_mm": [49.334, 23.4, 70.31], "quat_xyzw": [-0.4055798, -0.579228, -0.4055798, 0.579228]},
+"shapes": [
+{"name": "link0", "link": 0, "file": "91d944a770a7b282.glb", "triangles": 29524, "meshes": 4, "bytes": 161716, "raw_bytes": 1134496},
+{"name": "link1", "link": 1, "file": "d5d6cc453d7ce0bf.glb", "triangles": 11396, "meshes": 3, "bytes": 67444, "raw_bytes": 429456},
+{"name": "link2", "link": 2, "file": "9561f074a6bd42a9.glb", "triangles": 13016, "meshes": 3, "bytes": 75232, "raw_bytes": 510424},
+{"name": "link3", "link": 3, "file": "d943f38fb0d66190.glb", "triangles": 12372, "meshes": 3, "bytes": 74260, "raw_bytes": 488748},
+{"name": "link4", "link": 4, "file": "45572bbc49d9c5f8.glb", "triangles": 7646, "meshes": 3, "bytes": 48716, "raw_bytes": 293736},
+{"name": "link5", "link": 5, "file": "8f029ab6ef58cb4f.glb", "triangles": 8388, "meshes": 3, "bytes": 52512, "raw_bytes": 323192},
+{"name": "link6", "link": 6, "file": "8c73d3aa985fdc8c.glb", "triangles": 2472, "meshes": 2, "bytes": 16000, "raw_bytes": 93516},
+{"name": "gripper", "link": 6, "tool": "gripper", "file": "a3f27c4bf7c6aa24.glb", "triangles": 5952, "meshes": 3, "bytes": 40276, "raw_bytes": 248652},
+{"name": "finger1", "link": 6, "tool": "gripper", "slide_mm_per_mm": [0.0, 0.0, 0.5], "file": "9620a5ee25de444a.glb", "triangles": 604, "meshes": 1, "bytes": 5964, "raw_bytes": 26688},
+{"name": "finger2", "link": 6, "tool": "gripper", "slide_mm_per_mm": [0.0, 0.0, -0.5], "file": "d39c3a3e0e3c81c9.glb", "triangles": 604, "meshes": 1, "bytes": 5968, "raw_bytes": 26688}
+]}

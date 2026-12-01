@@ -50,9 +50,9 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, Client, ClientKind, Enable, Envelope, Event, FromController,
-    GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog, Limits,
-    Near as ApiNear, Pose as ApiPose, ReasonKind, RecordsStatus, Reply, ReplyCode, State, StepSize,
-    Subscribe, ToController, compatible,
+    Geometry, GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog,
+    Limits, Near as ApiNear, Pose as ApiPose, ReasonKind, RecordsStatus, Reply, ReplyCode, State,
+    StepSize, Subscribe, ToController, compatible,
 };
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::time::MissedTickBehavior;
@@ -187,6 +187,8 @@ pub struct Info {
     pub poses: Vec<String>,
     /// 한계와 단의 값 (로봇 설정): 화면이 색과 조그 단의 값을 그린다
     pub limits: Limits,
+    /// 3D에 그릴 생김새: 관절 축, 직교 조그의 베이스 기준 쪽, 안전 평면 (0048의 5)
+    pub geometry: Geometry,
     /// 실행 루프의 박자 [s] (상태의 가장 빠른 주기)
     pub period: f64,
     /// 끊긴 것으로 보는 시간 ([`LIVENESS`], 시험에서 줄인다)
@@ -915,6 +917,7 @@ impl Hub {
                 installation_hash: info.installation_hash.clone(),
                 poses: info.poses.clone(),
                 limits: Box::new(info.limits.clone()),
+                geometry: Box::new(info.geometry.clone()),
             }),
         };
         self.answer(session, id, welcome);
@@ -1417,7 +1420,13 @@ fn jog_of(status: &JogStatus) -> ApiJog {
         input: None,
         note: None,
         near: None,
+        tool_axes: None,
     }
+}
+
+/// 직교 조그의 쪽(오른쪽, 멀리, 위)을 API로: 단위 벡터라 소수 넷째 자리까지.
+pub fn axes_of(axes: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    axes.map(|axis| axis.map(|v| round(v, 1e-4) + 0.0))
 }
 
 /// 날 값 → API의 상태: 각은 °, 길이는 mm, 끝점과 링크 자리는 여섯 관절을 다 읽었을 때 정기구학으로 낸다. 기록
@@ -1463,6 +1472,7 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
     }
     let known = view.q.iter().all(|v| v.is_finite());
     let kinematics = &info.kinematics;
+    let tool = known.then(|| kinematics.tool_pose(&view.q));
     State {
         phase: view.phase,
         safety: view.safety,
@@ -1479,7 +1489,7 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
         temp_c,
         voltage_v,
         servo_errors,
-        tcp: known.then(|| pose_of(&kinematics.tool_pose(&view.q))),
+        tcp: tool.as_ref().map(pose_of),
         links: known.then(|| kinematics.link_frames(&view.q).map(|frame| pose_of(&frame))),
         flange: known.then(|| pose_of(&kinematics.forward(&view.q))),
         gripper: view.gripper.as_ref().map(|gripper| GripperState {
@@ -1502,7 +1512,13 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
                 other: near.other.clone(),
                 distance_mm: round(f64::from(near.distance), 0.1),
                 scale: round(near.scale, 0.01),
+                points_mm: near
+                    .points
+                    .map(|points| points.map(|p| p.map(|v| round(f64::from(v), 0.1) + 0.0))),
             }),
+            tool_axes: tool
+                .as_ref()
+                .map(|pose| axes_of(jog::tool_axes(&pose.rotation))),
             ..jog_of(&view.jog)
         },
         tool: view.tool.clone(),
@@ -1569,6 +1585,16 @@ mod tests {
 
     fn info() -> Info {
         let kinematics = kinematics();
+        let geometry = Geometry {
+            joint_axes: kinematics.axes(),
+            // 책상 앞(+x)에 서서 벽 쪽(-x)을 본다 (설치 설정의 처음 값)
+            jog_base_axes: axes_of(jog::base_axes(std::f64::consts::PI)),
+            planes: vec![horibot_api::SafetyPlane {
+                name: "책상".to_owned(),
+                normal: [0.0, 0.0, 1.0],
+                offset_mm: 0.0,
+            }],
+        };
         Info {
             robot: "horibot".to_owned(),
             tool: "평행 그리퍼".to_owned(),
@@ -1587,6 +1613,7 @@ mod tests {
                 ))
                 .unwrap(),
             ),
+            geometry,
             period: 0.01,
             liveness: QUIET,
         }
@@ -2060,6 +2087,15 @@ mod tests {
             assert_eq!(limits.jog_speeds.fast.joint_deg_s, 20.0);
             assert_eq!(limits.jog_steps.small.joint_deg, 0.1);
             assert_eq!(limits.gripper_max_width_mm, Some(60.0));
+            // 3D의 생김새: 관절 축은 기구학의 것, 직교 조그의 쪽은 책상 앞에 서서 벽 쪽을 볼 때 오른쪽이 +y, 멀리가
+            // -x, 위가 +z다
+            let geometry = welcome.geometry.as_ref().unwrap();
+            assert_eq!(geometry.joint_axes, kinematics().axes());
+            assert_eq!(
+                geometry.jog_base_axes,
+                [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+            );
+            assert_eq!(geometry.planes[0].name, "책상");
             // 핑은 실행 루프를 거치지 않고 바로 답한다
             let (_, pong) = robot.request(ToController::Ping).await.unwrap();
             assert_eq!(pong.code, ReplyCode::Ok);

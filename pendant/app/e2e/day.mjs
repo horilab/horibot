@@ -2,11 +2,12 @@
 //
 // 시뮬레이션 서버와 컨트롤러 서비스(`serve --sim --pendant`)를 띄우고, 헤드리스 크롬을 폰처럼(터치, 412 × 915) 열어
 // 화면을 손가락으로 누르며 하루의 앞부분을 돌린다:
-//   허용 없이는 일어나기가 눌리지 않는다 → 허용을 누른 채 다른 손가락으로 일어나기 → 가다 허용을 떼면 길 위에 서고
-//   까닭 카드가 뜬다 → 다시 누른 채 이어 가기 → 준비 → 조그(누르는 동안 가고 떼면 선다, 정밀은 한 걸음) → 홈 자세로
+//   LTE처럼 느린 망에서 첫 화면과 3D 모양이 5초 안에 뜬다 → 허용 없이는 일어나기가 눌리지 않는다 → 허용을
+//   누른 채 다른 손가락으로 일어나기 → 가다 허용을 떼면 길 위에 서고 까닭 카드가 뜬다 → 다시 누른 채 이어 가기 → 준비 → 조그(누르는 동안 가고 떼면 선다, 정밀은 한 걸음) → 홈 자세로
 //   가기 → 자세 적어 두기 → 그리퍼 펴기와 잡기 → 관절 값 표 → 정지를 누르면 까닭 카드 → 넓은 배치에서 Space를
-//   누른 채 D로 조그, Esc로 정지 → 허용을 누른 채 쉬러 가기 → 꺼짐 → 넓은 배치 → 컨트롤러가 꺼지면 끊김 띠. 그동안
-//   한 번도 떨지 않는다 (떨림은 진짜 문제에만, 0048의 2).
+//   누른 채 D로 조그, Esc로 정지 → 허용을 누른 채 쉬러 가기 → 꺼짐 → 넓은 배치 → 컨트롤러가 꺼지면 끊김 띠와
+//   흐린 팔. 그동안 한 번도 떨지 않는다 (떨림은 진짜 문제에만, 0048의 2). 3D는 조그하는 동안 팔을 따라 그리고, 조그
+//   칸의 고름대로 화살표를 그린다.
 // 크롬은 개발자 도구 규약(CDP)으로 몰고, Node에 든 웹소켓과 fetch만 쓴다 (새 꾸러미가 없다).
 //
 // 쓰는 것: 레포의 .venv(`uv sync`), cargo, PC에 깔린 크롬이나 엣지, 만든 화면(`corepack pnpm e2e`가 먼저 만든다).
@@ -37,11 +38,23 @@ const BROWSERS = WINDOWS
 /** 한 단계를 기다리는 상한 [ms]: 일어나기가 24초쯤, 쉬러 가기가 14초쯤이다 (0048의 2) */
 const STEP_MS = 90_000;
 
+/** LTE 어림: 내려받기 12 Mbps, 올리기 5 Mbps, 왕복 60 ms (CDP는 바이트/초) */
+const LTE = {
+  offline: false,
+  latency: 60,
+  downloadThroughput: (12e6 / 8) | 0,
+  uploadThroughput: (5e6 / 8) | 0,
+};
+/** 첫 화면의 통과 기준 [ms] (0048의 5, 가정) */
+const FIRST_SCREEN_MS = 5000;
+
 const shotsArg = process.argv.indexOf("--shots");
 const SHOTS = shotsArg > 0 ? resolve(process.argv[shotsArg + 1] ?? "") : undefined;
 
 const children = [];
 const temps = [];
+/** 실패하면 그때의 화면을 남긴다 (--shots를 줬을 때) */
+let shotOnFailure;
 function cleanUp() {
   for (const child of children.reverse()) {
     try {
@@ -220,6 +233,9 @@ async function openBrowser(tmp) {
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-extensions",
+      // 3D(WebGL)를 GPU 없이 그린다: 헤드리스 크롬은 SwiftShader를 따로 허락해야 쓴다
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
       "--window-size=412,915",
       "about:blank",
     ],
@@ -341,6 +357,11 @@ async function main() {
   await narrowScreen(cdp);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  // 첫 화면은 LTE처럼 느린 망에서 기억 없이 연다 (0048의 5의 통과 기준(가정): LTE에서 첫 화면 5초 안)
+  await cdp.send("Network.enable");
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await cdp.send("Network.emulateNetworkConditions", LTE);
+  const opened = Date.now();
   await cdp.send("Page.navigate", { url });
 
   const hands = new Hands(cdp);
@@ -374,10 +395,28 @@ async function main() {
     writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, "base64"));
   };
   const step = (what) => log(`- ${what}`);
+  shotOnFailure = () => shot("fail");
 
-  step("꺼짐 화면이 뜬다");
+  step("꺼짐 화면이 뜬다 (LTE처럼 느린 망에서: 허용 버튼과 3D가 5초 안)");
   await until("꺼짐", async () => (await pill()) === "꺼짐");
   await until("일어나기 버튼", async () => (await text("flow-action")) === "일어나기");
+  const uiMs = Date.now() - opened;
+  await until("3D 모양", async () => (await attr("viewer", "data-model")) === "ready");
+  await until("3D에 팔을 그림", async () => (await attr("viewer", "data-drawn-j1")) !== null);
+  const viewMs = Date.now() - opened;
+  log(
+    `  첫 화면 (LTE 어림): 상태와 허용 버튼 ${(uiMs / 1000).toFixed(1)}초, 3D ${(viewMs / 1000).toFixed(1)}초`,
+  );
+  if (uiMs > FIRST_SCREEN_MS || viewMs > FIRST_SCREEN_MS)
+    throw new Error(`첫 화면이 ${FIRST_SCREEN_MS / 1000}초를 넘었다`);
+  if ((await attr("viewer", "data-shapes")) !== "10") throw new Error("모양 파일을 다 읽지 못했다");
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  });
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: false });
   if ((await cdp.eval("navigator.vibrate(1), window.__buzzes")) !== 1)
     throw new Error("떨림을 세지 못한다");
   await cdp.eval("window.__buzzes = 0");
@@ -425,18 +464,46 @@ async function main() {
   if ((await attr("jog-0-plus", "disabled")) === null) throw new Error("허용 없이 조그가 눌린다");
   const start = await angle(0);
 
-  step("조그: 허용을 누른 채 J1 +를 누르는 동안 가고, 떼면 선다");
+  if ((await attr("viewer", "data-arrows")) !== "joint/base")
+    throw new Error(`3D의 조그 화살표: ${await attr("viewer", "data-arrows")}`);
+  const drawnBefore = Number(await attr("viewer", "data-drawn-j1"));
+
+  step("조그: 허용을 누른 채 J1 +를 누르는 동안 가고, 떼면 선다 (3D도 따라 그린다)");
   await hands.press(1, "enable");
   await effective();
   await hands.press(2, "jog-0-plus");
   await sleep(1500);
   await hands.lift(2);
   await until("J1이 갔다", async () => (await angle(0)) > start + 3);
+  await until(
+    "3D가 J1을 따라 그렸다",
+    async () => Number(await attr("viewer", "data-drawn-j1")) > drawnBefore + 3,
+  );
   await sleep(1200);
   const stopped = await angle(0);
   await sleep(500);
   if (Math.abs((await angle(0)) - stopped) > 0.2) throw new Error("떼었는데 계속 간다");
   await shot("6-jogged");
+
+  step("3D: 직교로 바꾸면 화살표도 직교, 위에서 보기");
+  await hands.tap(2, "jog-kind-cartesian");
+  await until(
+    "직교 화살표",
+    async () => (await attr("viewer", "data-arrows")) === "cartesian/base",
+  );
+  await hands.tap(2, "view-top");
+  await until("위에서 그렸다", async () => (await attr("viewer", "data-drawn-view")) === "top");
+  await shot("6b-cartesian-top");
+  // 팔이 서 있어도 고르면 바로 그린다
+  await hands.tap(2, "view-camera");
+  await until(
+    "손목 카메라 쪽으로 그렸다",
+    async () => (await attr("viewer", "data-drawn-view")) === "camera",
+  );
+  await shot("6c-camera");
+  await hands.tap(2, "jog-kind-joint");
+  await until("관절 화살표", async () => (await attr("viewer", "data-arrows")) === "joint/base");
+  await hands.tap(2, "view-person");
 
   step("정밀: 크게 고르고 + 한 번이 한 걸음 (2°)");
   await hands.tap(2, "jog-mode-step");
@@ -484,6 +551,7 @@ async function main() {
   step("넓은 배치: Space를 누른 채 D를 누르는 동안 J1이 가고, Esc는 정지다");
   await wideScreen(cdp);
   await until("넓은 배치", async () => (await text("stop"))?.includes("Esc"));
+  await until("넓은 배치의 3D", async () => (await attr("viewer", "data-model")) === "ready");
   const keyed = await angle(0);
   await key("keyDown", "Space");
   await effective();
@@ -516,10 +584,20 @@ async function main() {
   await until("넓은 배치", async () => (await text("stop"))?.includes("Esc"));
   await until("왕복 시간", async () => /연결됨 \d+ ms/.test((await text("link-chip")) ?? ""));
   await shot("13-wide");
+  if (SHOTS) {
+    // 어두운 모드의 3D 바탕 (흰 부품과 검은 부품이 다 보이는지는 그림으로 본다)
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: "dark" }],
+    });
+    await sleep(500);
+    await shot("13b-wide-dark");
+    await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  }
 
   step("컨트롤러가 꺼지면 끊김 띠가 뜬다");
   controller.kill();
   await until("끊김 띠", async () => (await text("lost-bar"))?.includes("연결이 끊겼다"), 10_000);
+  await until("3D의 팔을 흐리게", async () => (await attr("viewer", "data-dim")) === "true");
   await shot("14-lost");
 
   step("평소 조종에는 한 번도 떨지 않았다 (끊긴 뒤 1초가 지나도)");
@@ -538,6 +616,7 @@ try {
   process.exit(0);
 } catch (error) {
   log(`실패: ${error instanceof Error ? error.message : String(error)}`);
+  await shotOnFailure?.().catch(() => {});
   cleanUp();
   process.exit(1);
 }

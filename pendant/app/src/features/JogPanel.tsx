@@ -5,6 +5,7 @@
 // - 게임패드가 조종하면 게임패드의 고름을 보이기만 한다.
 // - 부딪힘 지킴이의 창 안에 든 짝이 있으면 가장 가까운 짝과 거리, 느려진 몫을 보인다 (떨지 않는다, 0048의 2).
 // - 넓은 배치(PC)는 줄마다 키를 같이 보인다 (jog/keys.ts).
+// - 줄마다 앞에 색 점이 있고 3D의 방향 화살표가 같은 색이다 (jog/colors.ts, 0048의 4).
 
 import { useRef, type PointerEvent, type ReactNode } from "react";
 
@@ -22,6 +23,7 @@ import {
   levelText,
 } from "@horibot/panels";
 
+import { ROW_COLORS } from "../jog/colors";
 import type { JogDriver, Push } from "../jog/drive";
 import { ROW_KEY_NAMES } from "../jog/keys";
 import { choosable } from "../jog/useJog";
@@ -129,6 +131,12 @@ export function JogPanel({
           return (
             <div key={row.label} className="grid grid-cols-[1fr_64px_64px] items-center gap-1.5">
               <span className="flex min-w-0 items-baseline gap-1.5">
+                <span
+                  data-testid={`jog-dot-${k}`}
+                  aria-hidden
+                  className="inline-block size-2.5 flex-none self-center rounded-full"
+                  style={{ background: ROW_COLORS[k] }}
+                />
                 <b className="whitespace-nowrap">{row.label}</b>
                 {value === undefined ? null : (
                   <span data-testid={`jog-value-${k}`} className="tabular-nums text-mute">
