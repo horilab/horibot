@@ -1,0 +1,209 @@
+{
+  "type": "state",
+  "seq": 330,
+  "t": 1796010004300,
+  "body": {
+    "phase": "resting",
+    "safety": "normal",
+    "motion": "paused",
+    "mode": "manual",
+    "control": {
+      "kind": "pendant",
+      "name": "폰",
+      "session": 7
+    },
+    "speed_percent": 100.0,
+    "queued": 0,
+    "q_deg": [
+      0.1,
+      -29.8,
+      99.7,
+      20.2,
+      90.0,
+      0.0
+    ],
+    "target_deg": [
+      0.0,
+      -30.0,
+      100.0,
+      20.0,
+      90.0,
+      0.0
+    ],
+    "load_percent": [
+      0.4,
+      -31.2,
+      12.5,
+      5.1,
+      -0.8,
+      0.2
+    ],
+    "temp_c": [
+      35,
+      41,
+      40,
+      33,
+      32,
+      31
+    ],
+    "voltage_v": [
+      12.1,
+      12.0,
+      12.0,
+      12.1,
+      12.1,
+      12.1
+    ],
+    "servo_errors": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "tcp": {
+      "xyz_mm": [
+        252.4,
+        0.3,
+        108.6
+      ],
+      "quat_xyzw": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "links": [
+      {
+        "xyz_mm": [
+          0.0,
+          0.0,
+          60.0
+        ],
+        "quat_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      {
+        "xyz_mm": [
+          0.0,
+          47.0,
+          112.0
+        ],
+        "quat_xyzw": [
+          0.0,
+          -0.258819,
+          0.0,
+          0.965926
+        ]
+      },
+      {
+        "xyz_mm": [
+          94.5,
+          47.0,
+          275.7
+        ],
+        "quat_xyzw": [
+          0.0,
+          0.573576,
+          0.0,
+          0.819152
+        ]
+      },
+      {
+        "xyz_mm": [
+          252.4,
+          1.5,
+          230.1
+        ],
+        "quat_xyzw": [
+          0.0,
+          0.707107,
+          0.0,
+          0.707107
+        ]
+      },
+      {
+        "xyz_mm": [
+          252.4,
+          0.3,
+          190.5
+        ],
+        "quat_xyzw": [
+          0.0,
+          0.707107,
+          0.0,
+          0.707107
+        ]
+      },
+      {
+        "xyz_mm": [
+          252.4,
+          0.3,
+          160.0
+        ],
+        "quat_xyzw": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "flange": {
+      "xyz_mm": [
+        252.4,
+        0.3,
+        152.0
+      ],
+      "quat_xyzw": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "gripper": {
+      "width_mm": 35.9,
+      "target_mm": 35.9,
+      "grip": "reached",
+      "load_percent": 1.2,
+      "temp_c": 30
+    },
+    "jog": {
+      "kind": "joint",
+      "frame": "base",
+      "mode": "move",
+      "speed": "slow",
+      "step": "small"
+    },
+    "tool": "평행 그리퍼",
+    "reason": {
+      "kind": "enable_released",
+      "detail": "허용을 놓아 길 위에 섰다: 허용을 누른 채 이어서 간다",
+      "by": {
+        "kind": "pendant",
+        "name": "폰",
+        "session": 7
+      },
+      "at_ms": 1796010004200
+    },
+    "kinematics_hash": "3f9a1c07",
+    "records": {
+      "recording": true,
+      "folder": "controller/2026-12-01_093012_serve-hori1",
+      "free_gb": 41.83,
+      "clock_synced": true,
+      "upload": {
+        "last_ms": 1796009880000,
+        "unsent": 0
+      }
+    },
+    "notices": []
+  }
+}

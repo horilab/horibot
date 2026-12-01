@@ -110,6 +110,9 @@ pub struct State {
     /// 조종권을 쥔 손님. 아무도 쥐지 않았으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<Client>,
+    /// 허용을 쥔 쪽: 조종권을 쥔 손님이 허용을 누르고 있으면(게임패드는 LT) 그 손님이다 (0048의 2)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable: Option<Client>,
     /// 속도 비율 [%]
     pub speed_percent: f64,
     /// 지금 도는 명령 (이동, 그리퍼)
@@ -146,15 +149,66 @@ pub struct State {
     pub jog: JogStatus,
     /// 단 도구의 이름 (설치 설정)
     pub tool: String,
-    /// 흐름이나 안전 상태의 까닭 (서보가 답하지 않음, 일어나지 못한 까닭, 멈춘 까닭)
+    /// 까닭: 팔이 섰거나, 받지 않았거나, 기다리는 까닭 (0048의 3의 까닭 카드). 없으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    pub reason: Option<Reason>,
     /// 링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)
     pub kinematics_hash: String,
     /// 기록: 남기는지, 남은 공간, 올리기 (0048의 8)
     pub records: RecordsStatus,
     /// 살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
     pub notices: Vec<Notice>,
+}
+
+/// 까닭 하나 (0048의 3): 화면의 까닭 카드가 보인다. 상태에 실려 와서 새로 고치거나 다른 기기로 열어도 같은 카드가
+/// 뜬다. 그 일이 풀리면 빠지고(확인, 이어서, 서보가 다시 답함, 다음 명령), 손님이 한 일은 10초 뒤 빠진다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Reason {
+    pub kind: ReasonKind,
+    /// 사람이 읽는 글: 무슨 일인지와 할 일. 입력 장치의 이름은 쓰지 않는다 ("LT" 대신 "허용"). 거리와 온도 같은
+    /// 숫자도 여기에 든다
+    pub detail: String,
+    /// 관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<u8>,
+    /// 그 일을 한 손님 (정지를 누른 쪽, 조종권을 가져간 쪽, 허용을 놓은 쪽). 컨트롤러가 스스로 한 일이면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Client>,
+    /// 생긴 때 [ms]: 봉투의 `t`와 같은 시계 (실물은 유닉스 시각, 시뮬레이션은 시뮬레이션 시각)
+    pub at_ms: u64,
+}
+
+/// 까닭의 종류 (0048의 3의 표). 화면은 종류로 누를 것을 고른다. 새 종류는 더하기만 한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonKind {
+    /// 서보가 답하지 않는다 (서보 전원의 + 플러그를 뺐다). 꽂으면 빠진다
+    NoServoPower,
+    /// 점검에 걸려 일어나지 않았다 (도구, 구운 값, 영점, 온도, 전압)
+    CheckFailed,
+    /// 허용을 놓아 길 위에 섰다 (멈춤): 허용을 누른 채 이어서
+    EnableReleased,
+    /// 허용 신호가 끊겨 섰다 (0.2초): 허용을 누른 채 이어서
+    EnableLost,
+    /// 가는 길이 막혀 가지 않았다 (부딪힘 검사, 관절 한계, IK 해 없음)
+    Blocked,
+    /// 조그가 섰거나 받지 않았다 (부딪힐 것 같음, 관절 한계, 풀지 못하는 걸음)
+    JogStopped,
+    /// 아래팔이 선반에 앉아 있어 조그하지 않는다: 일어나기 먼저
+    Seated,
+    /// 그리퍼가 물건을 쥐고 있어 쉬러 가지 않는다: 내려놓고 편 뒤
+    HoldingObject,
+    /// 보호 정지 (따라가기 오차, 조종하던 연결이 끊김, 컨트롤러가 다시 떴음): 사람 확인을 기다린다
+    ProtectiveStop,
+    /// 서보가 뜨거워 식히는 중이다 (보호 정지): 식은 뒤에 확인을 받는다
+    Overheat,
+    /// 고장 (서보 보호, 토크가 꺼짐, 통신, 실행 루프): 사람 확인을 기다린다
+    Fault,
+    /// 손님이 한 일 (정지를 눌렀다, 조종권을 가져갔다): 10초 뒤 빠진다
+    ClientAction,
+    /// 그 밖
+    Other,
 }
 
 /// 기록 칸 (0048의 8, 0026의 5): 서비스의 기록을 쓰고 있는지와 기록 폴더의 남은 공간, 기록 올리기.
@@ -383,6 +437,26 @@ pub enum Event {
         /// 사람이 읽는 까닭
         detail: String,
     },
+    /// 멈춤: 허용을 놓거나 그 신호가 끊겨 길 위에 섰다 (줄과 흐름은 그대로다). 허용을 누른 채 이어서를 보내면 간다
+    /// (0048의 2)
+    #[schemars(title = "PausedEvent")]
+    Paused {
+        cause: PauseCause,
+        /// 허용을 놓은 손님 (조종하던 쪽)
+        by: Client,
+        /// 사람이 읽는 글
+        detail: String,
+    },
+    /// 거절: 번호 없는 입력(허용 신호, 조그, 걸음, 게임패드 버튼)을 받지 않았다. 번호가 있는 명령은 답으로 알린다
+    #[schemars(title = "RefusedEvent")]
+    Refused {
+        /// 보낸 손님
+        by: Client,
+        /// 받지 않은 입력 (사람이 읽는 이름: "조그", "걸음", "허용", "일어나기" 등)
+        input: String,
+        /// 받지 않은 까닭
+        detail: String,
+    },
     /// 사람 확인으로 준비로 돌아왔다
     #[schemars(title = "RecoveredEvent")]
     Recovered {
@@ -445,6 +519,16 @@ pub enum CameraOff {
     NotSeen,
     /// 처음부터 닿지 않았다 (이름을 찾지 못했거나 SSH 포트가 답하지 않았다): 이미 꺼져 있었을 수 있다
     Unreachable,
+}
+
+/// 멈춤의 까닭 (허용).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseCause {
+    /// 허용을 놓았다 (게임패드는 LT)
+    Released,
+    /// 허용 신호가 0.2초 안에 오지 않았다
+    SignalLost,
 }
 
 /// 보호 정지의 까닭.

@@ -24,6 +24,13 @@ pub enum ToController {
     /// 조종권 돌려주기
     #[schemars(title = "ReleaseControlMsg")]
     ReleaseControl,
+    /// 허용 신호 (흐름, 0048의 2): 허용 버튼을 누르는 동안 50 ms마다 `held: true`를, 뗄 때 한 번 `held: false`를
+    /// 보낸다. 번호를 주지 않는다 (받지 않으면 거절 이벤트가 온다). 0.2초 안에 다음 것이 오지 않으면 뗀 것으로 본다.
+    /// 누르기 시작하면(앞 신호가 없거나 끊겼으면) 조종권을 가져온다. 수동 모드에서 펜던트의 움직임(일어나기, 쉬러
+    /// 가기, 이동, 그리퍼, 조그, 걸음, 쉬러 가는 끄기)은 허용이 살아 있을 때만 받고, 가는 중에 놓이거나 끊기면 그 길
+    /// 위에 선다 (멈춤 이벤트): 허용을 누른 채 이어서를 보내야 간다 (일어나기와 쉬러 가기는 같은 명령도 이어서다)
+    #[schemars(title = "EnableMsg")]
+    Enable(Enable),
     /// 모드 바꾸기 (펜던트 화면에서 길게 누른다)
     #[schemars(title = "SetModeMsg")]
     SetMode(SetMode),
@@ -66,11 +73,12 @@ pub enum ToController {
     /// 속도 비율 바꾸기
     #[schemars(title = "SetSpeedMsg")]
     SetSpeed(SetSpeed),
-    /// 조그 (흐름): 누르는 동안 계속 보낸다. 정한 시간(지금 0.2초) 안에 다음 것이 오지 않으면 감속해 선다.
-    /// 번호를 주지 않는다 (받지 않은 까닭은 상태의 조그 칸에 보인다)
+    /// 조그 (흐름): 누르는 동안 계속 보낸다 (50 ms마다). 0.2초 안에 다음 것이 오지 않으면 감속해 선다. 번호를 주지
+    /// 않는다: 받지 않으면 거절 이벤트가 오고, 섰거나 받지 않은 까닭은 상태의 까닭에 보인다. 게임패드와 같은 조그
+    /// 단계를 지난다 (부딪힘 지킴이로 느려지고 선다). 허용을 누를 때 이미 밀고 있었으면 놓았다 다시 밀어야 간다
     #[schemars(title = "JogMsg")]
     Jog(Jog),
-    /// 정밀 조그의 한 걸음
+    /// 정밀 조그의 한 걸음: 누를 때마다 한 번 보낸다 (번호를 주지 않는다)
     #[schemars(title = "JogStepMsg")]
     JogStep(JogStep),
 }
@@ -85,6 +93,14 @@ pub struct Hello {
     pub client: ClientKind,
     /// 사람이 읽는 이름: 화면의 조종권 주인과 기록에 보인다
     pub name: String,
+}
+
+/// 허용 신호.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Enable {
+    /// 누르고 있다. 뗄 때 거짓을 한 번 보낸다
+    pub held: bool,
 }
 
 /// 받을 상태의 주기.

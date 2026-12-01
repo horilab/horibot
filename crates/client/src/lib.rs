@@ -9,6 +9,8 @@
 //!   차례대로 쌓인다 ([`Robot::next_event`], [`EVENT_BUFFER`]개까지).
 //! - 받는 일은 따로 된 작업이 늘 한다: 컨트롤러의 핑에 답하므로, 부르는 쪽이 한동안 아무것도 보내지 않아도 끊기지
 //!   않는다. [`Robot`]을 버리면 연결이 끊긴다 (조종하던 손님이면 컨트롤러가 팔을 세운다, 0047의 3).
+//! - 허용 버튼 (0048의 2): [`Robot::press_enable`]이 [`ENABLE_PERIOD`]마다 허용 신호를 보내고, 돌려받은 것을 버리면
+//!   뗌을 한 번 보낸다. 수동 모드의 펜던트는 허용을 누르는 동안만 움직인다.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -18,8 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
-    API_VERSION, Answer, Backend, ClientKind, CommandRef, Envelope, Event, FromController, Hello,
-    Reply, ReplyCode, State, Subscribe, ToController,
+    API_VERSION, Answer, Backend, ClientKind, CommandRef, Enable, Envelope, Event, FromController,
+    Hello, Reply, ReplyCode, State, Subscribe, ToController,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -34,6 +36,29 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 pub const EVENT_BUFFER: usize = 4096;
 /// 보낼 명령의 줄
 const OUTBOX: usize = 256;
+/// 허용 신호를 보내는 간격 (0048의 2: 컨트롤러는 0.2초 안에 오지 않으면 뗀 것으로 본다)
+pub const ENABLE_PERIOD: Duration = Duration::from_millis(50);
+
+/// 누르고 있는 허용 버튼 ([`Robot::press_enable`]): 버리면 보내기를 멈추고 뗌을 한 번 보낸다.
+pub struct Enabling {
+    task: JoinHandle<()>,
+    outbox: mpsc::Sender<Outgoing>,
+}
+
+impl Enabling {
+    /// 뗀다 (버리는 것과 같다).
+    pub fn release(self) {}
+}
+
+impl Drop for Enabling {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = self.outbox.try_send(Outgoing::Message {
+            id: None,
+            command: ToController::Enable(Enable { held: false }),
+        });
+    }
+}
 
 /// 인사의 답: 붙은 로봇의 정보 (`horibot_api::Answer::Welcome`).
 #[derive(Debug, Clone, PartialEq)]
@@ -296,12 +321,35 @@ impl Robot {
         }
     }
 
-    /// 번호 없이 보낸다: 답이 없다 (조그처럼 흘려보내는 명령).
+    /// 번호 없이 보낸다: 답이 없다 (조그처럼 흘려보내는 명령). 받지 않으면 거절 이벤트가 온다.
     pub async fn send(&self, command: ToController) -> Result<(), Error> {
         self.outbox
             .send(Outgoing::Message { id: None, command })
             .await
             .map_err(|_| self.closed_error())
+    }
+
+    /// 허용 버튼을 누른다 (0048의 2): [`ENABLE_PERIOD`]마다 허용 신호를 보낸다. 누르기 시작하면 컨트롤러가 이 손님에게
+    /// 조종권을 준다. 돌려받은 것을 버리면 뗀다.
+    pub fn press_enable(&self) -> Enabling {
+        let outbox = self.outbox.clone();
+        let task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(ENABLE_PERIOD);
+            loop {
+                ticker.tick().await;
+                let held = Outgoing::Message {
+                    id: None,
+                    command: ToController::Enable(Enable { held: true }),
+                };
+                if outbox.send(held).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Enabling {
+            task,
+            outbox: self.outbox.clone(),
+        }
     }
 
     /// 상태를 받을 주기 [Hz]를 고른다 (0이면 받지 않는다).

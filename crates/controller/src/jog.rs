@@ -55,6 +55,10 @@ const STEP_JUMP: f64 = 10.0 * std::f64::consts::PI / 180.0;
 const OPEN_WITHIN_MM: f64 = 2.0;
 /// 조그 종류, 기준, 이동·정밀과 그 단을 바꾸는 버튼
 const CHANGES: u32 = button::Y | button::X | button::MINUS | button::RB | button::LB;
+/// 아래팔이 선반에 앉은 채 게임패드로 민 것을 받지 않은 안내
+const SEATED_PAD: &str = "아래팔이 선반에 앉아 있다: 홈 버튼(LT를 쥔 채)으로 먼저 일어난다";
+/// 아래팔이 선반에 앉아 움직이는 입력을 받지 않은 까닭 (입력 장치의 이름을 쓰지 않는다, 0048의 3)
+pub const SEATED_REASON: &str = "아래팔이 선반에 앉아 있어 조그하지 않는다: 일어나기 먼저";
 /// 관절 조그에서 키(스틱 ↑, →와 십자 키 ↑, →)가 미는 관절의 쪽 (J1 ~ J6). 홈 자세에서 팔의 움직임이 직교 조그의
 /// 같은 키와 맞게 고른다 (0043): 왼 스틱 → J1은 도구 끝이 오른쪽, 오른 스틱 ↑ J3은 위, 십자 키 ↑ J4는 도구 끝이
 /// 멀리, → J5는 도구 끝이 오른쪽, 오른 스틱 → J6은 위에서 볼 때 시계 방향. 왼 스틱 ↑ J2는 위팔을 든다 (도구 끝은
@@ -124,7 +128,7 @@ impl JogMode {
 
 impl StepSize {
     /// 손으로 알릴 순번 (작게 1, 중간 2, 크게 3), 로봇 설정의 걸음 표의 줄
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         match self {
             StepSize::Small => 0,
             StepSize::Medium => 1,
@@ -191,7 +195,7 @@ impl Frame {
 
 impl Speed {
     /// 손으로 알릴 순번 (느림 1, 보통 2, 빠름 3), 로봇 설정의 빠르기 표의 줄
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         match self {
             Speed::Slow => 0,
             Speed::Normal => 1,
@@ -419,10 +423,7 @@ impl PadJog {
                 self.refused_seated = false;
             } else if !self.refused_seated {
                 self.refused_seated = true;
-                refuse(
-                    &mut update,
-                    "아래팔이 선반에 앉아 있다: 홈 버튼(LT를 쥔 채)으로 먼저 일어난다",
-                );
+                refuse(&mut update, SEATED_PAD);
             }
             return update;
         }
@@ -532,17 +533,7 @@ impl PadJog {
     /// 선은 `linear`, 돌림은 `rotation`을 곱한다. 이동에서는 속도, 정밀에서는 한 걸음이다.
     fn tool_keys(&self, keys: &[f64; 6], tool: &Mat3, linear: f64, rotation: f64) -> [f64; 6] {
         let [lx, ly, rx, ry, dx, dy] = *keys;
-        let (right, forward, up) = match self.status.frame {
-            Frame::Base => {
-                let (s, c) = self.settings.facing.sin_cos();
-                ([s, -c, 0.0], [c, s, 0.0], [0.0, 0.0, 1.0])
-            }
-            Frame::Tool => {
-                let column = |k: usize| [tool[0][k], tool[1][k], tool[2][k]];
-                let z = column(2);
-                (column(1), column(0), [-z[0], -z[1], -z[2]])
-            }
-        };
+        let (right, forward, up) = frame_axes(self.status.frame, self.settings.facing, tool);
         let mut out = [0.0; 6];
         for k in 0..3 {
             // 왼 스틱: 오른쪽·왼쪽, 멀리·가까이. 오른 스틱 세로: 위·아래
@@ -553,6 +544,60 @@ impl PadJog {
             out[k + 3] = (-rx * up[k] + dy * right[k] - dx * forward[k]) * rotation;
         }
         out
+    }
+}
+
+/// 직교 조그의 사람 기준 축 (베이스 좌표계의 단위 벡터): 오른쪽, 멀리, 위. 베이스 기준은 사람이 팔을 보는 방향
+/// `facing` [rad]에서, 도구 기준은 도구의 축에서 고른다 (도구 y가 오른쪽, x가 멀리, -z가 위).
+fn frame_axes(frame: Frame, facing: f64, tool: &Mat3) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    match frame {
+        Frame::Base => {
+            let (s, c) = facing.sin_cos();
+            ([s, -c, 0.0], [c, s, 0.0], [0.0, 0.0, 1.0])
+        }
+        Frame::Tool => {
+            let column = |k: usize| [tool[0][k], tool[1][k], tool[2][k]];
+            let z = column(2);
+            (column(1), column(0), [-z[0], -z[1], -z[2]])
+        }
+    }
+}
+
+/// API 조그의 축 → 조그 명령 (0048의 8). 관절 조그의 축은 J1 ~ J6 (+는 관절의 + 쪽)이고, 직교 조그의 축은
+/// 오른쪽·멀리·위로 옮기기와 그 세 축 둘레로 돌리기(오른손 법칙)다 (쪽은 [`frame_axes`]). `size`는 지금 단의 [선,
+/// 돌림, 관절] 값이다: 이동이면 빠르기 [m/s, rad/s, rad/s], 정밀(`step`)이면 한 걸음 [m, rad, rad]이다.
+pub fn api_command(
+    status: &JogStatus,
+    axes: &[f64; 6],
+    size: [f64; 3],
+    facing: f64,
+    tool: &Mat3,
+    step: bool,
+) -> Command {
+    let [linear, rotation, joint] = size;
+    match status.kind {
+        Kind::Joint => {
+            let v = axes.map(|a| a * joint);
+            if step {
+                Command::StepJoint(v)
+            } else {
+                Command::Joint(v)
+            }
+        }
+        Kind::Cartesian => {
+            let (right, forward, up) = frame_axes(status.frame, facing, tool);
+            let mut out = [0.0; 6];
+            for k in 0..3 {
+                out[k] = (axes[0] * right[k] + axes[1] * forward[k] + axes[2] * up[k]) * linear;
+                out[k + 3] =
+                    (axes[3] * right[k] + axes[4] * forward[k] + axes[5] * up[k]) * rotation;
+            }
+            if step {
+                Command::StepTool(out)
+            } else {
+                Command::Tool(out)
+            }
+        }
     }
 }
 
@@ -952,10 +997,42 @@ pub enum JogOutcome {
     Stop(String),
 }
 
+/// 조그 단계에 들어오는 한 박자의 입력.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JogInput {
+    /// 게임패드 상태: [`PadJog`]가 명령으로 바꾼다
+    Pad(PadState),
+    /// API 손님(펜던트, 명령 줄 도구)의 조그 (0048의 8): 허용이 살아 있는지, 이번 박자의 명령([`api_command`]),
+    /// 그 손님의 고름
+    Api {
+        held: bool,
+        command: Command,
+        status: JogStatus,
+    },
+}
+
+/// 조그 단계가 세우거나 받지 않은 일: 동작 층이 까닭과 거절 이벤트로 낸다 (0048의 3). 글에는 입력 장치의 이름을
+/// 쓰지 않는다.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JogReport {
+    /// 아래팔이 선반에 앉아 움직이는 입력을 받지 않았다
+    Seated,
+    /// 조그나 걸음이 섰거나 갈 수 없다 (부딪힐 것 같음, 실행 루프가 받지 않음, 막힌 걸음, 풀지 못하는 걸음)
+    Stopped(String),
+    /// 게임패드의 입력을 받지 않았다 (게임패드 키 안내)
+    Refused(String),
+}
+
 /// 조그 단계: 박자마다 게임패드 상태를 조그 명령으로 바꿔 실행 루프에 넣고, 부딪힘 지킴이의 답으로 느리게 하거나
-/// 세우고, 홈 버튼이면 홈 자세로 데려간다.
+/// 세우고, 홈 버튼이면 홈 자세로 데려간다. API 손님의 조그도 같은 단계를 지난다 ([`JogInput::Api`]).
 pub struct JogSession {
     pad: PadJog,
+    /// API 손님이 조그하면 그 손님의 고름 (상태에 보인다)
+    api_status: Option<JogStatus>,
+    /// API 조그: 선반에 앉은 채 민 것을 알렸다 (놓을 때까지 다시 알리지 않는다)
+    api_seated: bool,
+    /// 동작 층이 가져갈 일
+    reports: Vec<JogReport>,
     doing: Doing,
     /// 화면에 보인 조그 상태 (바뀌면 다시 보인다)
     shown: JogStatus,
@@ -1003,6 +1080,9 @@ impl JogSession {
         let shown = pad.status();
         Self {
             pad,
+            api_status: None,
+            api_seated: false,
+            reports: Vec::new(),
             doing: Doing::Jogging,
             shown,
             last_seq: 0,
@@ -1020,6 +1100,11 @@ impl JogSession {
     /// 기록에만 남길 것 (버튼 누름, LT를 쥠과 놓음, 다른 버튼, 떨림)을 가져간다.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    /// 세우거나 받지 않은 일을 가져간다 (동작 층이 까닭과 거절 이벤트로 낸다).
+    pub fn take_reports(&mut self) -> Vec<JogReport> {
+        std::mem::take(&mut self.reports)
     }
 
     /// 게임패드가 끊겼을 때 (0043): 조그든 홈 자세로 가는 중이든 감속해 세우고, 다시 붙으면 처음부터 조그를 받는다.
@@ -1091,12 +1176,12 @@ impl JogSession {
         )
     }
 
-    /// 지금 조그 상태 (펜던트가 그대로 보인다).
+    /// 지금 조그 상태 (펜던트가 그대로 보인다): API 손님이 조그하면 그 손님의 고름이다.
     pub fn status(&self) -> JogStatus {
-        self.pad.status()
+        self.api_status.unwrap_or_else(|| self.pad.status())
     }
 
-    /// 한 박자. 실행 루프의 [`RunLoop::tick`] 뒤에 부른다. `now`는 시작부터의 시간 [s]이다.
+    /// 한 박자 (게임패드). 실행 루프의 [`RunLoop::tick`] 뒤에 부른다. `now`는 시작부터의 시간 [s]이다.
     pub fn tick<B: ServoBus>(
         &mut self,
         run: &mut RunLoop<B>,
@@ -1110,6 +1195,46 @@ impl JogSession {
                 "조그에는 게임패드가 있어야 한다 (게임패드 없이 돌렸다)".to_owned(),
             );
         };
+        self.tick_input(run, console, kit, planner, now, JogInput::Pad(pad))
+    }
+
+    /// API 손님의 입력 한 박자 → 조그 명령: 허용을 놓았으면 서 있고, 선반에 앉았으면 움직이는 입력을 받지 않는다.
+    fn api_update(&mut self, held: bool, command: Command, on_shelf: bool) -> Update {
+        let mut update = Update {
+            command: Command::Hold,
+            feels: Vec::new(),
+            mark: false,
+            refused: None,
+            grip: false,
+        };
+        let moving = !matches!(command, Command::Hold);
+        if !moving {
+            self.api_seated = false;
+        }
+        if !held {
+            return update;
+        }
+        if on_shelf && moving {
+            if !self.api_seated {
+                self.api_seated = true;
+                self.reports.push(JogReport::Seated);
+            }
+            return update;
+        }
+        update.command = command;
+        update
+    }
+
+    /// 한 박자. 게임패드는 [`JogSession::tick`]이 부르고, API 손님의 조그는 동작 층이 [`JogInput::Api`]로 부른다.
+    pub fn tick_input<B: ServoBus>(
+        &mut self,
+        run: &mut RunLoop<B>,
+        console: &mut dyn Console,
+        kit: &mut JogKit,
+        planner: &mut Planner,
+        now: f64,
+        input: JogInput,
+    ) -> JogOutcome {
         let targets = run.targets();
         if targets.len() < 6 {
             return JogOutcome::Stop("조그에는 팔 관절 여섯을 다 켠다".to_owned());
@@ -1117,8 +1242,20 @@ impl JogSession {
         let q: [f64; 6] = std::array::from_fn(|k| targets[k]);
         let on_shelf = seated(&q, &kit.rest, &kit.rest_above, kit.seat_within);
         let tool = kit.kinematics.forward(&q).rotation;
-        self.note_inputs(&pad);
-        let update = self.pad.update(&pad, on_shelf, &tool);
+        let (update, held) = match input {
+            JogInput::Pad(pad) => {
+                self.note_inputs(&pad);
+                (self.pad.update(&pad, on_shelf, &tool), pad.lt > DEADMAN)
+            }
+            JogInput::Api {
+                held,
+                command,
+                status,
+            } => {
+                self.api_status = Some(status);
+                (self.api_update(held, command, on_shelf), held)
+            }
+        };
         for feel in &update.feels {
             let buzz = match feel {
                 Feel::Count(n) => Buzz::Count(*n),
@@ -1128,6 +1265,11 @@ impl JogSession {
         }
         if let Some(why) = update.refused {
             console.say(why);
+            self.reports.push(if why == SEATED_PAD {
+                JogReport::Seated
+            } else {
+                JogReport::Refused(why.to_owned())
+            });
         }
         let status = self.pad.status();
         if status != self.shown {
@@ -1141,7 +1283,6 @@ impl JogSession {
             self.toggle_gripper(run, console);
         }
         self.watch_gripper(run, console);
-        let held = pad.lt > DEADMAN;
         match std::mem::replace(&mut self.doing, Doing::Jogging) {
             Doing::Jogging => {
                 return self.jog(run, console, kit, now, &q, on_shelf, update.command);
@@ -1199,6 +1340,8 @@ impl JogSession {
                     self.pending = None;
                     self.buzz(console, Buzz::End);
                     console.say(&format!("걸음 끝에 닿기 전에 섰다{why}"));
+                    self.reports
+                        .push(JogReport::Stopped(format!("걸음 끝에 닿기 전에 섰다{why}")));
                 } else if let Some(next) = self.pending.take() {
                     self.start_step(console, kit, &q, next);
                 }
@@ -1363,6 +1506,9 @@ impl JogSession {
             console.say(&format!(
                 "부딪힐 것 같아 조그를 세웠다: {why}. 스틱을 놓았다가 다른 쪽으로 민다"
             ));
+            self.reports.push(JogReport::Stopped(format!(
+                "부딪힐 것 같아 조그를 세웠다: {why}. 놓았다가 다른 쪽으로 민다"
+            )));
             self.guarded = Some(self.last_seq);
             return JogOutcome::Running;
         }
@@ -1388,6 +1534,8 @@ impl JogSession {
                     self.refused_by_loop = true;
                     self.buzz(console, Buzz::End);
                     console.say(&format!("조그를 받지 않는다: {e}"));
+                    self.reports
+                        .push(JogReport::Stopped(format!("조그를 받지 않는다: {e}")));
                 }
             }
         }
@@ -1449,6 +1597,7 @@ impl JogSession {
         self.pending = None;
         self.buzz(console, Buzz::Refuse);
         console.say(why);
+        self.reports.push(JogReport::Stopped(why.to_owned()));
     }
 
     /// 지금 목표 `q`에서 한 걸음을 떠난다: 도착 자세를 내고(직교는 지금 각에 가까운 IK 해) 가는 길을 지킴이에 맡긴다.

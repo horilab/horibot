@@ -1,0 +1,15 @@
+{
+  "type": "event",
+  "seq": 290,
+  "t": 1796010002900,
+  "body": {
+    "kind": "refused",
+    "by": {
+      "kind": "pendant",
+      "name": "폰",
+      "session": 7
+    },
+    "input": "조그",
+    "detail": "허용을 누른 채 보낸다 (수동 모드의 펜던트는 허용을 누르는 동안만 움직인다)"
+  }
+}

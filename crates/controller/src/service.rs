@@ -1056,6 +1056,11 @@ fn drive<B: ServoBus>(
         let dt = ((woke - last) as f64 / 1e9).max(1e-4);
         last = woke;
         let now = (woke - start) as f64 / 1e9;
+        // 까닭의 때는 메시지와 같은 시계다 (시뮬레이션은 지난 박자의 시뮬레이션 시각)
+        let clock_ns = arm
+            .sim_time()
+            .map_or_else(unix_ns, |s| (s * 1e9).round() as u64);
+        arm.set_clock_ms(clock_ns / 1_000_000);
         while let Ok(message) = side.inbound.try_recv() {
             match message {
                 Inbound::Command(request) => arm.command(request),

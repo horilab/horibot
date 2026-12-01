@@ -284,6 +284,20 @@ class Subscribe(BaseModel):
     """
 
 
+class Enable(BaseModel):
+    """
+    허용 신호.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    held: bool
+    """
+    누르고 있다. 뗄 때 거짓을 한 번 보낸다
+    """
+
+
 class Mode(StrEnum):
     """
     모드 (0023의 3).
@@ -679,6 +693,65 @@ class JogMode(StrEnum):
     """
 
 
+class ReasonKind(StrEnum):
+    """
+    까닭의 종류 (0048의 3의 표). 화면은 종류로 누를 것을 고른다. 새 종류는 더하기만 한다.
+    """
+
+    no_servo_power = "no_servo_power"
+    """
+    서보가 답하지 않는다 (서보 전원의 + 플러그를 뺐다). 꽂으면 빠진다
+    """
+    check_failed = "check_failed"
+    """
+    점검에 걸려 일어나지 않았다 (도구, 구운 값, 영점, 온도, 전압)
+    """
+    enable_released = "enable_released"
+    """
+    허용을 놓아 길 위에 섰다 (멈춤): 허용을 누른 채 이어서
+    """
+    enable_lost = "enable_lost"
+    """
+    허용 신호가 끊겨 섰다 (0.2초): 허용을 누른 채 이어서
+    """
+    blocked = "blocked"
+    """
+    가는 길이 막혀 가지 않았다 (부딪힘 검사, 관절 한계, IK 해 없음)
+    """
+    jog_stopped = "jog_stopped"
+    """
+    조그가 섰거나 받지 않았다 (부딪힐 것 같음, 관절 한계, 풀지 못하는 걸음)
+    """
+    seated = "seated"
+    """
+    아래팔이 선반에 앉아 있어 조그하지 않는다: 일어나기 먼저
+    """
+    holding_object = "holding_object"
+    """
+    그리퍼가 물건을 쥐고 있어 쉬러 가지 않는다: 내려놓고 편 뒤
+    """
+    protective_stop = "protective_stop"
+    """
+    보호 정지 (따라가기 오차, 조종하던 연결이 끊김, 컨트롤러가 다시 떴음): 사람 확인을 기다린다
+    """
+    overheat = "overheat"
+    """
+    서보가 뜨거워 식히는 중이다 (보호 정지): 식은 뒤에 확인을 받는다
+    """
+    fault = "fault"
+    """
+    고장 (서보 보호, 토크가 꺼짐, 통신, 실행 루프): 사람 확인을 기다린다
+    """
+    client_action = "client_action"
+    """
+    손님이 한 일 (정지를 눌렀다, 조종권을 가져갔다): 10초 뒤 빠진다
+    """
+    other = "other"
+    """
+    그 밖
+    """
+
+
 class UploadStatus(BaseModel):
     """
     기록 올리기 (0026의 5): 업로드 유닛이 남긴 마지막 성공과, 아직 올리지 못한 기록.
@@ -810,6 +883,29 @@ class CancelledEvent(BaseModel):
     command: CommandRef
 
 
+class RefusedEvent(BaseModel):
+    """
+    거절: 번호 없는 입력(허용 신호, 조그, 걸음, 게임패드 버튼)을 받지 않았다. 번호가 있는 명령은 답으로 알린다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["refused"] = "refused"
+    by: Client
+    """
+    보낸 손님
+    """
+    input: str
+    """
+    받지 않은 입력 (사람이 읽는 이름: "조그", "걸음", "허용", "일어나기" 등)
+    """
+    detail: str
+    """
+    받지 않은 까닭
+    """
+
+
 class RecoveredEvent(BaseModel):
     """
     사람 확인으로 준비로 돌아왔다
@@ -918,6 +1014,21 @@ class FaultCause(StrEnum):
     """
 
 
+class PauseCause(StrEnum):
+    """
+    멈춤의 까닭 (허용).
+    """
+
+    released = "released"
+    """
+    허용을 놓았다 (게임패드는 LT)
+    """
+    signal_lost = "signal_lost"
+    """
+    허용 신호가 0.2초 안에 오지 않았다
+    """
+
+
 class WarningCause(StrEnum):
     """
     알림의 까닭.
@@ -974,6 +1085,34 @@ class SubscribeMsg(BaseModel):
     """
     type: Literal["subscribe"] = "subscribe"
     body: Subscribe
+
+
+class EnableMsg(BaseModel):
+    """
+    허용 신호 (흐름, 0048의 2): 허용 버튼을 누르는 동안 50 ms마다 `held: true`를, 뗄 때 한 번 `held: false`를
+    보낸다. 번호를 주지 않는다 (받지 않으면 거절 이벤트가 온다). 0.2초 안에 다음 것이 오지 않으면 뗀 것으로 본다.
+    누르기 시작하면(앞 신호가 없거나 끊겼으면) 조종권을 가져온다. 수동 모드에서 펜던트의 움직임(일어나기, 쉬러
+    가기, 이동, 그리퍼, 조그, 걸음, 쉬러 가는 끄기)은 허용이 살아 있을 때만 받고, 가는 중에 놓이거나 끊기면 그 길
+    위에 선다 (멈춤 이벤트): 허용을 누른 채 이어서를 보내야 간다 (일어나기와 쉬러 가기는 같은 명령도 이어서다)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["enable"] = "enable"
+    body: Enable
 
 
 class GripperOpenMsg(BaseModel):
@@ -1283,6 +1422,35 @@ class JogStatus(BaseModel):
     """
 
 
+class Reason(BaseModel):
+    """
+    까닭 하나 (0048의 3): 화면의 까닭 카드가 보인다. 상태에 실려 와서 새로 고치거나 다른 기기로 열어도 같은 카드가
+    뜬다. 그 일이 풀리면 빠지고(확인, 이어서, 서보가 다시 답함, 다음 명령), 손님이 한 일은 10초 뒤 빠진다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: ReasonKind
+    detail: str
+    """
+    사람이 읽는 글: 무슨 일인지와 할 일. 입력 장치의 이름은 쓰지 않는다 ("LT" 대신 "허용"). 거리와 온도 같은
+    숫자도 여기에 든다
+    """
+    joint: Annotated[int | None, Field(ge=0, le=255)] = None
+    """
+    관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+    """
+    by: Client | None = None
+    """
+    그 일을 한 손님 (정지를 누른 쪽, 조종권을 가져간 쪽, 허용을 놓은 쪽). 컨트롤러가 스스로 한 일이면 없다
+    """
+    at_ms: Annotated[int, Field(ge=0)]
+    """
+    생긴 때 [ms]: 봉투의 `t`와 같은 시계 (실물은 유닉스 시각, 시뮬레이션은 시뮬레이션 시각)
+    """
+
+
 class RecordsStatus(BaseModel):
     """
     기록 칸 (0048의 8, 0026의 5): 서비스의 기록을 쓰고 있는지와 기록 폴더의 남은 공간, 기록 올리기.
@@ -1375,6 +1543,27 @@ class FaultEvent(BaseModel):
     detail: str
     """
     사람이 읽는 까닭
+    """
+
+
+class PausedEvent(BaseModel):
+    """
+    멈춤: 허용을 놓거나 그 신호가 끊겨 길 위에 섰다 (줄과 흐름은 그대로다). 허용을 누른 채 이어서를 보내면 간다
+    (0048의 2)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["paused"] = "paused"
+    cause: PauseCause
+    by: Client
+    """
+    허용을 놓은 손님 (조종하던 쪽)
+    """
+    detail: str
+    """
+    사람이 읽는 글
     """
 
 
@@ -1502,8 +1691,9 @@ class MoveLineMsg(BaseModel):
 
 class JogMsg(BaseModel):
     """
-    조그 (흐름): 누르는 동안 계속 보낸다. 정한 시간(지금 0.2초) 안에 다음 것이 오지 않으면 감속해 선다.
-    번호를 주지 않는다 (받지 않은 까닭은 상태의 조그 칸에 보인다)
+    조그 (흐름): 누르는 동안 계속 보낸다 (50 ms마다). 0.2초 안에 다음 것이 오지 않으면 감속해 선다. 번호를 주지
+    않는다: 받지 않으면 거절 이벤트가 오고, 섰거나 받지 않은 까닭은 상태의 까닭에 보인다. 게임패드와 같은 조그
+    단계를 지난다 (부딪힘 지킴이로 느려지고 선다). 허용을 누를 때 이미 밀고 있었으면 놓았다 다시 밀어야 간다
     """
 
     id: Annotated[int | None, Field(ge=0)] = None
@@ -1527,7 +1717,7 @@ class JogMsg(BaseModel):
 
 class JogStepMsg(BaseModel):
     """
-    정밀 조그의 한 걸음
+    정밀 조그의 한 걸음: 누를 때마다 한 번 보낸다 (번호를 주지 않는다)
     """
 
     id: Annotated[int | None, Field(ge=0)] = None
@@ -1598,6 +1788,8 @@ class EventMsg(BaseModel):
         | CancelledEvent
         | ProtectiveStopEvent
         | FaultEvent
+        | PausedEvent
+        | RefusedEvent
         | RecoveredEvent
         | ControlChangedEvent
         | ModeChangedEvent
@@ -1654,6 +1846,10 @@ class State(BaseModel):
     control: Client | None = None
     """
     조종권을 쥔 손님. 아무도 쥐지 않았으면 없다
+    """
+    enable: Client | None = None
+    """
+    허용을 쥔 쪽: 조종권을 쥔 손님이 허용을 누르고 있으면(게임패드는 LT) 그 손님이다 (0048의 2)
     """
     speed_percent: float
     """
@@ -1715,9 +1911,9 @@ class State(BaseModel):
     """
     단 도구의 이름 (설치 설정)
     """
-    note: str | None = None
+    reason: Reason | None = None
     """
-    흐름이나 안전 상태의 까닭 (서보가 답하지 않음, 일어나지 못한 까닭, 멈춘 까닭)
+    까닭: 팔이 섰거나, 받지 않았거나, 기다리는 까닭 (0048의 3의 까닭 카드). 없으면 없다
     """
     kinematics_hash: str
     """
@@ -1810,6 +2006,7 @@ type Message = Annotated[
     | SubscribeMsg
     | TakeControlMsg
     | ReleaseControlMsg
+    | EnableMsg
     | SetModeMsg
     | WakeMsg
     | RestMsg
@@ -1836,5 +2033,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.4"
+API_VERSION = "0.5"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

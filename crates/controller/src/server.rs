@@ -39,8 +39,8 @@ use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, Client, ClientKind, Envelope, Event, FromController,
     GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog,
-    Pose as ApiPose, RecordsStatus, Reply, ReplyCode, State, StepSize, Subscribe, ToController,
-    compatible,
+    Pose as ApiPose, ReasonKind, RecordsStatus, Reply, ReplyCode, State, StepSize, Subscribe,
+    ToController, compatible,
 };
 use tokio::sync::{mpsc as tmpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -1157,6 +1157,7 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
         motion: view.motion,
         mode: view.mode,
         control: view.control.clone(),
+        enable: view.enable.clone(),
         speed_percent: round(view.speed * 100.0, 1e-3),
         running: view.running,
         queued: u32::try_from(view.queued).unwrap_or(u32::MAX),
@@ -1176,9 +1177,18 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
             load_percent: gripper_servo.map(|s| percent(s.load)),
             temp_c: gripper_servo.map(|s| s.temperature),
         }),
-        jog: jog_of(&view.jog),
+        jog: ApiJog {
+            input: view.jog_input,
+            // 조그가 섰거나 받지 않은 까닭 (까닭 카드와 같은 글)
+            note: view
+                .reason
+                .as_ref()
+                .filter(|reason| matches!(reason.kind, ReasonKind::JogStopped | ReasonKind::Seated))
+                .map(|reason| reason.detail.clone()),
+            ..jog_of(&view.jog)
+        },
         tool: view.tool.clone(),
-        note: view.note.clone(),
+        reason: view.reason.clone(),
         kinematics_hash: info.kinematics_hash.clone(),
         records,
         notices,
@@ -1191,7 +1201,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::thread::{self, JoinHandle};
 
-    use horibot_api::{Mode, Motion, Phase, Safety, SetMode};
+    use horibot_api::{Mode, Motion, Phase, Reason, Safety, SetMode};
     use horibot_client::{Error as ClientError, Robot};
     use horibot_servo::feetech::registers::Fault;
     use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -1621,8 +1631,10 @@ mod tests {
                 speed: jog::Speed::Slow,
                 step: jog::StepSize::Small,
             },
+            jog_input: None,
             tool: "평행 그리퍼".to_owned(),
-            note: None,
+            reason: None,
+            enable: None,
         }
     }
 
@@ -1651,8 +1663,17 @@ mod tests {
         unknown.q[2] = f64::NAN;
         unknown.torque_on = false;
         unknown.servos.clear();
-        unknown.note = Some("서보가 답하지 않는다".to_owned());
+        let reason = Reason {
+            kind: ReasonKind::NoServoPower,
+            detail: "서보가 답하지 않는다".to_owned(),
+            joint: None,
+            by: None,
+            at_ms: 4,
+        };
+        unknown.reason = Some(reason.clone());
         let state = state_of(&unknown, &info, None);
+        assert_eq!(state.reason, Some(reason));
+        assert_eq!(state.jog.note, None, "조그의 까닭이 아니다");
         // 기록을 남기지 않는 서버는 기록 칸에 그 까닭을 싣고 살필 것이 없다
         assert!(!state.records.recording);
         assert!(state.notices.is_empty());

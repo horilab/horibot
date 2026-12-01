@@ -1,6 +1,7 @@
 //! 컨트롤러 서비스(docs/decisions/0047-controller-service.md의 만드는 순서 3, 4, 5)를 시뮬레이션 서버에 붙여, 로봇
 //! 모듈과 같은 클라이언트(`horibot-client`)로 하루를 돌린다: 인사 → 응용은 수동 모드에서 움직이지 못함 → 일어나기 →
-//! 직선 이동 → 관절 이동 → 움직이는 중에 연결이 끊기면 보호 정지 → 사람 쪽의 확인 → 쉬러 가기 → 끄기. 끄기는
+//! 직선 이동 → 관절 이동 → 움직이는 중에 연결이 끊기면 보호 정지 → 사람 쪽의 확인 → 펜던트의 조그(허용 없이는 거절,
+//! 누른 채 민다, 0048의 2) → 쉬러 가기(놓으면 길 위에 서고 같은 명령으로 이어 간다) → 끄기. 끄기는
 //! 컨트롤러 파이처럼 기록을 닫은 뒤 남은 기록을 올리고(가짜) 카메라 파이를 끈 뒤(가짜) "꺼도 된다"를 알리고 서비스가
 //! 끝난다. 끝나면 그 하루의 기록(MCAP)을 읽고, `tools/run_metrics.py`가 같은 기록을 읽는지 본다.
 //!
@@ -19,8 +20,9 @@ use std::time::{Duration, SystemTime};
 
 use common::start_server;
 use horibot_api::{
-    Backend, CameraOff, ClientKind, Event, Frame, Mode, Motion, MoveJoint, MoveLine, NoticeKind,
-    Phase, ReplyCode, Safety, State, StopCause, Target, ToController, Urgency,
+    Backend, CameraOff, ClientKind, Event, Frame, Jog, JogFrame, JogKind, JogSpeed, Mode, Motion,
+    MoveJoint, MoveLine, NoticeKind, PauseCause, Phase, ReasonKind, ReplyCode, Safety, State,
+    StopCause, Target, ToController, Urgency,
 };
 use horibot_client::{Error, Finished, Robot};
 use horibot_controller::collision::{self, Fingers, Model};
@@ -389,7 +391,9 @@ fn the_service_runs_a_day_on_the_simulation() {
         .expect("상태에 보호 정지가 보여야 한다");
         assert_eq!(stopped.state.mode, Mode::Manual);
         assert!(stopped.state.control.is_none());
-        assert!(stopped.state.note.is_some());
+        let reason = stopped.state.reason.as_ref().expect("까닭이 실려야 한다");
+        assert_eq!(reason.kind, ReasonKind::ProtectiveStop);
+        assert!(reason.detail.contains("끊겼다"), "{}", reason.detail);
 
         // 확인 전에는 움직이지 않는다. 사람 쪽이 확인하면 준비로 돌아온다
         pendant.command(ToController::TakeControl).await.unwrap();
@@ -413,7 +417,93 @@ fn the_service_runs_a_day_on_the_simulation() {
         .await
         .expect("확인한 뒤 서 있어야 한다");
 
-        // 쉬러 가기: 앉으면 토크를 끄고 꺼짐
+        // 펜던트의 조그 (0048의 2, 8): 수동 모드에서는 허용 없이 받지 않고 거절 이벤트가 온다
+        let j6 = Jog {
+            kind: JogKind::Joint,
+            frame: JogFrame::Base,
+            axes: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            speed: JogSpeed::Normal,
+        };
+        pendant.send(ToController::Jog(j6.clone())).await.unwrap();
+        let (input, why) =
+            wait_for(&mut pendant, "허용 없는 조그의 거절", |event| match event {
+                Event::Refused { input, detail, .. } => Some((input.clone(), detail.clone())),
+                _ => None,
+            })
+            .await;
+        assert_eq!(input, "조그");
+        assert!(why.contains("허용"), "{why}");
+        // 허용을 누른 채 J6을 민다: 게임패드와 같은 조그 단계를 지나 움직이고, 놓으면 선다
+        let enabling = pendant.press_enable();
+        let held = state_until(&mut pendant, "허용을 쥔 쪽", |state| {
+            state
+                .enable
+                .as_ref()
+                .is_some_and(|c| c.kind == ClientKind::Pendant)
+        })
+        .await;
+        let before = held.q_deg[5].unwrap();
+        let mut jogged = false;
+        for _ in 0..15 {
+            pendant.send(ToController::Jog(j6.clone())).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            jogged |= pendant
+                .state()
+                .is_some_and(|at| at.state.motion == Motion::Jogging);
+        }
+        assert!(jogged, "조그 중이 되어야 한다");
+        let after = state_until(&mut pendant, "조그를 그치면 선다", |state| {
+            state.motion == Motion::Still
+        })
+        .await;
+        let moved = after.q_deg[5].unwrap() - before;
+        assert!(moved > 0.5, "J6이 + 쪽으로 가야 한다: {moved}°");
+        assert_eq!(after.jog.input, None);
+
+        // 쉬러 가기 (펜던트): 허용을 누른 채 보낸다. 가는 중에 놓으면 그 길 위에 서고(멈춤), 다시 누른 채 같은
+        // 명령을 보내면 이어 간다
+        drop(enabling);
+        match pendant.command(ToController::Rest).await {
+            Err(Error::Refused { code, detail }) => {
+                assert_eq!(code, ReplyCode::BadState);
+                assert!(detail.contains("허용"), "{detail}");
+            }
+            other => panic!("허용 없이는 받지 않아야 한다: {other:?}"),
+        }
+        let enabling = pendant.press_enable();
+        state_until(&mut pendant, "허용을 다시 쥠", |state| {
+            state.enable.is_some()
+        })
+        .await;
+        pendant.command(ToController::Rest).await.unwrap();
+        state_until(&mut pendant, "쉬러 가며 움직인다", |state| {
+            state.motion == Motion::Moving
+        })
+        .await;
+        drop(enabling);
+        let cause = wait_for(&mut pendant, "허용을 놓아 멈춤", |event| match event {
+            Event::Paused { cause, .. } => Some(*cause),
+            Event::PhaseChanged {
+                phase: Phase::Off, ..
+            } => panic!("허용을 놓았는데 끝까지 갔다"),
+            _ => None,
+        })
+        .await;
+        assert_eq!(cause, PauseCause::Released);
+        let paused = state_until(&mut pendant, "길 위에 섬", |state| {
+            state.motion != Motion::Moving && state.motion != Motion::Stopping
+        })
+        .await;
+        assert_eq!(paused.phase, Phase::Resting);
+        assert_eq!(
+            paused.reason.as_ref().map(|r| r.kind),
+            Some(ReasonKind::EnableReleased)
+        );
+        let enabling = pendant.press_enable();
+        state_until(&mut pendant, "허용을 다시 쥠", |state| {
+            state.enable.is_some()
+        })
+        .await;
         pendant.command(ToController::Rest).await.unwrap();
         wait_for(&mut pendant, "쉬러 가기", |event| match event {
             Event::PhaseChanged {
@@ -425,6 +515,7 @@ fn the_service_runs_a_day_on_the_simulation() {
             _ => None,
         })
         .await;
+        drop(enabling);
 
         // 끄기: 꺼짐에서는 바로 끄는 중이 되고, 기록을 닫아 남은 기록을 올리고 카메라 파이를 끈 뒤 "꺼도 된다"를
         // 알리고, 서비스가 끝나며 연결을 닫는다
@@ -560,7 +651,8 @@ fn check_records(folder: &Path, installation: &Installation) {
         .map(|(_, body)| body["t"].as_f64().unwrap())
         .collect();
     assert!(times.windows(2).all(|w| w[0] < w[1]), "단조 시계");
-    // 구간: 일어나기, 직선 이동, 관절 이동, 끊겨 선 이동, 쉬러 가기 (막힌 이동은 줄에 서지 않았다)
+    // 구간: 일어나기, 직선 이동, 관절 이동, 끊겨 선 이동, 펜던트의 조그, 쉬러 가기 (막힌 이동은 줄에 서지 않았다.
+    // 쉬러 가다 허용을 놓아 선 것은 같은 구간이다)
     let segments: Vec<(String, String)> = topics[recorder::SEGMENTS]
         .iter()
         .map(|(_, body)| {
@@ -575,6 +667,7 @@ fn check_records(folder: &Path, installation: &Installation) {
         ("move", "done"),
         ("move", "done"),
         ("move", "failed"),
+        ("jog", "done"),
         ("rest", "done"),
     ];
     assert_eq!(
@@ -599,6 +692,8 @@ fn check_records(folder: &Path, installation: &Installation) {
         "move_line",
         "move_joint",
         "recover",
+        "enable",
+        "jog",
         "rest",
         "shutdown",
     ] {
@@ -627,6 +722,8 @@ fn check_records(folder: &Path, installation: &Installation) {
         "done",
         "protective_stop",
         "recovered",
+        "refused",
+        "paused",
     ] {
         assert!(events.contains(&kind), "{kind}: {events:?}");
     }

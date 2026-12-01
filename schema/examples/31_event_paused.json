@@ -1,0 +1,15 @@
+{
+  "type": "event",
+  "seq": 331,
+  "t": 1796010004200,
+  "body": {
+    "kind": "paused",
+    "cause": "released",
+    "by": {
+      "kind": "pendant",
+      "name": "폰",
+      "session": 7
+    },
+    "detail": "허용을 놓아 길 위에 섰다: 허용을 누른 채 이어서 간다"
+  }
+}

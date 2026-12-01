@@ -18,20 +18,30 @@
 //!   모드가 된다. 사람 쪽 손님이 확인해야 다시 움직인다.
 //! - 게임패드는 컨트롤러 안의 손님이다: LT를 쥐는 순간 조종권을 가져가고, 준비에서는 조그 단계([`JogSession`])가
 //!   돈다. 켜고 끄는 키는 0047의 5다.
+//! - 허용 (0048의 2): API 손님은 허용 신호를 50 ms마다 보내고, 0.2초 안에 오지 않으면 뗀 것으로 본다. 누르기
+//!   시작하면 조종권을 가져온다. 수동 모드에서 펜던트의 움직임은 허용이 살아 있을 때만 받고, 놓이거나 끊기면 그 길
+//!   위에 선다 (멈춤): 허용을 누른 채 이어서를 받아야 간다. 게임패드의 LT와 같은 "쥐었나" 한 값이다
+//!   ([`Arm::enable_held`]). API의 조그와 걸음도 게임패드와 같은 조그 단계를 지난다.
+//! - 까닭 (0048의 3): 섰거나, 받지 않았거나, 기다리는 까닭을 상태에 싣는다. 그 일이 풀리면 빠지고, 손님이 한 일은
+//!   10초 뒤 빠진다.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use horibot_api::{
-    Client, ClientKind, CommandRef, Event, FaultCause, Frame, Grip as ApiGrip, GripperGrasp,
-    GripperOpen, Mode as ControlMode, Motion, MoveJoint, MoveLine, Phase, Reply, ReplyCode, Safety,
-    SetMode, SetSpeed, StopCause, Target, ToController, WarningCause,
+    Client, ClientKind, CommandRef, Enable, Event, FaultCause, Frame, Grip as ApiGrip,
+    GripperGrasp, GripperOpen, Jog, JogStep, Mode as ControlMode, Motion, MoveJoint, MoveLine,
+    PauseCause, Phase, Reason, ReasonKind, Reply, ReplyCode, Safety, SetMode, SetSpeed, StopCause,
+    Target, ToController, WarningCause,
 };
 use horibot_servo::feetech::ServoBus;
 
 use crate::check::Console;
 use crate::gamepad::{Buzz, PadState, button};
 use crate::installation::Installation;
-use crate::jog::{DEADMAN, JogKit, JogOutcome, JogSession, JogStatus, PadJog};
+use crate::jog::{
+    self, Command as JogCommand, DEADMAN, JogInput, JogKit, JogOutcome, JogReport, JogSession,
+    JogStatus, PadJog,
+};
 use crate::joints::{Caps, Joints, Servo, Snapshot};
 use crate::kinematics::{Pose, rotation};
 use crate::motion::{Goal, Job, Leg, Outcome, Refused, Worker};
@@ -60,6 +70,20 @@ const RECOVER_HOLD: f64 = 1.0;
 const SHUTDOWN_HOLD: f64 = 3.0;
 /// 서보가 답하지 않을 때의 상태 글 (서보 전원의 + 플러그를 뺀 때, 0026의 7)
 const NO_ANSWER: &str = "서보가 답하지 않는다 (서보 전원?)";
+/// 허용 신호가 이만큼 [s] 오지 않으면 뗀 것으로 본다 (0048의 2, 가정: 왕복 시간 기록으로 다시 본다)
+pub const ENABLE_TIMEOUT: f64 = 0.2;
+/// API의 조그(흐름)가 이만큼 [s] 다시 오지 않으면 선다 (0047의 4)
+pub const JOG_TIMEOUT: f64 = 0.2;
+/// 손님이 한 일(정지, 조종권을 가져감)의 까닭을 상태에 두는 시간 [s] (0048의 3)
+const CLIENT_ACTION_FOR: f64 = 10.0;
+/// 같은 거절을 다시 알리기 전에 기다리는 시간 [s]: 50 ms마다 오는 조그를 받지 않을 때 이벤트를 몰아 보내지 않는다
+const REFUSAL_REPEAT: f64 = 1.0;
+/// 받아 둘 API 걸음의 상한 (넘치면 버린다)
+const STEP_LIMIT: usize = 8;
+/// 허용을 놓아 선 까닭 (입력 장치의 이름을 쓰지 않는다, 0048의 3)
+const RELEASED_TEXT: &str = "허용을 놓아 길 위에 섰다: 허용을 누른 채 이어서 간다";
+/// 허용 신호가 끊겨 선 까닭
+const LOST_TEXT: &str = "허용 신호가 0.2초 끊겨 섰다: 허용을 누른 채 이어서 간다";
 
 /// 손님의 명령 하나.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,10 +147,14 @@ pub struct View {
     pub servos: Vec<(u8, Snapshot)>,
     pub gripper: Option<GripperView>,
     pub jog: JogStatus,
+    /// API 조그의 지금 입력 (축마다 -1 ~ 1). 조그 중이 아니면 없다
+    pub jog_input: Option<[f64; 6]>,
     /// 달린 도구의 이름 (설치 설정)
     pub tool: String,
-    /// 흐름이나 안전 상태의 까닭 (일어나지 못한 까닭, 멈춘 까닭)
-    pub note: Option<String>,
+    /// 까닭 (0048의 3)
+    pub reason: Option<Reason>,
+    /// 허용을 쥔 쪽: 조종하는 손님이 허용을 누르고 있으면 그 손님
+    pub enable: Option<Client>,
 }
 
 /// 이동의 빠르기 (기록의 구간에 남긴다).
@@ -237,8 +265,10 @@ struct Running {
 enum Procedure {
     Wake {
         step: WakeStep,
-        /// 게임패드로 일어난다: LT를 쥔 동안만 간다
+        /// 허용을 쥔 동안만 간다 (게임패드의 LT, 수동 모드의 펜던트)
         hold: bool,
+        /// 허용이 놓여 섰다: 이어서(게임패드는 LT를 쥔 채 홈)를 받을 때까지 다음 길을 넣지 않는다
+        waiting: bool,
     },
     Rest {
         by: Client,
@@ -246,7 +276,70 @@ enum Procedure {
         step: RestStep,
         /// 앉은 뒤 파이를 끈다
         shutdown: bool,
+        /// 허용을 쥔 동안만 간다 (수동 모드의 펜던트. 게임패드는 LT를 뗀 채 간다, 0047의 5)
+        hold: bool,
+        /// 허용이 놓여 섰다
+        waiting: bool,
     },
+}
+
+/// 지금 까닭과 빠지는 때.
+struct ReasonEntry {
+    reason: Reason,
+    /// 이때 [s] 빠진다 (손님이 한 일)
+    until: Option<f64>,
+}
+
+/// API 손님의 조그 입력 (0048의 8). 조종권 주인이 바뀌면 처음으로 돌아간다.
+struct ApiJogInput {
+    /// 마지막 조그(흐름)와 받은 때 [s]
+    last: Option<(Jog, f64)>,
+    /// 받은 걸음: 박자마다 하나씩 조그 단계로 넘긴다
+    steps: VecDeque<JogStep>,
+    /// 허용을 누를 때 이미 밀고 있었다: 놓았다 다시 밀 때까지 움직이지 않는다 (0043의 "가운데로 돌아와야")
+    disarmed: bool,
+    /// 고름: 마지막 조그나 걸음의 종류, 기준, 모드, 단 (상태에 보인다)
+    status: JogStatus,
+}
+
+impl ApiJogInput {
+    fn new(settings: crate::settings::JogSettings) -> Self {
+        Self {
+            last: None,
+            steps: VecDeque::new(),
+            disarmed: false,
+            status: PadJog::new(settings).status(),
+        }
+    }
+
+    /// 지금 밀고 있는 축: 마지막 조그가 [`JOG_TIMEOUT`] 안에 왔고 0이 아니면.
+    fn pushing(&self, now: f64) -> Option<[f64; 6]> {
+        self.last
+            .as_ref()
+            .filter(|(jog, at)| now - at <= JOG_TIMEOUT && jog.axes.iter().any(|a| *a != 0.0))
+            .map(|(jog, _)| jog.axes)
+    }
+}
+
+/// API 조그의 종류·기준·단 → 조그 단계의 고름.
+fn jog_status_of(
+    kind: horibot_api::JogKind,
+    frame: horibot_api::JogFrame,
+    mode: jog::JogMode,
+    previous: JogStatus,
+) -> JogStatus {
+    JogStatus {
+        kind: match kind {
+            horibot_api::JogKind::Joint => jog::Kind::Joint,
+            horibot_api::JogKind::Cartesian => jog::Kind::Cartesian,
+        },
+        frame: match frame {
+            horibot_api::JogFrame::Base => jog::Frame::Base,
+            horibot_api::JogFrame::Tool => jog::Frame::Tool,
+        },
+        mode,
+        ..previous
+    }
 }
 
 enum WakeStep {
@@ -304,6 +397,29 @@ impl Console for PadConsole<'_> {
     fn buzz(&mut self, buzz: Buzz) {
         self.outputs.buzzes.push(buzz);
     }
+}
+
+/// API 손님의 조그 단계에 안내를 잇는다 (게임패드가 없어 떨림은 버린다: 화면이 상태로 안다).
+struct ApiConsole<'a> {
+    outputs: &'a mut Outputs,
+}
+
+impl Console for ApiConsole<'_> {
+    fn say(&mut self, text: &str) {
+        self.outputs.notes.push(text.to_owned());
+    }
+    fn ask(&mut self, _question: &str) -> String {
+        String::new()
+    }
+    fn begin_wait(&mut self, _prompt: &str) {}
+    fn enter_pressed(&mut self) -> bool {
+        false
+    }
+    fn status(&mut self, _text: &str) {}
+    fn pad(&mut self) -> Option<PadState> {
+        None
+    }
+    fn buzz(&mut self, _buzz: Buzz) {}
 }
 
 /// 게임패드 손님 (컨트롤러 안의 손님이라 연결 번호가 없다).
@@ -423,9 +539,20 @@ pub struct Arm<B: ServoBus> {
     phase: Phase,
     safety: Safety,
     stop_cause: Option<StopCause>,
-    note: Option<String>,
+    /// 까닭 (상태에 싣는다, 0048의 3)
+    reason: Option<ReasonEntry>,
+    /// 메시지의 시각 [ms] (봉투의 `t`와 같은 시계): 까닭의 때에 쓴다. 서비스가 박자마다 넣는다
+    clock_ms: u64,
     mode: ControlMode,
     control: Option<Client>,
+    /// API 손님의 허용 신호: 연결 번호 → 마지막으로 누름을 받은 때 [s]
+    enables: BTreeMap<u64, f64>,
+    /// 지난 박자에 조종하는 쪽의 허용이 살아 있었다 (놓인 순간을 안다)
+    enable_was: bool,
+    /// 조종하는 API 손님의 조그 입력
+    api_jog: ApiJogInput,
+    /// 마지막으로 낸 거절: (연결 번호, 입력, 글, 때 [s]). 같은 것을 몰아 내지 않는다
+    last_refusal: Option<(Option<u64>, String, String, f64)>,
     speed: f64,
     paused: bool,
     waiting: VecDeque<Pending>,
@@ -468,6 +595,7 @@ impl<B: ServoBus> Arm<B> {
             Some((kit, planner)) => (Some(kit), Some(planner)),
             None => (None, None),
         };
+        let api_jog = ApiJogInput::new(parts.settings.jog);
         let mut arm = Self {
             settings: parts.settings,
             installation: parts.installation,
@@ -483,13 +611,18 @@ impl<B: ServoBus> Arm<B> {
             phase: Phase::Off,
             safety: Safety::Normal,
             stop_cause: None,
-            note: None,
+            reason: None,
+            clock_ms: 0,
             mode: if parts.auto {
                 ControlMode::Auto
             } else {
                 ControlMode::Manual
             },
             control: None,
+            enables: BTreeMap::new(),
+            enable_was: false,
+            api_jog,
+            last_refusal: None,
             speed: 1.0,
             paused: false,
             waiting: VecDeque::new(),
@@ -536,6 +669,15 @@ impl<B: ServoBus> Arm<B> {
             )),
             ToController::TakeControl => Some(self.take_control(&client)),
             ToController::ReleaseControl => Some(self.release_control_by(&client)),
+            ToController::Enable(Enable { held }) => {
+                self.flow_answer(&client, cmd, "허용", |arm| arm.enable_by(&client, held))
+            }
+            ToController::Jog(jog) => {
+                self.flow_answer(&client, cmd, "조그", |arm| arm.jog_by(&client, jog))
+            }
+            ToController::JogStep(step) => {
+                self.flow_answer(&client, cmd, "걸음", |arm| arm.step_by(&client, step))
+            }
             ToController::SetMode(SetMode { mode }) => Some(self.set_mode_by(&client, mode)),
             ToController::Wake => Some(self.wake_by(&client)),
             ToController::Rest => self.rest_by(&client, cmd, false),
@@ -557,24 +699,47 @@ impl<B: ServoBus> Arm<B> {
             ToController::Pause => Some(self.pause_by(&client)),
             ToController::Resume => Some(self.resume_by(&client)),
             ToController::Stop => {
-                self.stop(&client, "정지했다");
+                self.stop(&client, "정지를 눌렀다");
                 Some(ok())
             }
             ToController::ClearQueue => Some(self.clear_by(&client)),
             ToController::SetSpeed(SetSpeed { percent }) => Some(self.speed_by(&client, percent)),
-            ToController::Jog(_) | ToController::JogStep(_) => Some(reply(
-                ReplyCode::BadState,
-                "API의 조그는 펜던트와 같이 만든다 (지금은 게임패드로 조그한다)",
-            )),
         };
         if let (Some(answer), Some(cmd)) = (answer, cmd) {
             self.answer(cmd, answer);
         }
     }
 
+    /// 흐름 입력(허용 신호, 조그, 걸음)의 답: 번호가 있으면 답하고, 없으면 받지 않았을 때만 거절 이벤트를 낸다.
+    fn flow_answer(
+        &mut self,
+        client: &Client,
+        cmd: Option<CommandRef>,
+        input: &str,
+        handle: impl FnOnce(&mut Self) -> Result<(), Refusal>,
+    ) -> Option<Reply> {
+        match handle(self) {
+            Ok(()) => cmd.map(|_| ok()),
+            Err((code, why)) => {
+                if cmd.is_some() {
+                    Some(reply(code, why))
+                } else {
+                    self.refuse_input(client, input, why);
+                    None
+                }
+            }
+        }
+    }
+
+    /// 메시지의 시각 [ms]을 넣는다 (서비스가 박자마다, 명령을 넣기 전에): 까닭의 때에 쓴다.
+    pub fn set_clock_ms(&mut self, t_ms: u64) {
+        self.clock_ms = t_ms;
+    }
+
     /// 연결이 끊겼다 (API 서버가 알린다): 그 손님이 조종권을 쥐었으면 서고 놓는다. 움직이던 중이면 보호 정지(끊김)로
     /// 둔다 (0047의 3).
     pub fn disconnected(&mut self, session: u64) {
+        self.enables.remove(&session);
         let owner = self
             .control
             .as_ref()
@@ -620,9 +785,12 @@ impl<B: ServoBus> Arm<B> {
         }
         self.watch_safety();
         self.handle_pad(pad);
+        self.watch_enable();
+        self.tick_api_jog();
         self.collect_plans();
         self.advance_procedure();
         self.advance_queue();
+        self.expire_reason();
     }
 
     /// 모인 답, 이벤트, 떨림, 글을 가져간다.
@@ -801,13 +969,300 @@ impl<B: ServoBus> Arm<B> {
                 _ => self.states.clone(),
             },
             gripper,
-            jog: self.jog.as_ref().map_or_else(
-                || PadJog::new(self.settings.jog).status(),
-                JogSession::status,
-            ),
+            jog: if self.api_owner() {
+                self.api_jog.status
+            } else {
+                self.jog.as_ref().map_or_else(
+                    || PadJog::new(self.settings.jog).status(),
+                    JogSession::status,
+                )
+            },
+            jog_input: if self.api_owner() && self.jog.is_some() {
+                self.api_jog.pushing(self.now)
+            } else {
+                None
+            },
             tool: self.installation.tool.clone(),
-            note: self.note.clone(),
+            reason: self.reason.as_ref().map(|entry| entry.reason.clone()),
+            enable: self.control.clone().filter(|_| self.enable_held()),
         }
+    }
+
+    /// 조종권을 쥔 손님의 허용이 살아 있는가: 게임패드는 LT, API 손님은 [`ENABLE_TIMEOUT`] 안에 온 허용 신호
+    /// (0048의 2: 컨트롤러 안에서는 "쥐었나" 한 값이다).
+    pub fn enable_held(&self) -> bool {
+        match &self.control {
+            Some(owner) if owner.kind == ClientKind::Gamepad => self.pad.held,
+            Some(owner) => owner.session.is_some_and(|session| self.api_held(session)),
+            None => false,
+        }
+    }
+
+    // ===== 허용과 까닭 (0048의 2, 3) =====
+
+    /// API 손님의 허용 신호가 [`ENABLE_TIMEOUT`] 안에 왔다.
+    fn api_held(&self, session: u64) -> bool {
+        self.enables
+            .get(&session)
+            .is_some_and(|at| self.now - at <= ENABLE_TIMEOUT)
+    }
+
+    /// 조종권을 쥔 쪽이 API 손님이다 (게임패드가 아니다).
+    fn api_owner(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|owner| owner.kind != ClientKind::Gamepad)
+    }
+
+    /// 이 손님의 움직임에 허용이 걸린다: 수동 모드의 펜던트 (0048의 2). 게임패드는 LT로 따로 본다.
+    fn gated(&self, client: &Client) -> bool {
+        client.kind == ClientKind::Pendant && self.mode == ControlMode::Manual
+    }
+
+    /// 허용이 걸린 손님이면 지금 허용 신호가 살아 있어야 한다.
+    fn check_enable(&self, client: &Client) -> Result<(), Refusal> {
+        if self.gated(client) && !client.session.is_some_and(|s| self.api_held(s)) {
+            return Err((
+                ReplyCode::BadState,
+                "허용을 누른 채 보낸다 (수동 모드의 펜던트는 허용을 누르는 동안만 움직인다)"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 허용 신호: 누름이면 받은 때를 적고, 누르기 시작했으면 조종권을 가져온다. 뗌이면 지운다 (다음 박자에
+    /// [`Arm::watch_enable`]이 허용이 걸린 움직임을 세운다).
+    fn enable_by(&mut self, client: &Client, held: bool) -> Result<(), Refusal> {
+        if !human_side(client.kind) {
+            return Err((
+                ReplyCode::BadState,
+                "허용은 사람 쪽(펜던트, 명령 줄 도구, 시험)만 보낸다".to_owned(),
+            ));
+        }
+        let Some(session) = client.session else {
+            return Err((ReplyCode::BadState, "연결 번호가 없다".to_owned()));
+        };
+        if !held {
+            self.enables.remove(&session);
+            return Ok(());
+        }
+        let rising = !self.api_held(session);
+        self.enables.insert(session, self.now);
+        if rising {
+            if !self.holds_control(client) {
+                // 사람 쪽은 언제든 가져간다: 하던 움직임은 서고 줄은 비운다 (0047의 3)
+                let _ = self.take_control(client);
+            }
+            // 허용을 누를 때 이미 밀고 있던 조그는 놓았다 다시 밀어야 간다
+            if self.api_jog.pushing(self.now).is_some() {
+                self.api_jog.disarmed = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// 조종하는 쪽의 허용을 본다: 끊긴 신호를 지우고, 놓이거나 끊긴 순간 허용이 걸린 움직임을 길 위에 세운다.
+    fn watch_enable(&mut self) {
+        let now = self.now;
+        let owner_session = self.control.as_ref().and_then(|owner| owner.session);
+        let stale: Vec<u64> = self
+            .enables
+            .iter()
+            .filter(|(_, at)| now - **at > ENABLE_TIMEOUT)
+            .map(|(session, _)| *session)
+            .collect();
+        let mut lost = false;
+        for session in stale {
+            self.enables.remove(&session);
+            lost |= Some(session) == owner_session;
+        }
+        let held = self.enable_held();
+        let was = std::mem::replace(&mut self.enable_was, held);
+        if held || !was {
+            return;
+        }
+        let Some(owner) = self.control.clone() else {
+            return;
+        };
+        let cause = if lost {
+            PauseCause::SignalLost
+        } else {
+            PauseCause::Released
+        };
+        self.pause_for_enable(&owner, cause);
+    }
+
+    /// 허용이 놓이거나 끊겼다: 허용이 걸린 흐름과 줄을 길 위에 세우고(멈춤) 이어서를 기다린다. 조그는 조그 단계가
+    /// 세운다. 세운 것이 있거나 조그가 끊겼으면 까닭과 멈춤 이벤트를 낸다.
+    fn pause_for_enable(&mut self, owner: &Client, cause: PauseCause) {
+        let mut stopped = false;
+        if let Some(Procedure::Wake { hold, waiting, .. } | Procedure::Rest { hold, waiting, .. }) =
+            &mut self.procedure
+            && *hold
+            && !*waiting
+        {
+            *waiting = true;
+            stopped = true;
+        }
+        let line = self.running.is_some()
+            || !self.queue.is_empty()
+            || !self.waiting.is_empty()
+            || self.planning.is_some();
+        if self.gated(owner) && line && !self.paused {
+            self.paused = true;
+            stopped = true;
+        }
+        let jogging = matches!(self.loop_mode(), Some(LoopMode::Jogging));
+        if stopped
+            && let Power::On(run) = &mut self.power
+            && run.mode() == &LoopMode::Moving
+        {
+            let _ = run.pause();
+        }
+        if !(stopped || (jogging && cause == PauseCause::SignalLost)) {
+            return;
+        }
+        let (kind, text) = match cause {
+            PauseCause::Released => (ReasonKind::EnableReleased, RELEASED_TEXT),
+            PauseCause::SignalLost => (ReasonKind::EnableLost, LOST_TEXT),
+        };
+        self.set_reason(kind, text.to_owned(), None, Some(owner.clone()));
+        self.event(Event::Paused {
+            cause,
+            by: owner.clone(),
+            detail: text.to_owned(),
+        });
+    }
+
+    /// 허용으로(또는 멈춤 명령으로) 선 흐름을 이어 간다 (게임패드는 LT를 쥔 채 홈, API는 허용을 누른 채 이어서나
+    /// 같은 명령).
+    fn continue_procedure(&mut self) -> Result<(), String> {
+        let Some(Procedure::Wake { waiting, .. } | Procedure::Rest { waiting, .. }) =
+            &mut self.procedure
+        else {
+            return Err("이어 갈 흐름이 없다".to_owned());
+        };
+        *waiting = false;
+        if let Power::On(run) = &mut self.power
+            && run.mode() == &LoopMode::Paused
+        {
+            run.continue_motion()?;
+        }
+        self.paused = false;
+        self.clear_reason(&[ReasonKind::EnableReleased, ReasonKind::EnableLost]);
+        Ok(())
+    }
+
+    /// 허용이 놓여 선 흐름이다.
+    fn procedure_waiting(&self) -> bool {
+        matches!(
+            &self.procedure,
+            Some(Procedure::Wake { waiting: true, .. } | Procedure::Rest { waiting: true, .. })
+        )
+    }
+
+    /// 까닭을 둔다. 보호 정지나 고장 동안에는 그 까닭만 바꾼다 (다른 일이 덮지 않게).
+    fn set_reason(
+        &mut self,
+        kind: ReasonKind,
+        detail: String,
+        joint: Option<u8>,
+        by: Option<Client>,
+    ) {
+        let safety_kind = matches!(
+            kind,
+            ReasonKind::ProtectiveStop | ReasonKind::Overheat | ReasonKind::Fault
+        );
+        if self.safety != Safety::Normal && !safety_kind {
+            return;
+        }
+        // 같은 까닭이면 생긴 때를 그대로 둔다 (꺼짐에서 0.1초마다 서보를 읽는 것 등)
+        if self.reason.as_ref().is_some_and(|entry| {
+            entry.reason.kind == kind && entry.reason.detail == detail && entry.until.is_none()
+        }) {
+            return;
+        }
+        let until = (kind == ReasonKind::ClientAction).then_some(self.now + CLIENT_ACTION_FOR);
+        self.reason = Some(ReasonEntry {
+            reason: Reason {
+                kind,
+                detail,
+                joint,
+                by,
+                at_ms: self.clock_ms,
+            },
+            until,
+        });
+    }
+
+    /// 지금 까닭이 이 종류면 지운다.
+    fn clear_reason(&mut self, kinds: &[ReasonKind]) {
+        if self
+            .reason
+            .as_ref()
+            .is_some_and(|entry| kinds.contains(&entry.reason.kind))
+        {
+            self.reason = None;
+        }
+    }
+
+    /// 새 움직임을 받았다: 지나간 일의 까닭(막힘, 조그가 섬, 허용을 놓음 등)을 지운다. 보호 정지·고장과 서보 전원은
+    /// 그 일이 풀릴 때 지운다.
+    fn clear_passing_reason(&mut self) {
+        self.clear_reason(&[
+            ReasonKind::CheckFailed,
+            ReasonKind::EnableReleased,
+            ReasonKind::EnableLost,
+            ReasonKind::Blocked,
+            ReasonKind::JogStopped,
+            ReasonKind::Seated,
+            ReasonKind::HoldingObject,
+            ReasonKind::ClientAction,
+            ReasonKind::Other,
+        ]);
+    }
+
+    /// 손님이 한 일의 까닭은 10초 뒤 빠진다.
+    fn expire_reason(&mut self) {
+        if self
+            .reason
+            .as_ref()
+            .and_then(|entry| entry.until)
+            .is_some_and(|until| self.now >= until)
+        {
+            self.reason = None;
+        }
+    }
+
+    /// 까닭의 글 (없으면 `fallback`).
+    fn reason_text(&self, fallback: &str) -> String {
+        self.reason
+            .as_ref()
+            .map_or_else(|| fallback.to_owned(), |entry| entry.reason.detail.clone())
+    }
+
+    /// 번호 없는 입력을 받지 않았다: 거절 이벤트를 낸다. 같은 손님의 같은 거절은 [`REFUSAL_REPEAT`] 안에 다시 내지
+    /// 않는다 (50 ms마다 오는 조그).
+    fn refuse_input(&mut self, by: &Client, input: &str, detail: String) {
+        if let Some((session, last_input, last_detail, at)) = &mut self.last_refusal
+            && *session == by.session
+            && last_input == input
+            && *last_detail == detail
+            && self.now - *at < REFUSAL_REPEAT
+        {
+            *at = self.now;
+            return;
+        }
+        self.last_refusal = Some((by.session, input.to_owned(), detail.clone(), self.now));
+        self.outputs
+            .notes
+            .push(format!("{} 거절 ({}): {detail}", input, by.name));
+        self.event(Event::Refused {
+            by: by.clone(),
+            input: input.to_owned(),
+            detail,
+        });
     }
 
     // ===== 명령 =====
@@ -835,13 +1290,9 @@ impl<B: ServoBus> Arm<B> {
         if !same {
             self.control = owner.clone();
             self.event(Event::ControlChanged { owner });
-        }
-        if !self
-            .control
-            .as_ref()
-            .is_some_and(|owner| owner.kind == ClientKind::Gamepad)
-        {
+            // 조그와 그 고름은 조종하는 쪽의 것이다: 주인이 바뀌면 끝내고 처음으로 돌린다 (0048의 4)
             self.end_jog();
+            self.api_jog = ApiJogInput::new(self.settings.jog);
         }
     }
 
@@ -872,6 +1323,12 @@ impl<B: ServoBus> Arm<B> {
                 );
             }
             self.halt("조종권을 사람 쪽이 가져갔다");
+            self.set_reason(
+                ReasonKind::ClientAction,
+                format!("조종권을 가져갔다 ({})", client.name),
+                None,
+                Some(client.clone()),
+            );
         }
         self.set_control(Some(client.clone()));
         ok()
@@ -924,26 +1381,46 @@ impl<B: ServoBus> Arm<B> {
     }
 
     fn wake_by(&mut self, client: &Client) -> Reply {
+        // 허용으로 선 일어나기에 같은 명령: 이어 간다
+        if self.phase == Phase::Waking && self.procedure_waiting() {
+            return self.continue_by(client);
+        }
         if let Err((code, why)) = self.check_lifecycle(client) {
             return reply(code, why);
         }
         if self.phase != Phase::Off {
             return reply(ReplyCode::BadState, "꺼짐이 아니다");
         }
-        match self.wake(false) {
+        let hold = self.gated(client);
+        match self.wake(hold) {
             Ok(()) => ok(),
             Err(why) => reply(ReplyCode::BadState, why),
         }
     }
 
-    /// 켜고 끄는 명령의 공통 조건: 정상이고, 하는 흐름이 없고, 조종권을 쥐었고, 응용이면 자동 모드다.
+    /// 허용으로 선 흐름을 이어 간다 (조종권을 쥐고 허용을 누른 채).
+    fn continue_by(&mut self, client: &Client) -> Reply {
+        if !self.holds_control(client) {
+            return reply(ReplyCode::NoControl, "조종권이 없다");
+        }
+        if let Err((code, why)) = self.check_enable(client) {
+            return reply(code, why);
+        }
+        match self.continue_procedure() {
+            Ok(()) => ok(),
+            Err(why) => reply(ReplyCode::BadState, why),
+        }
+    }
+
+    /// 켜고 끄는 명령의 공통 조건: 정상이고, 하는 흐름이 없고, 조종권을 쥐었고, 응용이면 자동 모드이고, 허용이 걸린
+    /// 손님이면 허용을 누르고 있다.
     fn check_lifecycle(&self, client: &Client) -> Result<(), Refusal> {
         if self.safety != Safety::Normal {
             return Err((
                 ReplyCode::BadState,
                 format!(
                     "{}: 사람이 확인한 뒤에 받는다",
-                    self.note.as_deref().unwrap_or("멈춤이나 고장")
+                    self.reason_text("멈춤이나 고장")
                 ),
             ));
         }
@@ -966,7 +1443,7 @@ impl<B: ServoBus> Arm<B> {
                     .to_owned(),
             ));
         }
-        Ok(())
+        self.check_enable(client)
     }
 
     fn rest_by(
@@ -975,15 +1452,25 @@ impl<B: ServoBus> Arm<B> {
         cmd: Option<CommandRef>,
         shutdown: bool,
     ) -> Option<Reply> {
+        // 허용으로 선 쉬러 가기에 같은 명령: 이어 간다
+        if self.phase == Phase::Resting && self.procedure_waiting() {
+            return Some(self.continue_by(client));
+        }
         if let Err((code, why)) = self.check_lifecycle(client) {
             return Some(reply(code, why));
         }
         if self.phase != Phase::Ready {
             return Some(reply(ReplyCode::BadState, "준비가 아니다"));
         }
-        match self.start_rest(client.clone(), cmd, shutdown) {
+        let hold = self.gated(client);
+        match self.start_rest(client.clone(), cmd, shutdown, hold) {
             Ok(()) => None, // 길을 고른 뒤에 답한다
-            Err(why) => Some(reply(ReplyCode::BadState, why)),
+            Err((kind, why)) => {
+                if human_side(client.kind) {
+                    self.set_reason(kind, why.clone(), None, Some(client.clone()));
+                }
+                Some(reply(ReplyCode::BadState, why))
+            }
         }
     }
 
@@ -997,15 +1484,23 @@ impl<B: ServoBus> Arm<B> {
                 Some(ok())
             }
             Phase::Ready if self.safety == Safety::Normal && self.procedure.is_none() => {
+                // 준비에서 끄면 쉬는 자세로 간다: 수동 모드의 펜던트는 허용을 누른 채 보낸다
+                if let Err((code, why)) = self.check_enable(client) {
+                    return Some(reply(code, why));
+                }
                 if !self.holds_control(client) {
                     if self.control.is_some() {
                         self.halt("파이를 끄려고 조종권을 가져갔다");
                     }
                     self.set_control(Some(client.clone()));
                 }
-                match self.start_rest(client.clone(), cmd, true) {
+                let hold = self.gated(client);
+                match self.start_rest(client.clone(), cmd, true, hold) {
                     Ok(()) => None,
-                    Err(why) => Some(reply(ReplyCode::BadState, why)),
+                    Err((kind, why)) => {
+                        self.set_reason(kind, why.clone(), None, Some(client.clone()));
+                        Some(reply(ReplyCode::BadState, why))
+                    }
                 }
             }
             _ => Some(reply(ReplyCode::BadState, "꺼짐이나 준비(정상)에서만 끈다")),
@@ -1075,6 +1570,9 @@ impl<B: ServoBus> Arm<B> {
                 speed: percent / 100.0,
             }
         };
+        // 이동은 조그를 끝낸 뒤 간다 (조그 단계가 감속해 세운다)
+        self.end_jog();
+        self.clear_passing_reason();
         self.waiting.push_back(Pending {
             cmd,
             item: PendingItem::Move(leg),
@@ -1148,6 +1646,7 @@ impl<B: ServoBus> Arm<B> {
                 format!("그리퍼 폭은 0 ~ {max} mm다: {width}"),
             ));
         }
+        self.clear_passing_reason();
         if queued {
             if self.in_line() >= QUEUE_LIMIT {
                 return Some(reply(
@@ -1219,6 +1718,16 @@ impl<B: ServoBus> Arm<B> {
                 "멈춤이나 고장: 사람이 확인한 뒤에 받는다",
             );
         }
+        if let Err((code, why)) = self.check_enable(client) {
+            return reply(code, why);
+        }
+        // 일어나기와 쉬러 가기: 허용이나 멈춤으로 선 흐름을 이어 간다
+        if self.procedure.is_some() {
+            return match self.continue_procedure() {
+                Ok(()) => ok(),
+                Err(why) => reply(ReplyCode::BadState, why),
+            };
+        }
         if !self.paused {
             return reply(ReplyCode::BadState, "멈춤이 아니다");
         }
@@ -1229,7 +1738,224 @@ impl<B: ServoBus> Arm<B> {
             return reply(ReplyCode::BadState, why);
         }
         self.paused = false;
+        self.clear_reason(&[ReasonKind::EnableReleased, ReasonKind::EnableLost]);
         ok()
+    }
+
+    // ===== API 조그 (0048의 8, 0047의 4) =====
+
+    /// API의 조그와 걸음을 받아도 되는지: 사람 쪽이고, 준비(정상)에서 흐름이 없고, 조종권을 쥐었고, 허용이 걸린
+    /// 손님이면 허용을 누르고 있고, 이동 줄이 돌지 않는다 (그리퍼는 돌아도 된다).
+    fn check_jog(&self, client: &Client) -> Result<(), Refusal> {
+        if !human_side(client.kind) {
+            return Err((
+                ReplyCode::BadState,
+                "조그는 사람 쪽(펜던트, 명령 줄 도구, 시험)만 한다".to_owned(),
+            ));
+        }
+        if self.jog_kit.is_none() {
+            return Err((
+                ReplyCode::BadState,
+                "이 컨트롤러는 조그를 쓰지 못한다 (조그 설정이 없다)".to_owned(),
+            ));
+        }
+        self.check_lifecycle(client)?;
+        if self.phase != Phase::Ready {
+            return Err((
+                ReplyCode::BadState,
+                "준비가 아니다 (일어나기 먼저)".to_owned(),
+            ));
+        }
+        let moving_line = self
+            .running
+            .as_ref()
+            .is_some_and(|running| matches!(running.item, Item::Move { .. }))
+            || !self.queue.is_empty()
+            || !self.waiting.is_empty()
+            || self.planning.is_some();
+        if moving_line {
+            return Err((
+                ReplyCode::BadState,
+                "이동 줄이 도는 중이다: 끝나거나 정지한 뒤 조그한다".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// API의 조그 (흐름): 받은 축과 때를 적어 두고 조그 단계를 연다. 박자마다 [`Arm::tick_api_jog`]가 넘긴다.
+    fn jog_by(&mut self, client: &Client, jog: Jog) -> Result<(), Refusal> {
+        self.check_jog(client)?;
+        if jog.axes.iter().any(|a| !(a.is_finite() && a.abs() <= 1.0)) {
+            return Err((
+                ReplyCode::BadValue,
+                format!("조그의 축은 -1 ~ 1이다: {:?}", jog.axes),
+            ));
+        }
+        let speed = match jog.speed {
+            horibot_api::JogSpeed::Slow => jog::Speed::Slow,
+            horibot_api::JogSpeed::Normal => jog::Speed::Normal,
+            horibot_api::JogSpeed::Fast => jog::Speed::Fast,
+        };
+        let previous = self.api_jog.status;
+        self.api_jog.status = JogStatus {
+            speed,
+            ..jog_status_of(jog.kind, jog.frame, jog::JogMode::Move, previous)
+        };
+        if jog.axes.iter().all(|a| *a == 0.0) {
+            self.api_jog.disarmed = false;
+        }
+        self.api_jog.last = Some((jog, self.now));
+        Ok(())
+    }
+
+    /// API의 정밀 조그 한 걸음: 받아 두고 박자마다 하나씩 조그 단계로 넘긴다.
+    fn step_by(&mut self, client: &Client, step: JogStep) -> Result<(), Refusal> {
+        self.check_jog(client)?;
+        if step.axes.iter().any(|a| !(-1..=1).contains(a)) || step.axes == [0; 6] {
+            return Err((
+                ReplyCode::BadValue,
+                format!(
+                    "걸음의 축은 -1, 0, 1이고 하나는 0이 아니다: {:?}",
+                    step.axes
+                ),
+            ));
+        }
+        if self.api_jog.steps.len() >= STEP_LIMIT {
+            return Err((
+                ReplyCode::BadState,
+                format!("걸음이 밀렸다 ({STEP_LIMIT}개): 앞 걸음이 끝난 뒤 누른다"),
+            ));
+        }
+        let size = match step.size {
+            horibot_api::StepSize::Small => jog::StepSize::Small,
+            horibot_api::StepSize::Medium => jog::StepSize::Medium,
+            horibot_api::StepSize::Large => jog::StepSize::Large,
+        };
+        let previous = self.api_jog.status;
+        self.api_jog.status = JogStatus {
+            step: size,
+            ..jog_status_of(step.kind, step.frame, jog::JogMode::Step, previous)
+        };
+        self.api_jog.steps.push_back(step);
+        Ok(())
+    }
+
+    /// API 손님의 조그를 한 박자 돌린다: 받은 걸음이나 마지막 조그를 조그 명령으로 바꿔 게임패드와 같은 조그 단계에
+    /// 넘긴다. 조그가 [`JOG_TIMEOUT`] 안에 다시 오지 않았거나, 허용이 걸린 손님이 허용을 놓았으면 서 있는다.
+    fn tick_api_jog(&mut self) {
+        if !self.api_owner() {
+            return;
+        }
+        let has_input = self.api_jog.last.is_some() || !self.api_jog.steps.is_empty();
+        if self.jog.is_none() && !has_input {
+            return;
+        }
+        let Some(owner) = self.control.clone() else {
+            return;
+        };
+        if self.phase != Phase::Ready || self.safety != Safety::Normal || self.procedure.is_some() {
+            self.end_jog();
+            self.api_jog.last = None;
+            self.api_jog.steps.clear();
+            return;
+        }
+        let held = !self.gated(&owner) || self.enable_held();
+        if !held {
+            self.api_jog.steps.clear();
+        }
+        let now = self.now;
+        // 오래된 조그는 지운다: 다시 밀면 움직인다
+        if self
+            .api_jog
+            .last
+            .as_ref()
+            .is_some_and(|(_, at)| now - at > JOG_TIMEOUT)
+        {
+            self.api_jog.last = None;
+            self.api_jog.disarmed = false;
+        }
+        let (Some(kit), Some(planner)) = (self.jog_kit.as_mut(), self.planner.as_mut()) else {
+            return;
+        };
+        let Power::On(run) = &mut self.power else {
+            return;
+        };
+        let targets = run.targets();
+        if targets.len() < 6 {
+            return;
+        }
+        let q: [f64; 6] = std::array::from_fn(|k| targets[k]);
+        let tool = kit.kinematics.forward(&q).rotation;
+        let facing = kit.settings.facing;
+        let status = self.api_jog.status;
+        let command = if let Some(step) = self.api_jog.steps.pop_front() {
+            let size = kit.settings.steps[status.step.index()];
+            jog::api_command(
+                &status,
+                &step.axes.map(f64::from),
+                size,
+                facing,
+                &tool,
+                true,
+            )
+        } else {
+            match self.api_jog.pushing(now) {
+                Some(axes) if !self.api_jog.disarmed => {
+                    let size = kit.settings.speeds[status.speed.index()];
+                    jog::api_command(&status, &axes, size, facing, &tool, false)
+                }
+                _ => JogCommand::Hold,
+            }
+        };
+        let session = self.jog.get_or_insert_with(|| JogSession::new(kit));
+        let mut console = ApiConsole {
+            outputs: &mut self.outputs,
+        };
+        let outcome = session.tick_input(
+            run,
+            &mut console,
+            kit,
+            planner,
+            now,
+            JogInput::Api {
+                held,
+                command,
+                status,
+            },
+        );
+        let notes = session.take_notes();
+        let reports = session.take_reports();
+        self.outputs.notes.extend(notes);
+        let jogging = run.mode() == &LoopMode::Jogging;
+        self.jog_reports(&owner, reports, jogging);
+        if let JogOutcome::Stop(why) = outcome {
+            self.outputs.notes.push(why);
+            self.end_jog();
+        }
+    }
+
+    /// 조그 단계가 세우거나 받지 않은 일 → 까닭과 거절 이벤트. 다시 움직이면 조그의 까닭을 지운다.
+    fn jog_reports(&mut self, owner: &Client, reports: Vec<JogReport>, jogging: bool) {
+        if reports.is_empty() && jogging {
+            self.clear_reason(&[ReasonKind::JogStopped, ReasonKind::Seated]);
+        }
+        for report in reports {
+            match report {
+                JogReport::Seated => {
+                    self.set_reason(
+                        ReasonKind::Seated,
+                        jog::SEATED_REASON.to_owned(),
+                        None,
+                        Some(owner.clone()),
+                    );
+                    self.refuse_input(owner, "조그", jog::SEATED_REASON.to_owned());
+                }
+                JogReport::Stopped(why) => {
+                    self.set_reason(ReasonKind::JogStopped, why, None, Some(owner.clone()));
+                }
+                JogReport::Refused(why) => self.refuse_input(owner, "조그", why),
+            }
+        }
     }
 
     fn clear_by(&mut self, client: &Client) -> Reply {
@@ -1368,6 +2094,17 @@ impl<B: ServoBus> Arm<B> {
                 });
             }
             Err(refused) => {
+                // 사람 쪽의 이동이 막혔으면 까닭 카드에도 보인다 (응용은 답으로 안다)
+                if let Refused::Blocked(why) = &refused
+                    && let Some(owner) = self.control.clone().filter(|o| human_side(o.kind))
+                {
+                    self.set_reason(
+                        ReasonKind::Blocked,
+                        format!("가는 길이 막혔다: {why}"),
+                        None,
+                        Some(owner),
+                    );
+                }
                 if let Some(cmd) = pending.cmd {
                     let answer = match refused {
                         Refused::BadValue(why) => reply(ReplyCode::BadValue, why),
@@ -1389,11 +2126,13 @@ impl<B: ServoBus> Arm<B> {
         };
         // 도는 명령의 결과: 아직이면 없다. 끝났으면 낼 이벤트(번호가 없는 명령은 없다), 못 끝냈으면 까닭
         let mut result: Option<Result<Option<Event>, String>> = None;
+        let paused = self.paused;
         if let Some(running) = &mut self.running {
             let cmd = running.cmd;
             match &mut running.item {
                 Item::Move { legs, .. } => {
-                    if run.mode() == &LoopMode::Holding {
+                    // 멈춤(허용이 놓임 포함)이면 다음 다리를 넣지 않는다. 다 갔으면 끝낸다
+                    if run.mode() == &LoopMode::Holding && (legs.is_empty() || !paused) {
                         result = match legs.pop_front() {
                             Some(next) => run.submit(next).err().map(Err),
                             None => Some(Ok(cmd.map(|command| Event::Done { command }))),
@@ -1568,11 +2307,17 @@ impl<B: ServoBus> Arm<B> {
         self.end_jog();
     }
 
-    /// 정지: 누구나 보낸다. 하던 움직임을 세우고 줄을 버리고 조종권을 푼다 (0047의 3).
+    /// 정지: 누구나 보낸다. 하던 움직임을 세우고 줄을 버리고 조종권을 푼다 (0047의 3). 누가 했는지를 까닭에 10초
+    /// 남긴다 (0048의 3의 "다른 쪽이 한 일").
     fn stop(&mut self, by: &Client, why: &str) {
-        let _ = by;
         self.halt(why);
         self.set_control(None);
+        self.set_reason(
+            ReasonKind::ClientAction,
+            format!("{why} ({})", by.name),
+            None,
+            Some(by.clone()),
+        );
     }
 
     // ===== 안전 =====
@@ -1650,7 +2395,17 @@ impl<B: ServoBus> Arm<B> {
         self.halt(&why);
         self.safety = safety;
         self.stop_cause = cause;
-        self.note = Some(why);
+        let (kind, joint) = match &event {
+            Event::ProtectiveStop {
+                cause: StopCause::Overheat,
+                joint,
+                ..
+            } => (ReasonKind::Overheat, *joint),
+            Event::ProtectiveStop { joint, .. } => (ReasonKind::ProtectiveStop, *joint),
+            Event::Fault { joint, .. } => (ReasonKind::Fault, *joint),
+            _ => (ReasonKind::Other, None),
+        };
+        self.set_reason(kind, why, joint, None);
         self.event(event);
         self.set_control(None);
         self.set_mode(ControlMode::Manual);
@@ -1683,7 +2438,7 @@ impl<B: ServoBus> Arm<B> {
         }
         self.safety = Safety::Normal;
         self.stop_cause = None;
-        self.note = None;
+        self.reason = None;
         self.warned.clear();
         self.event(Event::Recovered { by: by.clone() });
         Ok(())
@@ -1716,26 +2471,23 @@ impl<B: ServoBus> Arm<B> {
             Power::Off(joints) => match joints.read_all() {
                 Ok(states) => {
                     self.states = states;
-                    // 서보가 다시 답한다 (일어나지 못한 까닭 같은 다른 글은 다음 일어나기까지 둔다)
-                    if self
-                        .note
-                        .as_deref()
-                        .is_some_and(|note| note.starts_with(NO_ANSWER))
-                    {
-                        self.note = None;
-                    }
+                    // 서보가 다시 답한다 (일어나지 못한 까닭 같은 다른 까닭은 다음 일어나기까지 둔다)
+                    self.clear_reason(&[ReasonKind::NoServoPower]);
                 }
                 Err(why) => {
                     self.states.clear();
-                    if self.safety == Safety::Normal {
-                        self.note = Some(format!("{NO_ANSWER}: {why}"));
-                    }
+                    self.set_reason(
+                        ReasonKind::NoServoPower,
+                        format!("{NO_ANSWER}: {why}"),
+                        None,
+                        None,
+                    );
                 }
             },
             Power::Bus(_) => {
                 self.states.clear();
-                if self.safety == Safety::Normal && self.note.is_none() {
-                    self.note = Some(NO_ANSWER.to_owned());
+                if self.reason.is_none() {
+                    self.set_reason(ReasonKind::NoServoPower, NO_ANSWER.to_owned(), None, None);
                 }
             }
             Power::On(_) | Power::Taken => {}
@@ -1760,19 +2512,16 @@ impl<B: ServoBus> Arm<B> {
             .collect();
         match Joints::try_open(bus, servos, Caps::for_loop(&self.settings.run_loop)) {
             Ok(joints) => {
-                if self
-                    .note
-                    .as_deref()
-                    .is_some_and(|note| note.starts_with(NO_ANSWER))
-                {
-                    self.note = None;
-                }
+                self.clear_reason(&[ReasonKind::NoServoPower]);
                 Power::Off(joints)
             }
             Err((bus, why)) => {
-                if self.safety == Safety::Normal {
-                    self.note = Some(format!("{NO_ANSWER}: {why}"));
-                }
+                self.set_reason(
+                    ReasonKind::NoServoPower,
+                    format!("{NO_ANSWER}: {why}"),
+                    None,
+                    None,
+                );
                 Power::Bus(bus)
             }
         }
@@ -1893,7 +2642,7 @@ impl<B: ServoBus> Arm<B> {
                     .to_owned();
                 self.safety = Safety::Stopped;
                 self.stop_cause = Some(StopCause::Other);
-                self.note = Some(why.clone());
+                self.set_reason(ReasonKind::ProtectiveStop, why.clone(), None, None);
                 self.event(Event::PhaseChanged {
                     phase: Phase::Ready,
                     detail: None,
@@ -1908,7 +2657,7 @@ impl<B: ServoBus> Arm<B> {
                 self.power = self.reopen(bus);
                 let why = format!("토크가 켜진 팔을 이어받지 못했다: {why}");
                 self.safety = Safety::Fault;
-                self.note = Some(why.clone());
+                self.set_reason(ReasonKind::Fault, why.clone(), None, None);
                 self.event(Event::Fault {
                     cause: FaultCause::Other,
                     joint: None,
@@ -1931,24 +2680,30 @@ impl<B: ServoBus> Arm<B> {
         match self.power_up(bus, false) {
             Ok(run) => {
                 self.power = Power::On(Box::new(run));
-                self.note = None;
+                self.reason = None;
                 self.warned.clear();
                 self.set_phase(Phase::Waking, None);
                 self.procedure = Some(Procedure::Wake {
                     step: WakeStep::Settling,
                     hold,
+                    waiting: false,
                 });
                 Ok(())
             }
             Err((bus, why)) => {
                 self.power = self.reopen(bus);
                 self.read_off();
-                // 서보가 답하지 않아서면 그 글을 그대로 둔다: 서보가 다시 답하면 지운다 (read_off)
-                self.note = Some(if why.starts_with(NO_ANSWER) {
-                    why.clone()
+                // 서보가 답하지 않아서면 그 까닭을 그대로 둔다: 서보가 다시 답하면 지운다 (read_off)
+                if why.starts_with(NO_ANSWER) {
+                    self.set_reason(ReasonKind::NoServoPower, why.clone(), None, None);
                 } else {
-                    format!("일어나지 않았다: {why}")
-                });
+                    self.set_reason(
+                        ReasonKind::CheckFailed,
+                        format!("일어나지 않았다: {why}"),
+                        None,
+                        None,
+                    );
+                }
                 self.event(Event::PhaseChanged {
                     phase: Phase::Off,
                     detail: Some(format!("일어나지 않았다: {why}")),
@@ -1958,25 +2713,33 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    /// 쉬러 가기를 시작한다: 길을 고르는 일을 맡긴다 (고른 뒤 명령에 답한다).
+    /// 쉬러 가기를 시작한다: 길을 고르는 일을 맡긴다 (고른 뒤 명령에 답한다). `hold`면 허용을 쥔 동안만 간다.
+    /// 가지 않으면 까닭의 종류와 글을 낸다.
     fn start_rest(
         &mut self,
         by: Client,
         cmd: Option<CommandRef>,
         shutdown: bool,
-    ) -> Result<(), String> {
+        hold: bool,
+    ) -> Result<(), (ReasonKind, String)> {
+        let other = |why: &str| (ReasonKind::Other, why.to_owned());
         let Power::On(run) = &self.power else {
-            return Err("토크가 꺼져 있다".to_owned());
+            return Err(other("토크가 꺼져 있다"));
         };
         if self.running.is_some() || !self.queue.is_empty() || self.planning.is_some() {
-            return Err("줄이 비어 있을 때 쉬러 간다 (정지하거나 줄을 비운 뒤)".to_owned());
+            return Err(other(
+                "줄이 비어 있을 때 쉬러 간다 (정지하거나 줄을 비운 뒤)",
+            ));
         }
         if run.mode() != &LoopMode::Holding {
-            return Err("팔이 서 있을 때 쉬러 간다".to_owned());
+            return Err(other("팔이 서 있을 때 쉬러 간다"));
         }
         if let Some((_, Grip::Grasped(width))) = run.gripper() {
-            return Err(format!(
-                "그리퍼가 물건을 쥐고 있다 ({width:.1} mm): 내려놓고 편 뒤 쉬러 간다 (부딪힘 검사가 그 물건을 모른다)"
+            return Err((
+                ReasonKind::HoldingObject,
+                format!(
+                    "그리퍼가 물건을 쥐고 있다 ({width:.1} mm): 내려놓고 편 뒤 쉬러 간다 (부딪힘 검사가 그 물건을 모른다)"
+                ),
             ));
         }
         self.end_jog();
@@ -1988,12 +2751,15 @@ impl<B: ServoBus> Arm<B> {
             start,
             routes: rest_routes(&start, &self.rest, &self.above, &self.home),
         };
-        self.worker.request(job)?;
+        self.worker.request(job).map_err(|why| other(&why))?;
+        self.clear_passing_reason();
         self.procedure = Some(Procedure::Rest {
             by,
             cmd,
             step: RestStep::Routing(id),
             shutdown,
+            hold,
+            waiting: false,
         });
         self.set_phase(Phase::Resting, None);
         Ok(())
@@ -2022,7 +2788,7 @@ impl<B: ServoBus> Arm<B> {
     /// 흐름의 길이 골라졌다.
     fn route_ready(&mut self, outcome: Outcome) {
         match self.procedure.take() {
-            Some(Procedure::Wake { hold, .. }) => match outcome {
+            Some(Procedure::Wake { hold, waiting, .. }) => match outcome {
                 Ok(planned) => {
                     self.outputs.notes.push(format!(
                         "일어나기: 길 {}로 홈 자세로 간다 ({})",
@@ -2032,22 +2798,26 @@ impl<B: ServoBus> Arm<B> {
                     self.procedure = Some(Procedure::Wake {
                         step: WakeStep::Moving(planned.legs.into()),
                         hold,
+                        waiting,
                     });
                 }
                 Err(refused) => {
-                    let why = match refused {
-                        Refused::BadValue(why) | Refused::Blocked(why) => why,
+                    let (kind, why) = match refused {
+                        Refused::BadValue(why) => (ReasonKind::Other, why),
+                        Refused::Blocked(why) => (ReasonKind::Blocked, why),
                     };
-                    self.set_phase(
-                        Phase::Ready,
-                        Some(format!(
-                            "홈 자세로 가는 길이 막혀 그 자리에서 버틴다: {why}"
-                        )),
-                    );
+                    let text = format!("홈 자세로 가는 길이 막혀 그 자리에서 버틴다: {why}");
+                    self.set_reason(kind, text.clone(), None, None);
+                    self.set_phase(Phase::Ready, Some(text));
                 }
             },
             Some(Procedure::Rest {
-                by, cmd, shutdown, ..
+                by,
+                cmd,
+                shutdown,
+                hold,
+                waiting,
+                ..
             }) => match outcome {
                 Ok(planned) => {
                     if let Some(cmd) = cmd {
@@ -2075,17 +2845,20 @@ impl<B: ServoBus> Arm<B> {
                         cmd,
                         step,
                         shutdown,
+                        hold,
+                        waiting,
                     });
                 }
                 Err(refused) => {
-                    let (code, why) = match refused {
-                        Refused::BadValue(why) => (ReplyCode::BadValue, why),
-                        Refused::Blocked(why) => (ReplyCode::Blocked, why),
+                    let (code, kind, why) = match refused {
+                        Refused::BadValue(why) => (ReplyCode::BadValue, ReasonKind::Other, why),
+                        Refused::Blocked(why) => (ReplyCode::Blocked, ReasonKind::Blocked, why),
                     };
                     let why = format!("쉬는 자세로 가는 길이 다 막혔다: {why}");
                     if let Some(cmd) = cmd {
                         self.answer(cmd, reply(code, why.clone()));
                     }
+                    self.set_reason(kind, why.clone(), None, Some(by));
                     self.set_phase(Phase::Ready, Some(why));
                 }
             },
@@ -2098,17 +2871,24 @@ impl<B: ServoBus> Arm<B> {
         let Some(procedure) = self.procedure.take() else {
             return;
         };
+        // 멈춤 명령으로 섰다: 다음 길을 넣지 않는다 (이어서를 기다린다)
+        let paused = self.paused;
         let Power::On(run) = &mut self.power else {
             self.procedure = Some(procedure);
             return;
         };
         match procedure {
-            Procedure::Wake { step, hold } => match step {
+            Procedure::Wake {
+                step,
+                hold,
+                waiting,
+            } => match step {
                 WakeStep::Settling => {
                     if !run.settled() {
                         self.procedure = Some(Procedure::Wake {
                             step: WakeStep::Settling,
                             hold,
+                            waiting,
                         });
                         return;
                     }
@@ -2125,46 +2905,56 @@ impl<B: ServoBus> Arm<B> {
                             self.procedure = Some(Procedure::Wake {
                                 step: WakeStep::Routing(id),
                                 hold,
+                                waiting,
                             });
                         }
-                        Err(why) => self.set_phase(Phase::Ready, Some(why)),
+                        Err(why) => {
+                            self.set_reason(ReasonKind::Other, why.clone(), None, None);
+                            self.set_phase(Phase::Ready, Some(why));
+                        }
                     }
                 }
                 WakeStep::Routing(id) => {
                     self.procedure = Some(Procedure::Wake {
                         step: WakeStep::Routing(id),
                         hold,
+                        waiting,
                     });
                 }
                 WakeStep::Moving(mut legs) => {
-                    if hold && !self.pad.held {
-                        // LT를 놓으면 선다 (멈춤): 다시 쥐고 홈 버튼을 누르면 이어 간다 (handle_pad)
-                        if run.mode() == &LoopMode::Moving {
-                            let _ = run.pause();
-                        }
-                    }
-                    match run.mode() {
-                        LoopMode::Holding => match legs.pop_front() {
+                    // 허용이 놓였거나 멈춤이면 다음 길을 넣지 않는다 (가던 길은 watch_enable이 세웠다).
+                    // 다 갔으면 끝낸다
+                    let go = legs.is_empty() || !(waiting || paused);
+                    if run.mode() == &LoopMode::Holding && go {
+                        match legs.pop_front() {
                             Some(next) => match run.submit(next) {
                                 Ok(()) => {
                                     self.procedure = Some(Procedure::Wake {
                                         step: WakeStep::Moving(legs),
                                         hold,
+                                        waiting,
                                     });
                                 }
-                                Err(why) => self.set_phase(
-                                    Phase::Ready,
-                                    Some(format!("홈 자세로 가지 못했다: {why}")),
-                                ),
+                                Err(why) => {
+                                    let text = format!("홈 자세로 가지 못했다: {why}");
+                                    self.set_reason(ReasonKind::Other, text.clone(), None, None);
+                                    self.set_phase(Phase::Ready, Some(text));
+                                }
                             },
-                            None => self.set_phase(Phase::Ready, None),
-                        },
-                        _ => {
-                            self.procedure = Some(Procedure::Wake {
-                                step: WakeStep::Moving(legs),
-                                hold,
-                            });
+                            None => {
+                                self.clear_reason(&[
+                                    ReasonKind::EnableReleased,
+                                    ReasonKind::EnableLost,
+                                ]);
+                                self.set_phase(Phase::Ready, None);
+                            }
                         }
+                    } else {
+                        self.procedure = Some(Procedure::Wake {
+                            step: WakeStep::Moving(legs),
+                            hold,
+                            waiting,
+                        });
                     }
                 }
             },
@@ -2173,30 +2963,39 @@ impl<B: ServoBus> Arm<B> {
                 cmd,
                 step,
                 shutdown,
+                hold,
+                waiting,
             } => {
                 let next = match step {
                     RestStep::Routing(id) => Some(RestStep::Routing(id)),
                     RestStep::Closing { legs, since } => match run.gripper() {
                         Some((_, Grip::Reached(_))) | None => Some(RestStep::Moving(legs)),
                         Some((width, Grip::Grasped(_))) => {
-                            self.abort_rest(format!(
-                                "그리퍼를 닫다가 {width:.1} mm에서 막혔다: 물건을 쥐었으면 내려놓는다"
-                            ));
+                            self.abort_rest(
+                                ReasonKind::HoldingObject,
+                                format!(
+                                    "그리퍼를 닫다가 {width:.1} mm에서 막혔다: 물건을 쥐었으면 내려놓는다"
+                                ),
+                            );
                             None
                         }
                         _ if self.now - since > GRIP_TIMEOUT => {
-                            self.abort_rest("그리퍼가 닫히지 않았다".to_owned());
+                            self.abort_rest(ReasonKind::Other, "그리퍼가 닫히지 않았다".to_owned());
                             None
                         }
                         _ => Some(RestStep::Closing { legs, since }),
                     },
                     RestStep::Moving(mut legs) => {
-                        if run.mode() == &LoopMode::Holding {
+                        let go = legs.is_empty() || !(waiting || paused);
+                        if run.mode() == &LoopMode::Holding && go {
                             match legs.pop_front() {
                                 Some(next) => match run.submit(next) {
                                     Ok(()) => Some(RestStep::Moving(legs)),
                                     Err(why) => {
-                                        self.abort_rest(format!("쉬는 자세로 가지 못했다: {why}"));
+                                        self.abort_rest(
+                                            ReasonKind::Other,
+                                            format!("쉬는 자세로 가지 못했다: {why}"),
+                                        );
                                         None
                                     }
                                 },
@@ -2210,6 +3009,10 @@ impl<B: ServoBus> Arm<B> {
                         if self.now - since < SEAT_SETTLE {
                             Some(RestStep::Seating(since))
                         } else {
+                            self.clear_reason(&[
+                                ReasonKind::EnableReleased,
+                                ReasonKind::EnableLost,
+                            ]);
                             self.seat(by.clone(), shutdown);
                             None
                         }
@@ -2221,6 +3024,8 @@ impl<B: ServoBus> Arm<B> {
                         cmd,
                         step,
                         shutdown,
+                        hold,
+                        waiting,
                     });
                 }
             }
@@ -2238,7 +3043,7 @@ impl<B: ServoBus> Arm<B> {
         let q = self.view().q;
         let off = [1, 2].map(|k| (q[k] - self.rest[k]).abs());
         if off.iter().any(|d| !(d.is_finite() && *d <= within)) {
-            self.abort_rest(format!(
+            self.abort_rest(ReasonKind::Other, format!(
                 "쉬는 자세에 앉지 않았다: J2 {:.1}°, J3 {:.1}°가 쉬는 자세에서 {:.1}°, {:.1}° 떨어졌다 (앉는 폭 {:.1}°)",
                 q[1].to_degrees(),
                 q[2].to_degrees(),
@@ -2253,7 +3058,7 @@ impl<B: ServoBus> Arm<B> {
         };
         if let Err(why) = run.release_all() {
             self.power = Power::On(run);
-            self.abort_rest(format!("토크를 끄지 못했다: {why}"));
+            self.abort_rest(ReasonKind::Other, format!("토크를 끄지 못했다: {why}"));
             return;
         }
         let bus = (*run).into_joints().into_bus();
@@ -2266,8 +3071,9 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    fn abort_rest(&mut self, why: String) {
+    fn abort_rest(&mut self, kind: ReasonKind, why: String) {
         self.procedure = None;
+        self.set_reason(kind, why.clone(), None, None);
         self.set_phase(Phase::Ready, Some(why));
     }
 
@@ -2341,7 +3147,7 @@ impl<B: ServoBus> Arm<B> {
         );
         let me = gamepad_client();
         if pressed & button::B != 0 {
-            self.stop(&me, "게임패드 B");
+            self.stop(&me, "정지를 눌렀다");
             self.outputs.buzzes.push(Buzz::End);
             return;
         }
@@ -2359,7 +3165,7 @@ impl<B: ServoBus> Arm<B> {
                         Ok(()) => self.outputs.buzzes.push(Buzz::Count(1)),
                         Err(why) => {
                             self.outputs.buzzes.push(Buzz::Refuse);
-                            self.outputs.notes.push(why);
+                            self.refuse_input(&me, "확인", why);
                         }
                     }
                 }
@@ -2371,7 +3177,7 @@ impl<B: ServoBus> Arm<B> {
                     }
                     if let Err(why) = self.wake(true) {
                         self.outputs.buzzes.push(Buzz::Refuse);
-                        self.outputs.notes.push(format!("일어나지 않았다: {why}"));
+                        self.refuse_input(&me, "일어나기", format!("일어나지 않았다: {why}"));
                     }
                 } else if plus_time.is_some_and(|t| t >= SHUTDOWN_HOLD)
                     && let Some((_, done)) = &mut self.pad.plus_since
@@ -2383,13 +3189,9 @@ impl<B: ServoBus> Arm<B> {
                 }
             }
             (Phase::Waking, Safety::Normal) => {
-                // LT를 쥔 채 홈 버튼: 멈춘 일어나기를 이어 간다
-                if held
-                    && pressed & button::HOME != 0
-                    && let Power::On(run) = &mut self.power
-                    && run.mode() == &LoopMode::Paused
-                {
-                    let _ = run.continue_motion();
+                // LT를 쥔 채 홈 버튼: LT를 놓아 선 일어나기를 이어 간다
+                if held && pressed & button::HOME != 0 && self.holds_control(&me) {
+                    let _ = self.continue_procedure();
                 }
             }
             (Phase::Ready, Safety::Normal)
@@ -2421,15 +3223,20 @@ impl<B: ServoBus> Arm<B> {
         };
         let outcome = session.tick(run, &mut console, kit, planner, self.now);
         let notes = session.take_notes();
+        let reports = session.take_reports();
         self.outputs.notes.extend(notes);
+        let jogging = run.mode() == &LoopMode::Jogging;
+        let me = gamepad_client();
+        self.jog_reports(&me, reports, jogging);
         match outcome {
             JogOutcome::Running => {}
             JogOutcome::Finish => {
                 self.end_jog();
-                let me = gamepad_client();
-                if let Err(why) = self.start_rest(me, None, false) {
+                // 게임패드의 쉬러 가기는 LT를 뗀 채 간다 (0047의 5)
+                if let Err((kind, why)) = self.start_rest(me.clone(), None, false, false) {
                     self.outputs.buzzes.push(Buzz::Refuse);
-                    self.outputs.notes.push(format!("쉬러 가지 않았다: {why}"));
+                    self.set_reason(kind, why.clone(), None, Some(me.clone()));
+                    self.refuse_input(&me, "쉬러 가기", format!("쉬러 가지 않았다: {why}"));
                 }
             }
             JogOutcome::Stop(why) => {
@@ -2604,6 +3411,14 @@ mod tests {
         client(ClientKind::RobotModule, 2)
     }
 
+    fn pendant() -> Client {
+        client(ClientKind::Pendant, 3)
+    }
+
+    fn enable(held: bool) -> ToController {
+        ToController::Enable(Enable { held })
+    }
+
     fn named(name: &str) -> Target {
         Target::Named {
             name: name.to_owned(),
@@ -2629,6 +3444,44 @@ mod tests {
                 command,
             });
             self.collect();
+        }
+
+        /// 번호 없이 보낸다 (허용 신호, 조그)
+        fn flow(&mut self, client: &Client, command: ToController) {
+            self.arm.command(Request {
+                client: client.clone(),
+                id: None,
+                command,
+            });
+            self.collect();
+        }
+
+        /// 허용을 누른 채(5박자 = 50 ms마다 신호) 조건이 맞을 때까지 박자를 돌린다
+        fn held_until(
+            &mut self,
+            who: &Client,
+            limit: usize,
+            what: &str,
+            done: impl Fn(&Self) -> bool,
+        ) {
+            for k in 0..limit {
+                if done(self) {
+                    return;
+                }
+                if k % 5 == 0 {
+                    self.flow(who, enable(true));
+                }
+                self.tick_with(None);
+            }
+            assert!(
+                done(self),
+                "{what}: {limit}박자 안에 되지 않았다. 이벤트 {:?}",
+                self.events
+            );
+        }
+
+        fn paused_by(&self, cause: PauseCause) -> bool {
+            self.has(|e| matches!(e, Event::Paused { cause: c, .. } if *c == cause))
         }
 
         /// 답을 꺼낸다 (없으면 없다)
@@ -3173,7 +4026,9 @@ mod tests {
     fn without_servo_power_it_waits_and_says_why_until_the_servos_answer() {
         let mut rig = rig_with(Vec::new(), false);
         assert_eq!(rig.arm.phase(), Phase::Off);
-        assert!(rig.arm.view().note.unwrap().starts_with(NO_ANSWER));
+        let reason = rig.arm.view().reason.unwrap();
+        assert_eq!(reason.kind, ReasonKind::NoServoPower);
+        assert!(reason.detail.starts_with(NO_ANSWER));
         let who = tool();
         rig.send(&who, 1, ToController::TakeControl);
         rig.send(&who, 2, ToController::Wake);
@@ -3190,7 +4045,11 @@ mod tests {
             _ => panic!("버스만 쥐고 있어야 한다"),
         }
         rig.ticks(120);
-        assert!(rig.arm.view().note.is_none(), "{:?}", rig.arm.view().note);
+        assert!(
+            rig.arm.view().reason.is_none(),
+            "{:?}",
+            rig.arm.view().reason
+        );
         assert!(rig.arm.view().q.iter().all(|q| q.is_finite()));
         rig.send(&who, 3, ToController::Wake);
         assert_eq!(rig.code(1, 3), ReplyCode::Ok);
@@ -3220,8 +4079,10 @@ mod tests {
         }
     }
 
+    /// 조그 설정(부딪힘 지킴이)이 없는 컨트롤러는 API의 조그를 받지 않는다. 조그로 움직이는 것은 시뮬레이션의
+    /// 하루 시험(`tests/serve.rs`)이 본다.
     #[test]
-    fn api_jog_is_not_taken_yet() {
+    fn api_jog_needs_the_jog_kit() {
         let mut rig = rig();
         let who = tool();
         rig.wake(&who);
@@ -3235,6 +4096,179 @@ mod tests {
                 speed: JogSpeed::Slow,
             }),
         );
-        assert_eq!(rig.code(1, 7), ReplyCode::BadState);
+        let answer = rig.reply(1, 7).unwrap();
+        assert_eq!(answer.code, ReplyCode::BadState);
+        assert!(answer.detail.unwrap().contains("조그 설정"));
+    }
+
+    /// 수동 모드의 펜던트는 허용을 누르는 동안만 움직인다: 허용 없이는 받지 않고, 가는 중에 놓으면 그 길 위에 서고,
+    /// 다시 누른 채 같은 명령을 보내야 이어 간다 (0048의 2).
+    #[test]
+    fn a_pendant_wakes_only_while_its_enable_is_held() {
+        let mut rig = rig();
+        let who = pendant();
+        rig.send(&who, 1, ToController::TakeControl);
+        assert_eq!(rig.code(3, 1), ReplyCode::Ok);
+        rig.send(&who, 2, ToController::Wake);
+        let answer = rig.reply(3, 2).unwrap();
+        assert_eq!(answer.code, ReplyCode::BadState);
+        assert!(answer.detail.unwrap().contains("허용"));
+
+        rig.flow(&who, enable(true));
+        rig.tick_with(None);
+        assert_eq!(
+            rig.arm.view().enable.map(|c| c.kind),
+            Some(ClientKind::Pendant)
+        );
+        rig.send(&who, 3, ToController::Wake);
+        assert_eq!(rig.code(3, 3), ReplyCode::Ok);
+        rig.held_until(&who, 3000, "홈 자세로 움직인다", |rig| {
+            rig.arm.view().motion == Motion::Moving
+        });
+        rig.flow(&who, enable(false));
+        rig.tick_with(None);
+        assert!(rig.paused_by(PauseCause::Released), "{:?}", rig.events);
+        let reason = rig.arm.view().reason.unwrap();
+        assert_eq!(reason.kind, ReasonKind::EnableReleased);
+        assert_eq!(reason.by.map(|c| c.kind), Some(ClientKind::Pendant));
+        // 감속해 선 뒤로는 목표가 바뀌지 않는다
+        rig.ticks(100);
+        let stopped = rig.targets_deg();
+        rig.ticks(100);
+        assert_eq!(rig.targets_deg(), stopped);
+        assert_eq!(rig.arm.phase(), Phase::Waking);
+        assert!(rig.arm.view().enable.is_none());
+
+        // 허용 없이 같은 명령은 받지 않고, 누른 채 보내면 이어 간다
+        rig.send(&who, 4, ToController::Wake);
+        assert_eq!(rig.code(3, 4), ReplyCode::BadState);
+        rig.flow(&who, enable(true));
+        rig.send(&who, 5, ToController::Wake);
+        assert_eq!(rig.code(3, 5), ReplyCode::Ok);
+        rig.held_until(&who, 3000, "준비", |rig| rig.arm.phase() == Phase::Ready);
+        assert_eq!(rig.targets_deg(), HOME);
+        assert!(
+            rig.arm.view().reason.is_none(),
+            "{:?}",
+            rig.arm.view().reason
+        );
+    }
+
+    /// 허용 신호가 0.2초 넘게 오지 않으면 뗀 것으로 보고 그 길 위에 선다 (끊김).
+    #[test]
+    fn a_lost_enable_signal_stops_the_path() {
+        let mut rig = rig();
+        let who = pendant();
+        rig.flow(&who, enable(true));
+        assert_eq!(
+            rig.arm.control().map(|c| c.kind),
+            Some(ClientKind::Pendant),
+            "누르기 시작하면 조종권을 가져온다"
+        );
+        rig.send(&who, 1, ToController::Wake);
+        assert_eq!(rig.code(3, 1), ReplyCode::Ok);
+        rig.held_until(&who, 3000, "홈 자세로 움직인다", |rig| {
+            rig.arm.view().motion == Motion::Moving
+        });
+        // 신호를 그친다 (뗌 없이): 0.2초 안에는 그대로 가고, 넘으면 선다
+        rig.ticks(10);
+        assert!(!rig.paused_by(PauseCause::SignalLost));
+        rig.ticks(20);
+        assert!(rig.paused_by(PauseCause::SignalLost), "{:?}", rig.events);
+        assert_eq!(
+            rig.arm.view().reason.map(|r| r.kind),
+            Some(ReasonKind::EnableLost)
+        );
+    }
+
+    /// 펜던트의 이동 줄도 허용을 놓으면 서고(멈춤), 허용을 누른 채 이어서를 보내야 간다.
+    #[test]
+    fn a_pendant_move_pauses_on_release_and_resumes_with_enable() {
+        let mut rig = rig();
+        let who = pendant();
+        rig.flow(&who, enable(true));
+        rig.send(&who, 1, ToController::Wake);
+        assert_eq!(rig.code(3, 1), ReplyCode::Ok);
+        rig.held_until(&who, 3000, "준비", |rig| rig.arm.phase() == Phase::Ready);
+        let mut goal = HOME;
+        goal[0] = 40.0;
+        rig.flow(&who, enable(true));
+        rig.send(&who, 2, move_to(Target::Joints { q_deg: goal }, Some(20.0)));
+        rig.held_until(&who, 1000, "움직인다", |rig| {
+            rig.arm.view().motion == Motion::Moving
+        });
+        assert_eq!(rig.code(3, 2), ReplyCode::Ok);
+        rig.flow(&who, enable(false));
+        rig.ticks(100);
+        assert!(rig.paused_by(PauseCause::Released));
+        assert_eq!(rig.arm.view().motion, Motion::Paused);
+        let held = rig.targets_deg();
+        rig.ticks(50);
+        assert_eq!(rig.targets_deg(), held);
+        assert!(held[0] > 0.0 && held[0] < 40.0, "{held:?}");
+
+        rig.send(&who, 3, ToController::Resume);
+        assert_eq!(
+            rig.code(3, 3),
+            ReplyCode::BadState,
+            "허용 없이는 잇지 않는다"
+        );
+        rig.flow(&who, enable(true));
+        rig.send(&who, 4, ToController::Resume);
+        assert_eq!(rig.code(3, 4), ReplyCode::Ok);
+        rig.held_until(&who, 3000, "끝", |rig| {
+            rig.has(|e| matches!(e, Event::Done { command } if command.id == 2))
+        });
+        assert!((rig.targets_deg()[0] - 40.0).abs() < 1e-6);
+        assert!(rig.arm.view().reason.is_none());
+    }
+
+    /// 응용이 쥔 조종권도 허용을 누르면 가져온다: 응용의 움직임은 서고, 가져간 쪽이 까닭에 10초 남는다.
+    #[test]
+    fn pressing_enable_takes_control_from_an_app() {
+        let mut rig = rig_with(fakes(&settings(), Some(11)), true);
+        rig.wake(&app());
+        let who = pendant();
+        rig.flow(&who, enable(true));
+        assert_eq!(rig.arm.control().map(|c| c.kind), Some(ClientKind::Pendant));
+        let reason = rig.arm.view().reason.unwrap();
+        assert_eq!(reason.kind, ReasonKind::ClientAction);
+        assert!(reason.detail.contains("조종권을 가져갔다"));
+        rig.held_until(&who, 1100, "10초 뒤 빠진다", |rig| {
+            rig.arm.view().reason.is_none()
+        });
+    }
+
+    /// 번호 없는 입력을 받지 않으면 거절 이벤트를 낸다. 50 ms마다 오는 같은 입력은 한 번만 알린다.
+    #[test]
+    fn refused_flow_inputs_raise_one_refusal() {
+        let mut rig = rig();
+        let who = pendant();
+        let jog = ToController::Jog(Jog {
+            kind: JogKind::Joint,
+            frame: JogFrame::Base,
+            axes: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            speed: JogSpeed::Slow,
+        });
+        for _ in 0..10 {
+            rig.flow(&who, jog.clone());
+            rig.ticks(5);
+        }
+        let refused: Vec<&Event> = rig
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::Refused { .. }))
+            .collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            matches!(refused[0], Event::Refused { input, .. } if input == "조그"),
+            "{refused:?}"
+        );
+        rig.flow(&app(), enable(true));
+        assert!(rig.has(|e| matches!(e, Event::Refused { input, .. } if input == "허용")));
+        assert!(
+            rig.arm.control().is_none(),
+            "응용의 허용은 조종권을 가져오지 않는다"
+        );
     }
 }

@@ -6,18 +6,23 @@
 //!
 //! 움직이는 명령은 조종권을 받아 보내고, 끝날 때까지 이벤트를 보이며 기다린 뒤 조종권을 놓는다. 기다리는 동안
 //! Ctrl+C로 끊으면 컨트롤러가 팔을 세운다: 조종하던 연결이 끊기면 서고, 움직이던 중이었으면 보호 정지라 `recover`로
-//! 확인한다 (0047의 3).
+//! 확인한다 (0047의 3). 조그와 걸음은 펜던트 화면처럼 허용 신호를 보내며 보낸다 (0048의 2). `--pendant`로 붙으면
+//! 펜던트의 규칙(수동 모드에서는 허용을 누르는 동안만 움직인다)을 그대로 받아, 움직이는 명령마다 허용을 누른 채
+//! 보낸다.
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horibot_api::{
     Backend, ClientKind, CommandRef, Event, FaultCause, Frame, Grip, GripperGrasp, GripperOpen,
-    JogStatus, Mode, Motion, MoveJoint, MoveLine, Phase, RecordsStatus, ReplyCode, Safety, SetMode,
-    SetSpeed, State, StopCause, Target, ToController, Urgency,
+    Jog, JogFrame, JogKind, JogSpeed, JogStatus, JogStep, Mode, Motion, MoveJoint, MoveLine,
+    PauseCause, Phase, ReasonKind, RecordsStatus, ReplyCode, Safety, SetMode, SetSpeed, State,
+    StepSize, StopCause, Target, ToController, Urgency,
 };
-use horibot_client::{DEFAULT_URL, Finished, Robot, StateAt, code_name, end_of};
+use horibot_client::{
+    DEFAULT_URL, ENABLE_PERIOD, Enabling, Finished, Robot, StateAt, code_name, end_of,
+};
 
 const USAGE: &str = "\
 쓰는 법: horibot-remote [옵션] <명령> [값]
@@ -41,13 +46,30 @@ const USAGE: &str = "\
   gripper grasp <폭>            그 폭 [mm]을 향해 닫아 잡는다
   stop                          정지: 서고 줄을 비운다 (조종권 없이 된다)
   speed <%>                     속도 비율 (1 ~ 100): 모든 이동과 조그의 빠르기에 곱한다
+  jog <joint|cartesian> <a1 … a6>
+                                조그: 축마다 -1 ~ 1을 --for 초 동안 50 ms마다 보낸다 (허용을 누른 채). 관절은
+                                J1 ~ J6, 직교는 오른쪽·멀리·위로 옮기기와 그 축 둘레로 돌리기다
+  step <joint|cartesian> <a1 … a6>
+                                정밀 조그 한 걸음: 축마다 -1, 0, 1 (허용을 누른 채)
 
 옵션:
   --url <주소>     컨트롤러 API. 기본 ws://127.0.0.1:5700/api (컨트롤러 파이는 ws://hori1.local:5700/api)
   --name <이름>    조종권 주인으로 보일 이름. 기본 remote@<컴퓨터 이름>
+  --pendant        펜던트로 붙는다: 수동 모드에서는 허용을 누르는 동안만 움직이므로, 움직이는 명령마다 허용을
+                   누른 채 보낸다 (시뮬레이션에서 펜던트의 규칙을 볼 때)
   --speed <값>     move-joint의 빠르기 [%] (기본 50), move-line의 끝점 빠르기 [mm/s] (기본은 로봇 설정)
   --tool           move-line의 거리를 도구 좌표계로 본다 (기본은 베이스 좌표계)
+  --frame <base|tool>
+                   직교 조그와 걸음의 기준 (기본 base: 사람이 선 자리에서 본 쪽)
+  --level <단>     조그의 빠르기 slow|normal|fast (기본 slow), 걸음의 크기 small|medium|large (기본 small)
+  --for <초>       조그를 보내는 시간 (기본 1)
 ";
+/// 조그를 보내는 기본 시간 [s]
+const DEFAULT_JOG_SECONDS: f64 = 1.0;
+/// 조그를 보내는 간격 (펜던트 화면과 같다, 0048의 2)
+const JOG_PERIOD: Duration = Duration::from_millis(50);
+/// 걸음이 끝나기를 기다리는 시간
+const STEP_WAIT: Duration = Duration::from_secs(10);
 
 /// move-joint의 기본 빠르기 [%]: 일어나기, 쉬러 가기와 같다 (0047)
 const DEFAULT_JOINT_SPEED: f64 = 50.0;
@@ -73,12 +95,17 @@ enum Command {
     GripperGrasp(f64),
     Stop,
     Speed(f64),
+    /// 조그와 보내는 시간 [s]
+    Jog(Jog, f64),
+    Step(JogStep),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Args {
     url: String,
     name: String,
+    /// 펜던트로 붙는다 (움직이는 명령마다 허용을 누른다)
+    pendant: bool,
     speed: Option<f64>,
     command: Command,
 }
@@ -114,11 +141,35 @@ fn number(text: &str, what: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{what}은 수다: {text}"))
 }
 
+/// 조그와 걸음의 종류와 축 여섯.
+fn jog_axes(values: &[&str], what: &str) -> Result<(JogKind, [f64; 6]), String> {
+    let (kind, axes) = values
+        .split_first()
+        .ok_or_else(|| format!("{what} 뒤에는 joint나 cartesian과 축 여섯이다"))?;
+    let kind = match *kind {
+        "joint" => JogKind::Joint,
+        "cartesian" => JogKind::Cartesian,
+        other => return Err(format!("{what}의 종류는 joint나 cartesian이다: {other}")),
+    };
+    if axes.len() != 6 {
+        return Err(format!("{what} 뒤에는 축 여섯이다"));
+    }
+    let mut out = [0.0; 6];
+    for (slot, text) in out.iter_mut().zip(axes) {
+        *slot = number(text, "축")?;
+    }
+    Ok((kind, out))
+}
+
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut url = DEFAULT_URL.to_owned();
     let mut name = None;
     let mut speed = None;
     let mut tool = false;
+    let mut pendant = false;
+    let mut frame = None;
+    let mut level = None;
+    let mut seconds = None;
     let mut words: Vec<String> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -130,6 +181,23 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 speed = Some(number(&text, "빠르기")?);
             }
             "--tool" => tool = true,
+            "--pendant" => pendant = true,
+            "--frame" => {
+                frame = Some(match args.next().as_deref() {
+                    Some("base") => JogFrame::Base,
+                    Some("tool") => JogFrame::Tool,
+                    _ => return Err("--frame 뒤에는 base나 tool이다".to_owned()),
+                });
+            }
+            "--level" => level = Some(args.next().ok_or("--level 뒤에 단이 없다")?),
+            "--for" => {
+                let text = args.next().ok_or("--for 뒤에 초가 없다")?;
+                let value = number(&text, "시간")?;
+                if !(value > 0.0 && value <= 60.0) {
+                    return Err(format!("--for는 0보다 크고 60초 이하다: {text}"));
+                }
+                seconds = Some(value);
+            }
             "-h" | "--help" => return Err(String::new()),
             // 음수(-30)는 값이다
             other if other.starts_with("--") => return Err(format!("모르는 옵션이다: {other}")),
@@ -195,6 +263,48 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             ["grasp", width] => Command::GripperGrasp(number(width, "폭")?),
             _ => return Err("gripper 뒤에는 open [폭]이나 grasp <폭>이다".to_owned()),
         },
+        "jog" => {
+            let (kind, axes) = jog_axes(&values, "jog")?;
+            if axes.iter().any(|a| a.abs() > 1.0) {
+                return Err("조그의 축은 -1 ~ 1이다".to_owned());
+            }
+            let speed = match level.as_deref() {
+                None | Some("slow") => JogSpeed::Slow,
+                Some("normal") => JogSpeed::Normal,
+                Some("fast") => JogSpeed::Fast,
+                Some(other) => {
+                    return Err(format!("조그의 --level은 slow, normal, fast다: {other}"));
+                }
+            };
+            let jog = Jog {
+                kind,
+                frame: frame.unwrap_or(JogFrame::Base),
+                axes,
+                speed,
+            };
+            Command::Jog(jog, seconds.unwrap_or(DEFAULT_JOG_SECONDS))
+        }
+        "step" => {
+            let (kind, axes) = jog_axes(&values, "step")?;
+            if axes.iter().any(|a| ![-1.0, 0.0, 1.0].contains(a)) || axes == [0.0; 6] {
+                return Err("걸음의 축은 -1, 0, 1이고 하나는 0이 아니다".to_owned());
+            }
+            let size = match level.as_deref() {
+                None | Some("small") => StepSize::Small,
+                Some("medium") => StepSize::Medium,
+                Some("large") => StepSize::Large,
+                Some(other) => {
+                    return Err(format!("걸음의 --level은 small, medium, large다: {other}"));
+                }
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            Command::Step(JogStep {
+                kind,
+                frame: frame.unwrap_or(JogFrame::Base),
+                axes: axes.map(|a| a as i32),
+                size,
+            })
+        }
         other => return Err(format!("모르는 명령이다: {other}")),
     };
     if tool && !matches!(command, Command::MoveLine(Target::Offset { .. })) {
@@ -203,9 +313,17 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     if speed.is_some() && !matches!(command, Command::MoveJoint(_) | Command::MoveLine(_)) {
         return Err("--speed는 move-joint와 move-line에서만 쓴다".to_owned());
     }
+    let jogging = matches!(command, Command::Jog(..) | Command::Step(_));
+    if (frame.is_some() || level.is_some()) && !jogging {
+        return Err("--frame과 --level은 jog와 step에서만 쓴다".to_owned());
+    }
+    if seconds.is_some() && !matches!(command, Command::Jog(..)) {
+        return Err("--for는 jog에서만 쓴다".to_owned());
+    }
     Ok(Args {
         url,
         name: name.unwrap_or_else(|| format!("remote@{}", host())),
+        pendant,
         speed,
         command,
     })
@@ -242,7 +360,12 @@ fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> Result<(), Failure> {
-    let mut robot = Robot::connect(&args.url, ClientKind::Tool, &args.name).await?;
+    let kind = if args.pendant {
+        ClientKind::Pendant
+    } else {
+        ClientKind::Tool
+    };
+    let mut robot = Robot::connect(&args.url, kind, &args.name).await?;
     let welcome = robot.welcome();
     println!(
         "{} ({}, 도구 {}): 연결 {}",
@@ -254,6 +377,21 @@ async fn run(args: Args) -> Result<(), Failure> {
         welcome.tool,
         welcome.session
     );
+    // 펜던트로 붙었으면 움직이는 명령 동안 허용을 누른다 (수동 모드의 펜던트는 누르는 동안만 움직인다)
+    let moves = matches!(
+        args.command,
+        Command::Wake
+            | Command::Rest
+            | Command::Shutdown
+            | Command::MoveJoint(_)
+            | Command::MoveLine(_)
+            | Command::GripperOpen(_)
+            | Command::GripperGrasp(_)
+    );
+    let enabling = (args.pendant && moves).then(|| robot.press_enable());
+    if enabling.is_some() {
+        tokio::time::sleep(ENABLE_PERIOD * 2).await;
+    }
     let result = match args.command.clone() {
         Command::State => show_state(&mut robot).await,
         Command::Watch => watch(&robot).await,
@@ -325,8 +463,130 @@ async fn run(args: Args) -> Result<(), Failure> {
             })
             .await
         }
+        Command::Jog(jog, seconds) => jog_for(&mut robot, jog, seconds).await,
+        Command::Step(step) => step_once(&mut robot, step).await,
     };
+    drop(enabling);
     robot.close().await;
+    result
+}
+
+/// 쌓인 이벤트를 보인다: 받지 않은 입력(거절)이 있으면 그 까닭으로 끝낸다.
+fn drain(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Result<(), Failure> {
+    while let Ok(event) = events.try_recv() {
+        println!("  {}", describe(&event));
+        if let Event::Refused { detail, .. } = &event {
+            return Err(Failure(detail.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// 조그가 섰거나 받지 않은 까닭이 `since` [ms] 뒤에 생겼으면 그 글.
+fn jog_reason(robot: &Robot, since: u64) -> Option<String> {
+    let at = robot.state()?;
+    let reason = at.state.reason.as_ref()?;
+    (matches!(reason.kind, ReasonKind::JogStopped | ReasonKind::Seated) && reason.at_ms >= since)
+        .then(|| reason.detail.clone())
+}
+
+/// 조그 뒤의 자리를 보인다.
+fn show_where(robot: &Robot) {
+    if let Some(at) = robot.state() {
+        println!("{}", summary(&at.state));
+    }
+}
+
+/// 조그 (0048의 8): 허용을 누른 채 `seconds` 동안 50 ms마다 보내고, 놓은 뒤 팔이 서기를 기다린다.
+async fn jog_for(robot: &mut Robot, jog: Jog, seconds: f64) -> Result<(), Failure> {
+    let enabling: Enabling = robot.press_enable();
+    tokio::time::sleep(ENABLE_PERIOD * 2).await;
+    let result = with_control(robot, async |robot: &mut Robot| {
+        robot.subscribe(20.0).await?;
+        let mut events = robot.events();
+        let since = robot.state().map_or(0, |at| at.t_ms);
+        let mut ticker = tokio::time::interval(JOG_PERIOD);
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        let mut moved = false;
+        while Instant::now() < end {
+            ticker.tick().await;
+            robot.send(ToController::Jog(jog.clone())).await?;
+            drain(&mut events)?;
+            moved |= robot
+                .state()
+                .is_some_and(|at| at.state.motion == Motion::Jogging);
+        }
+        // 놓는다: 축 0을 보내 감속해 서게 한다
+        robot
+            .send(ToController::Jog(Jog {
+                axes: [0.0; 6],
+                ..jog
+            }))
+            .await?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            tokio::time::sleep(JOG_PERIOD).await;
+            if robot
+                .state()
+                .is_some_and(|at| at.state.motion == Motion::Still)
+            {
+                break;
+            }
+        }
+        drain(&mut events)?;
+        show_where(robot);
+        if let Some(why) = jog_reason(robot, since) {
+            return Err(Failure(why));
+        }
+        if moved {
+            println!("조그했다 ({seconds} s)");
+            Ok(())
+        } else {
+            Err(Failure("조그 중이 되지 않았다".to_owned()))
+        }
+    })
+    .await;
+    enabling.release();
+    result
+}
+
+/// 정밀 조그 한 걸음 (0048의 8): 허용을 누른 채 보내고, 길 검사와 궤적 계산을 거쳐 간 뒤 서기를 기다린다.
+async fn step_once(robot: &mut Robot, step: JogStep) -> Result<(), Failure> {
+    let enabling = robot.press_enable();
+    tokio::time::sleep(ENABLE_PERIOD * 2).await;
+    let result = with_control(robot, async |robot: &mut Robot| {
+        robot.subscribe(20.0).await?;
+        let mut events = robot.events();
+        let since = robot.state().map_or(0, |at| at.t_ms);
+        robot.send(ToController::JogStep(step.clone())).await?;
+        let deadline = Instant::now() + STEP_WAIT;
+        let mut moved = false;
+        loop {
+            tokio::time::sleep(JOG_PERIOD).await;
+            drain(&mut events)?;
+            if let Some(why) = jog_reason(robot, since) {
+                show_where(robot);
+                return Err(Failure(why));
+            }
+            let motion = robot.state().map(|at| at.state.motion);
+            if matches!(motion, Some(Motion::Moving | Motion::Stopping)) {
+                moved = true;
+            } else if moved && motion == Some(Motion::Still) {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(Failure(format!(
+                    "{} s 안에 걸음이 끝나지 않았다",
+                    STEP_WAIT.as_secs()
+                )));
+            }
+        }
+        show_where(robot);
+        println!("한 걸음 갔다");
+        Ok(())
+    })
+    .await;
+    enabling.release();
     result
 }
 
@@ -646,7 +906,48 @@ fn describe(event: &Event) -> String {
         },
         Event::Warning { detail, .. } => format!("알림: {detail}"),
         Event::PowerOff { detail, .. } => detail.clone(),
+        Event::Paused { cause, by, detail } => format!(
+            "멈춤 ({}, {}): {detail}",
+            match cause {
+                PauseCause::Released => "허용을 놓음",
+                PauseCause::SignalLost => "허용 신호 끊김",
+            },
+            by.name
+        ),
+        Event::Refused { by, input, detail } => {
+            format!("받지 않음 ({input}, {}): {detail}", by.name)
+        }
     }
+}
+
+fn reason_name(kind: ReasonKind) -> &'static str {
+    match kind {
+        ReasonKind::NoServoPower => "서보 전원 없음",
+        ReasonKind::CheckFailed => "점검에 걸림",
+        ReasonKind::EnableReleased => "허용을 놓음",
+        ReasonKind::EnableLost => "허용 신호 끊김",
+        ReasonKind::Blocked => "길이 막힘",
+        ReasonKind::JogStopped => "조그가 섬",
+        ReasonKind::Seated => "선반에 앉음",
+        ReasonKind::HoldingObject => "물건을 쥠",
+        ReasonKind::ProtectiveStop => "보호 정지",
+        ReasonKind::Overheat => "과열",
+        ReasonKind::Fault => "고장",
+        ReasonKind::ClientAction => "손님이 한 일",
+        ReasonKind::Other => "그 밖",
+    }
+}
+
+/// 까닭 한 줄: [종류] 글 (관절)
+fn reason_text(state: &State) -> Option<String> {
+    state.reason.as_ref().map(|reason| {
+        format!(
+            "[{}{}] {}",
+            reason_name(reason.kind),
+            joint_text(reason.joint),
+            reason.detail
+        )
+    })
 }
 
 /// 상태 한 줄 (watch).
@@ -664,8 +965,11 @@ fn summary(state: &State) -> String {
             tcp.xyz_mm[0], tcp.xyz_mm[1], tcp.xyz_mm[2]
         ));
     }
-    if let Some(note) = &state.note {
-        line.push_str(&format!(" · {note}"));
+    if state.enable.is_some() {
+        line.push_str(" · 허용 누름");
+    }
+    if let Some(reason) = reason_text(state) {
+        line.push_str(&format!(" · {reason}"));
     }
     if !state.notices.is_empty() {
         line.push_str(&format!(" · 살필 것 {}", state.notices.len()));
@@ -729,7 +1033,11 @@ fn records_text(records: &RecordsStatus, now_ms: u64) -> String {
 }
 
 fn jog_text(jog: &JogStatus) -> String {
-    format!("{:?} {:?} {:?}", jog.kind, jog.frame, jog.mode).to_lowercase()
+    let mut text = format!("{:?} {:?} {:?}", jog.kind, jog.frame, jog.mode).to_lowercase();
+    if let Some(input) = jog.input {
+        text.push_str(&format!(" · 입력 {input:?}"));
+    }
+    text
 }
 
 /// 상태 (state).
@@ -746,11 +1054,16 @@ fn state_text(at: &StateAt) -> String {
         state.queued
     ));
     out.push_str(&format!(
-        "조종권     {}\n",
+        "조종권     {}{}\n",
         state.control.as_ref().map_or_else(
             || "없음".to_owned(),
             |owner| format!("{} ({})", owner.name, kind_name(owner.kind))
-        )
+        ),
+        if state.enable.is_some() {
+            " · 허용을 누르고 있다"
+        } else {
+            ""
+        }
     ));
     let angles: Vec<String> = state
         .q_deg
@@ -788,8 +1101,8 @@ fn state_text(at: &StateAt) -> String {
     }
     out.push_str(&format!("도구       {}\n", state.tool));
     out.push_str(&format!("조그       {}\n", jog_text(&state.jog)));
-    if let Some(note) = &state.note {
-        out.push_str(&format!("까닭       {note}\n"));
+    if let Some(reason) = reason_text(state) {
+        out.push_str(&format!("까닭       {reason}\n"));
     }
     out.push_str(&format!(
         "기록       {}\n",
@@ -902,6 +1215,44 @@ mod tests {
         assert_eq!(line.speed, Some(20.0));
         assert!(args("move-joint 1 2 3").is_err());
         assert!(args("move-line 1 2").is_err());
+    }
+
+    #[test]
+    fn jogs_and_steps_take_a_kind_and_six_axes() {
+        let jog = args("jog joint 0 0 0 0 0 1 --for 2 --level normal").unwrap();
+        assert_eq!(
+            jog.command,
+            Command::Jog(
+                Jog {
+                    kind: JogKind::Joint,
+                    frame: JogFrame::Base,
+                    axes: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                    speed: JogSpeed::Normal,
+                },
+                2.0
+            )
+        );
+        assert_eq!(
+            args("step cartesian 0 0 -1 0 0 0 --frame tool --level large")
+                .unwrap()
+                .command,
+            Command::Step(JogStep {
+                kind: JogKind::Cartesian,
+                frame: JogFrame::Tool,
+                axes: [0, 0, -1, 0, 0, 0],
+                size: StepSize::Large,
+            })
+        );
+        assert!(args("--pendant wake").unwrap().pendant);
+        assert!(args("jog joint 0 0 0 0 0 2").is_err(), "축은 -1 ~ 1");
+        assert!(args("step joint 0 0 0 0 0 0.5").is_err(), "걸음은 -1, 0, 1");
+        assert!(
+            args("step joint 0 0 0 0 0 0").is_err(),
+            "걸음은 한 축은 민다"
+        );
+        assert!(args("jog joint 0 0 0 0 0 1 --level small").is_err());
+        assert!(args("step joint 0 0 0 0 0 1 --for 2").is_err());
+        assert!(args("wake --frame tool").is_err());
     }
 
     #[test]

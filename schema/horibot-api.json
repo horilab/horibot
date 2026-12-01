@@ -117,6 +117,25 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "enable",
+              "default": "enable"
+            },
+            "body": {
+              "$ref": "#/$defs/Enable"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "EnableMsg",
+          "description": "허용 신호 (흐름, 0048의 2): 허용 버튼을 누르는 동안 50 ms마다 `held: true`를, 뗄 때 한 번 `held: false`를\n보낸다. 번호를 주지 않는다 (받지 않으면 거절 이벤트가 온다). 0.2초 안에 다음 것이 오지 않으면 뗀 것으로 본다.\n누르기 시작하면(앞 신호가 없거나 끊겼으면) 조종권을 가져온다. 수동 모드에서 펜던트의 움직임(일어나기, 쉬러\n가기, 이동, 그리퍼, 조그, 걸음, 쉬러 가는 끄기)은 허용이 살아 있을 때만 받고, 가는 중에 놓이거나 끊기면 그 길\n위에 선다 (멈춤 이벤트): 허용을 누른 채 이어서를 보내야 간다 (일어나기와 쉬러 가기는 같은 명령도 이어서다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "set_mode",
               "default": "set_mode"
             },
@@ -363,7 +382,7 @@
             "body"
           ],
           "title": "JogMsg",
-          "description": "조그 (흐름): 누르는 동안 계속 보낸다. 정한 시간(지금 0.2초) 안에 다음 것이 오지 않으면 감속해 선다.\n번호를 주지 않는다 (받지 않은 까닭은 상태의 조그 칸에 보인다)"
+          "description": "조그 (흐름): 누르는 동안 계속 보낸다 (50 ms마다). 0.2초 안에 다음 것이 오지 않으면 감속해 선다. 번호를 주지\n않는다: 받지 않으면 거절 이벤트가 오고, 섰거나 받지 않은 까닭은 상태의 까닭에 보인다. 게임패드와 같은 조그\n단계를 지난다 (부딪힘 지킴이로 느려지고 선다). 허용을 누를 때 이미 밀고 있었으면 놓았다 다시 밀어야 간다"
         },
         {
           "type": "object",
@@ -382,7 +401,7 @@
             "body"
           ],
           "title": "JogStepMsg",
-          "description": "정밀 조그의 한 걸음"
+          "description": "정밀 조그의 한 걸음: 누를 때마다 한 번 보낸다 (번호를 주지 않는다)"
         }
       ],
       "description": "봉투: 모든 메시지의 겉 (0023의 4).",
@@ -469,6 +488,20 @@
         "state_hz"
       ],
       "description": "받을 상태의 주기."
+    },
+    "Enable": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "held": {
+          "type": "boolean",
+          "description": "누르고 있다. 뗄 때 거짓을 한 번 보낸다"
+        }
+      },
+      "required": [
+        "held"
+      ],
+      "description": "허용 신호."
     },
     "SetMode": {
       "type": "object",
@@ -1155,6 +1188,17 @@
           ],
           "description": "조종권을 쥔 손님. 아무도 쥐지 않았으면 없다"
         },
+        "enable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Client"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "허용을 쥔 쪽: 조종권을 쥔 손님이 허용을 누르고 있으면(게임패드는 LT) 그 손님이다 (0048의 2)"
+        },
         "speed_percent": {
           "type": "number",
           "format": "double",
@@ -1310,12 +1354,16 @@
           "type": "string",
           "description": "단 도구의 이름 (설치 설정)"
         },
-        "note": {
-          "type": [
-            "string",
-            "null"
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reason"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "흐름이나 안전 상태의 까닭 (서보가 답하지 않음, 일어나지 못한 까닭, 멈춘 까닭)"
+          "description": "까닭: 팔이 섰거나, 받지 않았거나, 기다리는 까닭 (0048의 3의 까닭 카드). 없으면 없다"
         },
         "kinematics_hash": {
           "type": "string",
@@ -1664,6 +1712,135 @@
         }
       ],
       "description": "조그 모드 (0043)."
+    },
+    "Reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReasonKind"
+        },
+        "detail": {
+          "type": "string",
+          "description": "사람이 읽는 글: 무슨 일인지와 할 일. 입력 장치의 이름은 쓰지 않는다 (\"LT\" 대신 \"허용\"). 거리와 온도 같은\n숫자도 여기에 든다"
+        },
+        "joint": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Client"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "그 일을 한 손님 (정지를 누른 쪽, 조종권을 가져간 쪽, 허용을 놓은 쪽). 컨트롤러가 스스로 한 일이면 없다"
+        },
+        "at_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "생긴 때 [ms]: 봉투의 `t`와 같은 시계 (실물은 유닉스 시각, 시뮬레이션은 시뮬레이션 시각)"
+        }
+      },
+      "required": [
+        "kind",
+        "detail",
+        "at_ms"
+      ],
+      "description": "까닭 하나 (0048의 3): 화면의 까닭 카드가 보인다. 상태에 실려 와서 새로 고치거나 다른 기기로 열어도 같은 카드가\n뜬다. 그 일이 풀리면 빠지고(확인, 이어서, 서보가 다시 답함, 다음 명령), 손님이 한 일은 10초 뒤 빠진다."
+    },
+    "ReasonKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "no_servo_power",
+          "description": "서보가 답하지 않는다 (서보 전원의 + 플러그를 뺐다). 꽂으면 빠진다",
+          "default": "no_servo_power"
+        },
+        {
+          "type": "string",
+          "const": "check_failed",
+          "description": "점검에 걸려 일어나지 않았다 (도구, 구운 값, 영점, 온도, 전압)",
+          "default": "check_failed"
+        },
+        {
+          "type": "string",
+          "const": "enable_released",
+          "description": "허용을 놓아 길 위에 섰다 (멈춤): 허용을 누른 채 이어서",
+          "default": "enable_released"
+        },
+        {
+          "type": "string",
+          "const": "enable_lost",
+          "description": "허용 신호가 끊겨 섰다 (0.2초): 허용을 누른 채 이어서",
+          "default": "enable_lost"
+        },
+        {
+          "type": "string",
+          "const": "blocked",
+          "description": "가는 길이 막혀 가지 않았다 (부딪힘 검사, 관절 한계, IK 해 없음)",
+          "default": "blocked"
+        },
+        {
+          "type": "string",
+          "const": "jog_stopped",
+          "description": "조그가 섰거나 받지 않았다 (부딪힐 것 같음, 관절 한계, 풀지 못하는 걸음)",
+          "default": "jog_stopped"
+        },
+        {
+          "type": "string",
+          "const": "seated",
+          "description": "아래팔이 선반에 앉아 있어 조그하지 않는다: 일어나기 먼저",
+          "default": "seated"
+        },
+        {
+          "type": "string",
+          "const": "holding_object",
+          "description": "그리퍼가 물건을 쥐고 있어 쉬러 가지 않는다: 내려놓고 편 뒤",
+          "default": "holding_object"
+        },
+        {
+          "type": "string",
+          "const": "protective_stop",
+          "description": "보호 정지 (따라가기 오차, 조종하던 연결이 끊김, 컨트롤러가 다시 떴음): 사람 확인을 기다린다",
+          "default": "protective_stop"
+        },
+        {
+          "type": "string",
+          "const": "overheat",
+          "description": "서보가 뜨거워 식히는 중이다 (보호 정지): 식은 뒤에 확인을 받는다",
+          "default": "overheat"
+        },
+        {
+          "type": "string",
+          "const": "fault",
+          "description": "고장 (서보 보호, 토크가 꺼짐, 통신, 실행 루프): 사람 확인을 기다린다",
+          "default": "fault"
+        },
+        {
+          "type": "string",
+          "const": "client_action",
+          "description": "손님이 한 일 (정지를 눌렀다, 조종권을 가져갔다): 10초 뒤 빠진다",
+          "default": "client_action"
+        },
+        {
+          "type": "string",
+          "const": "other",
+          "description": "그 밖",
+          "default": "other"
+        }
+      ],
+      "description": "까닭의 종류 (0048의 3의 표). 화면은 종류로 누를 것을 고른다. 새 종류는 더하기만 한다."
     },
     "RecordsStatus": {
       "type": "object",
@@ -2015,6 +2192,67 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "paused",
+              "default": "paused"
+            },
+            "cause": {
+              "$ref": "#/$defs/PauseCause"
+            },
+            "by": {
+              "$ref": "#/$defs/Client",
+              "description": "허용을 놓은 손님 (조종하던 쪽)"
+            },
+            "detail": {
+              "type": "string",
+              "description": "사람이 읽는 글"
+            }
+          },
+          "required": [
+            "kind",
+            "cause",
+            "by",
+            "detail"
+          ],
+          "title": "PausedEvent",
+          "description": "멈춤: 허용을 놓거나 그 신호가 끊겨 길 위에 섰다 (줄과 흐름은 그대로다). 허용을 누른 채 이어서를 보내면 간다\n(0048의 2)"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused",
+              "default": "refused"
+            },
+            "by": {
+              "$ref": "#/$defs/Client",
+              "description": "보낸 손님"
+            },
+            "input": {
+              "type": "string",
+              "description": "받지 않은 입력 (사람이 읽는 이름: \"조그\", \"걸음\", \"허용\", \"일어나기\" 등)"
+            },
+            "detail": {
+              "type": "string",
+              "description": "받지 않은 까닭"
+            }
+          },
+          "required": [
+            "kind",
+            "by",
+            "input",
+            "detail"
+          ],
+          "title": "RefusedEvent",
+          "description": "거절: 번호 없는 입력(허용 신호, 조그, 걸음, 게임패드 버튼)을 받지 않았다. 번호가 있는 명령은 답으로 알린다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "recovered",
               "default": "recovered"
             },
@@ -2255,6 +2493,23 @@
       ],
       "description": "고장의 까닭 (0032)."
     },
+    "PauseCause": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "released",
+          "description": "허용을 놓았다 (게임패드는 LT)",
+          "default": "released"
+        },
+        {
+          "type": "string",
+          "const": "signal_lost",
+          "description": "허용 신호가 0.2초 안에 오지 않았다",
+          "default": "signal_lost"
+        }
+      ],
+      "description": "멈춤의 까닭 (허용)."
+    },
     "WarningCause": {
       "oneOf": [
         {
@@ -2296,5 +2551,5 @@
       "description": "끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7)."
     }
   },
-  "x-api-version": "0.4"
+  "x-api-version": "0.5"
 }
