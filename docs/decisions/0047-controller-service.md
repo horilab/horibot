@@ -156,7 +156,7 @@ API의 `phase`(꺼짐, 일어나는 중, 준비, 쉬러 가는 중, 끄는 중)�
 
 ### 10. 라이브러리
 
-판, 라이선스, 올린 날은 2026-11-30에 crates.io와 PyPI의 등록 정보를 직접 읽었다.
+판, 라이선스, 올린 날은 2026-11-30에 crates.io와 PyPI의 등록 정보를 직접 읽었다. 화면 파일과 TLS 줄은 2026-12-01에 읽었다 ([pendant-research.md](../pendant-research.md)의 4).
 
 | 쓰임 | 고른 것 | 라이선스 | 올린 날 |
 |---|---|---|---|
@@ -166,11 +166,15 @@ API의 `phase`(꺼짐, 일어나는 중, 준비, 쉬러 가는 중, 끄는 중)�
 | 기록 쓰기 | mcap 0.26.0 (기본 기능을 끄고 zstd만) | MIT | 2026-10-19 |
 | 기록 읽기 (`run_metrics.py`, 시험) | Python mcap 1.6.0 | MIT | 2026-10-19 |
 | 지문 | sha2 0.11.1 | MIT 또는 Apache-2.0 | 2026-10-12 |
+| 펜던트 화면 파일 내기 | tower-http 0.7.1 (ServeDir, 머리글 붙이기) | MIT | 2026-08-31 |
+| TLS (펜던트 화면과 API) | rustls 0.23.46, tokio-rustls 0.26.6, 암호는 aws-lc-rs 1.19.0 | Apache-2.0·ISC·MIT 가운데 하나, MIT 또는 Apache-2.0, ISC AND (Apache-2.0 OR ISC) | 2026-10-14, 2026-09-28, 2026-10-28 |
 
 - 올린 지 일주일이 안 된 판(sha2 0.11.2, zstd 0.14.5)은 쓰지 않고 그 앞 판으로 묶는다.
 - systemd 신호는 라이브러리 없이 표준 라이브러리로 보낸다 (알림 소켓에 짧은 글 하나다).
 - tokio의 신호 기능은 쓰지 않는다: 위 확인 때 빌드한 묶음 밖의 크레이트(signal-hook-registry, errno)를 끌어온다. 서비스의 멈춤 신호(SIGTERM, Ctrl+C)는 실행 명령과 같은 코드(`rt::catch_stop_signals`, 리눅스)가 받는다. 새로 묶은 크레이트는 모두 위 확인 때의 판이다.
-- TLS는 펜던트 때 rustls로 얹는다 (ring과 aws-lc-rs가 zig로 빌드되는 것은 0026의 3에서 봤다).
+- TLS는 rustls에 암호를 aws-lc-rs로 얹는다 ([0048](0048-pendant-screen.md)의 만드는 차례 3). rustls와 tokio-rustls의 기본이 aws-lc-rs라 ring을 고르면 기본 기능을 모두 꺼야 하고, ring은 보안 수리만 받는다. aws-lc-sys는 C 컴파일러만 있으면 되고, zig로 빌드되는 것은 0026의 3에서 봤다. 실행 파일이 얼마나 커지는지는 넣을 때 잰다.
+  - 받는 쪽(TLS 연결을 받는 listener)은 지금의 axum serve와 끄는 흐름에 맞춰 직접 짠다: 연결 맺기는 연결마다 따로 돌리고 시간 제한을 두며, 상대 주소를 이어 준다 (0048의 7이 쓴다). ALPN은 http/1.1만 둔다. axum-server는 쓰지 않는다: 한 달 사이 판이 셋 나왔고 하나는 회수됐다.
+  - 명령 줄 도구가 wss로 붙을 때는 tokio-tungstenite의 rustls 기능을 같은 암호로 쓴다.
 - 확인 (2026-11-30):
   - 위 크레이트와 zstd, lz4(둘 다 C 코드)를 넣은 시험 크레이트가 파이용 정적 실행 파일(`aarch64-unknown-linux-musl`, 2.0 MB, 동적 링커 없음)로 빌드됐다. C 코드는 zig가 빌드했다.
   - 실제 실행 기록(`2026-11-29_083440_run-hori1`)의 처음 10분(박자 60,000, 서보 여섯 × 값 열)을 MCAP에 써서 크기를 견줬다. 지금 CSV는 81 MB/h다. 쓰는 데는 PC 코어 하나의 0.02 % 아래가 들었다 (파이가 열 배 느려도 0.2 % 아래, 어림).

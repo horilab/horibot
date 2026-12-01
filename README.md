@@ -20,6 +20,7 @@
 | [software.md](docs/software.md) | 치수 값에서 결과물까지의 흐름, 레포 구조, 도구, 시뮬레이션, 제어 구조와 산업용 컨트롤러와 견주기, 하드웨어 연결, 개발 환경, 패키지 |
 | [architecture-map.html](docs/architecture-map.html) | 구조 지도: 기기와 네트워크, 프로그램, 코드, 데이터 흐름을 확대해 보는 페이지 (올린 아티팩트의 원본) |
 | [controller-research.md](docs/controller-research.md) | 로봇 컨트롤러 리서치: 산업용 컨트롤러, 데스크톱 팔, 전송 방식, 시뮬레이션 연결과 계획 라이브러리 |
+| [pendant-research.md](docs/pendant-research.md) | 펜던트 화면 리서치: 폰 브라우저의 터치·화면 켜 두기·떨림, 집 랜 막기, 모양 파일 줄이기, HTTPS 크레이트, 카메라 JPEG, 출입구 후보, 프런트 도구의 판 |
 | [conventions.md](docs/conventions.md) | 문서·코드·테스트·git 규칙 |
 | [setup.md](docs/setup.md) | 새 PC 준비 |
 | [decisions/](docs/decisions/) | 결정 기록 |
