@@ -174,6 +174,8 @@ def test_the_controller_unit_runs_the_service_of_the_current_release() -> None:
         deploy.LAST_OK,
         "--camera-off",
         f"{deploy.CAMERA_USER}@hori2.local",
+        "--camera-off",
+        f"{deploy.CAMERA_USER}@hori3.local",
         "--camera-off-key",
         deploy.CAMERA_KEY,
         "--camera-off-known-hosts",
@@ -287,12 +289,60 @@ def test_setup_and_the_controller_self_check_agree() -> None:
 
 def test_the_camera_pi_lets_the_controller_key_only_power_off() -> None:
     script = CAMERA_SETUP.read_text(encoding="utf-8")
-    assert f"USER_NAME={deploy.CAMERA_USER}" in script
+    assert f"POWEROFF={deploy.CAMERA_USER}" in script
     assert "COMMAND='sudo -n /usr/bin/systemctl poweroff'" in script
     assert 'restrict,command="%s"' in script
     assert "NOPASSWD: /usr/bin/systemctl poweroff\n" in script
     line = deploy.camera_line("hori2.local", "ssh-ed25519 AAAA root@hori2")
     assert line == "hori2.local ssh-ed25519 AAAA\n"
+
+
+def test_each_camera_pi_keeps_its_own_host_key_line_on_the_controller() -> None:
+    have = "hori2.local ssh-ed25519 AAAA\nhori3.local ssh-ed25519 OLD\n"
+    # 다시 깐 hori3의 새 키로 그 줄만 바꾸고 hori2의 줄은 둔다
+    assert deploy.merged_known_hosts(have, "hori3.local ssh-ed25519 NEW\n") == (
+        "hori2.local ssh-ed25519 AAAA\nhori3.local ssh-ed25519 NEW\n"
+    )
+    assert deploy.merged_known_hosts("", "hori3.local ssh-ed25519 NEW\n") == (
+        "hori3.local ssh-ed25519 NEW\n"
+    )
+
+
+def test_the_camera_service_runs_the_current_release_with_the_home_certificate() -> None:
+    unit = _values(deploy.CAMERA_UNIT.read_text(encoding="utf-8"))
+    script = CAMERA_SETUP.read_text(encoding="utf-8")
+    assert unit["User"] == "horilab-camera" and unit["Group"] == "horilab"
+    assert "CAMERA=horilab-camera" in script and f"CAMERA_DIR={deploy.CAMERA_DIR}" in script
+    assert set(unit["SupplementaryGroups"].split()) == {"video", "plugdev"}
+    assert unit["WorkingDirectory"] == f"{deploy.CAMERA_CURRENT}/pi/camera"
+    command = unit["ExecStart"].split()
+    assert command[0] == f"{deploy.CAMERA_CURRENT}/pi/camera/.venv/bin/python"
+    assert command[1:] == ["serve.py", "--tls", deploy.TLS_FILE]
+    # 443을 여는 권한만 받고, 늘 다시 띄운다
+    assert unit["AmbientCapabilities"] == "CAP_NET_BIND_SERVICE"
+    assert unit["Restart"] == "always"
+    # 홈을 못 읽으므로 Python과 꾸러미는 판 폴더 곁에 받는다 (camera-deploy)
+    assert unit["ProtectHome"] == "yes"
+    assert "UV_PYTHON_INSTALL_DIR={CAMERA_DIR}/python" in Path(deploy.__file__).read_text(
+        encoding="utf-8"
+    )
+
+
+def test_a_camera_release_carries_the_program_and_the_packages_it_uses() -> None:
+    files = {f.as_posix() for f in deploy.camera_files()}
+    for wanted in (
+        "pi/camera/serve.py",
+        "pi/camera/pyproject.toml",
+        "pi/camera/uv.lock",
+        "packages/camera/src/horibot_camera/preview.py",
+        "packages/bus/src/horibot_bus/api.py",
+    ):
+        assert wanted in files, wanted
+    assert not any("__pycache__" in f or "/tests/" in f or "/.venv/" in f for f in files)
+    # 판의 pyproject가 경로로 쓰는 꾸러미가 판 안의 같은 상대 자리에 있다
+    project = (ROOT / "pi" / "camera" / "pyproject.toml").read_text(encoding="utf-8")
+    for tree in deploy.CAMERA_TREES[1:]:
+        assert f'path = "../../{tree}"' in project, tree
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="sh가 없다")
@@ -304,5 +354,6 @@ def test_setup_script_parses(script: Path) -> None:
 
 
 def test_pi_files_use_lf_line_endings() -> None:
-    for path in [*(ROOT / "pi" / "controller").iterdir(), CAMERA_SETUP]:
+    camera = [p for p in (ROOT / "pi" / "camera").iterdir() if p.is_file()]
+    for path in [*(ROOT / "pi" / "controller").iterdir(), *camera]:
         assert b"\r\n" not in path.read_bytes(), path.name

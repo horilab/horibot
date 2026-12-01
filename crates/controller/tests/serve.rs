@@ -20,9 +20,9 @@ use std::time::{Duration, SystemTime};
 
 use common::start_server;
 use horibot_api::{
-    Backend, CameraOff, ClientKind, Event, Frame, Jog, JogFrame, JogKind, JogSpeed, Mode, Motion,
-    MoveJoint, MoveLine, NoticeKind, PauseCause, Phase, ReasonKind, ReplyCode, Safety, State,
-    StopCause, Target, ToController, Urgency,
+    Backend, CameraOff, CameraOffResult, ClientKind, Event, Frame, Jog, JogFrame, JogKind,
+    JogSpeed, Mode, Motion, MoveJoint, MoveLine, NoticeKind, PauseCause, Phase, ReasonKind,
+    ReplyCode, Safety, State, StopCause, Target, ToController, Urgency,
 };
 use horibot_client::{Error, Finished, Robot};
 use horibot_controller::collision::{self, Fingers, Model};
@@ -157,11 +157,14 @@ fn the_service_runs_a_day_on_the_simulation() {
             *seen.lock().unwrap() = Some((limit, closed));
             Ok(())
         }),
-        camera: Some(Box::new(move |limit| {
-            let after_upload = uploaded_before.lock().unwrap().is_some();
-            *camera_seen.lock().unwrap() = Some((limit, after_upload));
-            (CameraOff::Seen, "카메라 파이(시험)가 꺼졌다".to_owned())
-        })),
+        cameras: vec![(
+            "hori2.local".to_owned(),
+            Box::new(move |limit| {
+                let after_upload = uploaded_before.lock().unwrap().is_some();
+                *camera_seen.lock().unwrap() = Some((limit, after_upload));
+                (CameraOff::Seen, "카메라 파이(시험)가 꺼졌다".to_owned())
+            }),
+        )],
     };
     // 켠 직후의 파이처럼 시계가 맞지 않는다. 남은 공간은 넉넉하다
     let probes = Probes {
@@ -539,7 +542,7 @@ fn the_service_runs_a_day_on_the_simulation() {
         let Event::PowerOff {
             uploaded,
             unsent,
-            camera,
+            cameras,
             detail,
         } = notice
         else {
@@ -547,7 +550,14 @@ fn the_service_runs_a_day_on_the_simulation() {
         };
         assert!(uploaded, "{detail}");
         // 다 올렸으니 못 올린 기록이 없고, 카메라 파이가 꺼진 것을 봤다
-        assert_eq!((unsent, camera), (Some(0), Some(CameraOff::Seen)));
+        assert_eq!(unsent, Some(0));
+        assert_eq!(
+            cameras,
+            [CameraOffResult {
+                host: "hori2.local".to_owned(),
+                result: CameraOff::Seen
+            }]
+        );
         assert!(
             detail.starts_with("꺼도 된다: 카메라 파이를 껐고"),
             "{detail}"

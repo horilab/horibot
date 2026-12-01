@@ -146,7 +146,7 @@ code --install-extension rust-lang.rust-analyzer
 1. 처음 설정: `uv run tools/deploy.py setup hori1`로 지금 상태를 보고("할 것"), `--yes`를 붙여 넣는다. 여러 번 돌려도 같다. 컨트롤러 서비스의 유닛과 서비스 사용자, 설치 설정(`/var/lib/horilab/settings/installation.toml`, 없을 때만 처음 값)도 이때 넣는다 ([0047](decisions/0047-controller-service.md)의 8).
 2. 파이를 다시 켠다 (`ssh hori1 sudo reboot`). 부팅 인자와 그룹이 이때 걸린다.
 3. NAS 연결: `uv run tools/deploy.py login hori1`. 파이의 업로드 사용자 몫으로 SSH 키를 파이에서 만들고(키는 파이 밖으로 나가지 않는다), 이 PC의 NAS 설정(7)에서 주소와 박아 둔 호스트 키를 가져와 쓴다. 공개 키가 NAS에 없으면 넣을 줄을 보이니, 7의 "NAS에 공개 키 넣기"대로 `horilab-pi`에 넣고 `login`을 다시 돌린다. 파이마다 한 번이다. 밖의 PC에서 돌리면 `--nas-host`로 집 랜 주소를 준다.
-4. 카메라 파이 끄기: `uv run tools/deploy.py camera hori2 --controller hori1`로 보고 `--yes`로 넣는다. 끄기(+ 3초) 때 컨트롤러 서비스가 처음 설정이 만든 열쇠로 카메라 파이를 끈다. 카메라 파이에는 그 열쇠로 끄기만 하는 사용자를 두고, 컨트롤러 파이에는 카메라 파이의 호스트 키를 박는다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 7).
+4. 카메라 파이 끄기: 카메라 파이의 처음 설정(11의 2)이 넣는다. 끄기(+ 3초) 때 컨트롤러 서비스가 처음 설정이 만든 열쇠로 카메라 파이들을 같이 끈다. 카메라 파이에는 그 열쇠로 끄기만 하는 사용자를 두고, 컨트롤러 파이에는 카메라 파이의 호스트 키를 박는다 ([0026](decisions/0026-pi-runtime-deploy-records.md)의 7).
 5. `uv run tools/deploy.py setup hori1`을 다시 돌려 "할 것"이 없는지 본다.
 6. 판 올리기: `uv run tools/deploy.py deploy hori1 --yes`. 컨트롤러를 파이용으로 빌드하고 펜던트 화면을 만들어(`corepack pnpm build`) 실행 파일, `data/robot.toml`, `data/scripts/`, 화면 파일(`pendant/`)을 올리고, 새 판의 자가 점검을 보인다. 컨트롤러 서비스가 돌고 있으면 꺼짐일 때만 멈췄다가 새 판으로 다시 띄운다. 되돌리기는 `rollback hori1 --yes`, 상태는 `status hori1`이다.
 7. 컨트롤러 서비스는 켤 때마다 뜬다. 처음에는 `uv run tools/deploy.py start hori1`로 띄운다. 로그는 `ssh hori1 journalctl -u horilab-controller`다.
@@ -178,3 +178,16 @@ ssh -t hori1 'cd /opt/horilab/current && ./horibot-controller run --script data/
 
 - lego의 계정과 인증서(`~/tls/lego/`)는 NAS에만 있다. 잃으면 3부터 다시 한다.
 - 갱신이 늦어지거나 만료되면 컨트롤러가 살필 것에 올린다 (0048의 6).
+
+## 11. 카메라 파이
+
+카메라 파이(손목 D405의 hori2, 셀 카메라의 hori3)는 미리보기를 펜던트 화면에 HTTPS로 직접 내고, hori2는 PC로 가는 D405 원본도 낸다 ([0048](decisions/0048-pendant-screen.md)의 5, [0039](decisions/0039-camera-stream.md)). 같은 프로그램(`pi/camera/serve.py`, 유닛 `horilab-camera`)이 켤 때 꽂힌 카메라를 고른다. 파이에는 Ubuntu와 SSH 키, 비밀번호 없는 sudo, 로그인 사용자의 uv(`~/.local/bin/uv`)가 있어야 한다. 아래 `hori2`는 ssh에 주는 이름이다.
+
+1. Route 53: 10의 1대로 `<파이>.home.<도메인>` A 레코드를 둔다 (화면이 그 이름으로 붙는다).
+2. 처음 설정: `uv run tools/deploy.py camera hori2 --controller hori1`로 보고 `--yes`로 넣는다. 카메라 서비스 사용자와 유닛, 인증서를 받아 오는 타이머(컨트롤러 파이와 같다), 이름 알리기(avahi), 끄기 때 컨트롤러 파이가 이 파이를 끄는 열쇠를 넣고, 컨트롤러 파이에 이 파이의 호스트 키를 박는다 (파이마다 한 줄).
+3. NAS 연결: `uv run tools/deploy.py login hori2` (9의 3과 같다). 닿으면 인증서를 바로 받아 온다.
+4. 판 올리기: `uv run tools/deploy.py camera-deploy hori2 --yes`. 레포의 `pi/camera`와 그것이 쓰는 꾸러미를 `/opt/horilab/camera/releases/<날짜시각>-<커밋>/`에 풀고 uv로 환경을 만든 뒤(Python은 `/opt/horilab/camera/python`에 받는다), 서비스를 다시 띄운다. 카메라를 보는 화면이 있어도 바꾼다 (화면은 다시 붙는다).
+5. 컨트롤러 파이: 파이의 설치 설정(`/var/lib/horilab/settings/installation.toml`)에 카메라를 적는다 (레포의 `data/installation.toml`의 `[[cameras]]`와 같은 꼴. 배포는 이 파일을 덮지 않는다). 끄기 때 끌 카메라 파이는 컨트롤러 유닛의 `--camera-off`가 정한다: 유닛을 고쳤으면 `setup hori1 --yes`로 넣고 팔이 꺼짐일 때 서비스를 다시 띄운다.
+
+- 서비스의 로그는 `ssh hori2 journalctl -u horilab-camera`다. 인증서가 아직 없으면 생길 때까지 기다린다.
+- PC에서 D405 원본을 볼 때(`tools/d405_view.py`)는 서비스가 늘 돌고 있으니 따로 띄울 것이 없다.

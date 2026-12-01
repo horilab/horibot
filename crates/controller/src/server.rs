@@ -49,10 +49,10 @@ use chrono::Local;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
-    API_VERSION, Answer, Backend, Client, ClientKind, Enable, Envelope, Event, FromController,
-    Geometry, GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog,
-    Limits, Near as ApiNear, Pose as ApiPose, ReasonKind, RecordsStatus, Reply, ReplyCode, State,
-    StepSize, Subscribe, ToController, compatible,
+    API_VERSION, Answer, Backend, CameraInfo, Client, ClientKind, Enable, Envelope, Event,
+    FromController, Geometry, GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed,
+    JogStatus as ApiJog, Limits, Near as ApiNear, Pose as ApiPose, ReasonKind, RecordsStatus,
+    Reply, ReplyCode, State, StepSize, Subscribe, ToController, compatible,
 };
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::time::MissedTickBehavior;
@@ -189,6 +189,8 @@ pub struct Info {
     pub limits: Limits,
     /// 3D에 그릴 생김새: 관절 축, 직교 조그의 베이스 기준 쪽, 안전 평면 (0048의 5)
     pub geometry: Geometry,
+    /// 화면이 볼 카메라 (설치 설정, 0048의 5)
+    pub cameras: Vec<CameraInfo>,
     /// 실행 루프의 박자 [s] (상태의 가장 빠른 주기)
     pub period: f64,
     /// 끊긴 것으로 보는 시간 ([`LIVENESS`], 시험에서 줄인다)
@@ -918,6 +920,7 @@ impl Hub {
                 poses: info.poses.clone(),
                 limits: Box::new(info.limits.clone()),
                 geometry: Box::new(info.geometry.clone()),
+                cameras: info.cameras.clone(),
             }),
         };
         self.answer(session, id, welcome);
@@ -1614,6 +1617,12 @@ mod tests {
                 .unwrap(),
             ),
             geometry,
+            cameras: vec![horibot_api::CameraInfo {
+                name: "손목".to_owned(),
+                kind: horibot_api::CameraKind::Wrist,
+                host: "hori2".to_owned(),
+                url: None,
+            }],
             period: 0.01,
             liveness: QUIET,
         }
@@ -2096,6 +2105,10 @@ mod tests {
                 [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
             );
             assert_eq!(geometry.planes[0].name, "책상");
+            // 화면이 볼 카메라는 설치 설정의 것 (주소는 화면이 제 주소에서 만든다)
+            let hosts: Vec<&str> = welcome.cameras.iter().map(|c| c.host.as_str()).collect();
+            assert_eq!(hosts, ["hori2"]);
+            assert_eq!(welcome.cameras[0].url, None);
             // 핑은 실행 루프를 거치지 않고 바로 답한다
             let (_, pong) = robot.request(ToController::Ping).await.unwrap();
             assert_eq!(pong.code, ReplyCode::Ok);

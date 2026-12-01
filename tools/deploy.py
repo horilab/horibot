@@ -3,7 +3,10 @@
     uv run tools/deploy.py setup <파이> [--yes]     처음 설정: 지금 상태를 보고, --yes면 빠진 것을 넣는다
     uv run tools/deploy.py login <파이>             업로드 사용자의 NAS 연결 (파이마다 한 번, 공개 키는 NAS 관리자가 넣는다)
     uv run tools/deploy.py camera <카메라 파이> --controller <파이> [--yes]
-                                                    끄기 때 컨트롤러 파이가 카메라 파이를 끄게 한다
+                                                    카메라 파이의 처음 설정: 카메라 서비스, 인증서 받기, 끄기 때
+                                                    컨트롤러 파이가 이 파이를 끄게 한다
+    uv run tools/deploy.py camera-deploy <카메라 파이> [--yes]
+                                                    카메라 파이 서비스(pi/camera)를 새 판으로 올리고 다시 띄운다
     uv run tools/deploy.py deploy <파이> [--yes]    컨트롤러를 빌드해 새 판으로 올린다
     uv run tools/deploy.py rollback <파이> [--yes]  바로 앞 판으로 되돌린다
     uv run tools/deploy.py status <파이>            지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기
@@ -28,6 +31,11 @@
   바꾸지 않는다. 판을 바꿀 때 돌던 서비스는 멈췄다가 새 판으로 다시 띄운다. --yes가 없으면 할 일만 보여 준다.
 - 파이에서 명령을 돌릴 때는 서비스를 먼저 멈춘다 (stop): cd /opt/horilab/current && ./horibot-controller <명령>
   --records /var/lib/horilab/records ... 끝나면 start로 다시 띄운다.
+- 카메라 파이 (0048의 5): 처음 설정(camera)이 pi/camera/setup.sh를 돌린다. 판(camera-deploy)은
+  /opt/horilab/camera/releases/<날짜시각>-<커밋>/에 pi/camera와 그것이 쓰는 꾸러미(packages/camera, packages/bus)를
+  레포와 같은 상대 자리로 풀고, 로그인 사용자의 uv로 환경을 만든다 (Python은 /opt/horilab/camera/python에 받는다:
+  서비스 사용자가 읽는다). current를 바꾸고 서비스를 다시 띄운다. 카메라를 보는 쪽이 있어도 판을 바꾼다 (보기만
+  하는 영상이라 화면은 다시 붙는다). 최근 CAMERA_KEEP개 판만 남긴다.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -55,6 +64,7 @@ from tools import pi_build, sync  # noqa: E402
 
 PI_SETUP = ROOT / "pi" / "controller"
 CAMERA_SETUP = ROOT / "pi" / "camera" / "setup.sh"
+CAMERA_UNIT = ROOT / "pi" / "camera" / "horilab-camera.service"
 PENDANT = ROOT / "pendant"  # 펜던트 화면의 pnpm 워크스페이스. 만든 파일은 app/dist/
 STAGE = ROOT / "build" / "deploy"
 BINARY = "horibot-controller"
@@ -73,6 +83,15 @@ KEYS = "/var/lib/horilab/keys"
 CAMERA_KEY = f"{KEYS}/camera-pi-poweroff"
 CAMERA_KNOWN_HOSTS = f"{KEYS}/known_hosts"
 CAMERA_USER = "horilab-poweroff"  # 카메라 파이에서 끄기만 하는 사용자 (pi/camera/setup.sh)
+# 카메라 파이의 판 폴더와 서비스 (pi/camera/setup.sh, horilab-camera.service)
+CAMERA_DIR = f"{OPT}/camera"
+CAMERA_RELEASES = f"{CAMERA_DIR}/releases"
+CAMERA_CURRENT = f"{CAMERA_DIR}/current"
+CAMERA_SERVICE = "horilab-camera.service"
+CAMERA_KEEP = 3
+# 판에 넣는 레포 폴더: 카메라 파이 프로그램과 그것이 경로로 쓰는 꾸러미 (pi/camera/pyproject.toml)
+CAMERA_TREES = ("pi/camera", "packages/camera", "packages/bus")
+CAMERA_SKIP = {"__pycache__", ".venv", ".pytest_cache", ".ruff_cache", "tests"}
 # 집 안 이름의 인증서 (0048의 7): NAS가 파이의 NAS 사용자 홈에 두고(tools/nas/tls-renew.sh) 파이가 받아 온다.
 # 컨트롤러 유닛의 --tls와 같은 자리다. 파이의 NAS 사용자가 SFTP로 보는 자기 홈은 home/이다 (DSM)
 TLS_FILE = "/var/lib/horilab/tls/home.pem"
@@ -282,8 +301,9 @@ def login(remote: Remote, nas_host: str | None) -> int:
         check=False,
     )
     if probe.returncode == 0:
-        print(f"NAS의 {folder}에 닿았다 ({sync.PI_USER}). 기록 올리기를 한 번 돌린다")
-        remote.run("sudo -n systemctl start --no-block horilab-upload.service", check=False)
+        print(f"NAS의 {folder}에 닿았다 ({sync.PI_USER}). 기록 올리기와 인증서 받기를 한 번 돌린다")
+        for unit in ("horilab-upload.service", "horilab-tls.service"):
+            remote.run(f"sudo -n systemctl start --no-block {unit}", check=False)
         return 0
     print(f"NAS에 닿지 못했다 (끝 코드 {probe.returncode}):\n{probe.stderr}", end="")
     print(
@@ -294,7 +314,7 @@ def login(remote: Remote, nas_host: str | None) -> int:
     return 1
 
 
-# --- 카메라 파이 끄기 ------------------------------------------------------------------------------
+# --- 카메라 파이 ----------------------------------------------------------------------------------
 
 
 def camera_line(host: str, public_key: str) -> str:
@@ -303,24 +323,47 @@ def camera_line(host: str, public_key: str) -> str:
     return f"{host} {algorithm} {blob}\n"
 
 
+def merged_known_hosts(text: str, line: str) -> str:
+    """카메라 파이 호스트 키 파일: 이 카메라 파이의 줄은 새 줄로 바꾸고 다른 카메라 파이의 줄은 그대로 둔다."""
+    host = line.split()[0]
+    kept = [row for row in text.splitlines() if row.strip() and row.split()[0] != host]
+    return "".join(f"{row}\n" for row in kept) + line
+
+
 def camera(camera_pi: Remote, controller: Remote, yes: bool) -> int:
-    """끄기 때 컨트롤러 파이가 카메라 파이를 끄게 한다 (0026의 7). 카메라 파이에는 그 열쇠로 끄기만 하는 사용자를
-    두고(pi/camera/setup.sh), 컨트롤러 파이에는 카메라 파이의 호스트 키를 박는다. 호스트 키는 이 PC가 이미 믿고
-    붙는 ssh로 카메라 파이에서 읽어 온다. 켜 둔 카메라 파이가 실제로 꺼지는지는 + 3초로 끌 때 본다."""
+    """카메라 파이의 처음 설정 (0048의 5, 0026의 7): 카메라 서비스와 인증서 받기, 이름 알리기, 끄기만 하는 사용자를
+    둔다(pi/camera/setup.sh). 컨트롤러 파이에는 카메라 파이의 호스트 키를 박는다 (다른 카메라 파이의 줄은 둔다).
+    호스트 키는 이 PC가 이미 믿고 붙는 ssh로 카메라 파이에서 읽어 온다. 켜 둔 카메라 파이가 실제로 꺼지는지는
+    + 3초로 끌 때 본다."""
     public = controller.run(f"sudo -n cat {CAMERA_KEY}.pub", check=False).stdout.strip()
     if not public.startswith("ssh-ed25519 "):
         raise SystemExit(
             f"{controller.host}에 카메라 파이 열쇠가 없다. 먼저: uv run tools/deploy.py setup {controller.host} --yes"
         )
+    rclone = sync.ensure_rclone(sync.PI_PLATFORM)
+    stage = STAGE / "camera-setup"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    shutil.copy2(CAMERA_SETUP, stage / "setup.sh")
+    shutil.copy2(CAMERA_UNIT, stage / CAMERA_UNIT.name)
+    shutil.copy2(PI_SETUP / "horilab-tls.timer", stage / "horilab-tls.timer")
+    template = (PI_SETUP / "horilab-tls.service.in").read_text(encoding="utf-8")
+    (stage / "horilab-tls.service").write_text(
+        upload_unit(template, tls_args()), encoding="utf-8", newline="\n"
+    )
+    shutil.copy2(rclone, stage / "rclone")
     name = camera_pi.run("hostname").stdout.strip()
+    user = camera_pi.run("id -un").stdout.strip()
     host_key = camera_pi.run("cat /etc/ssh/ssh_host_ed25519_key.pub").stdout.strip()
     folder = camera_pi.run("mktemp -d /tmp/horilab-camera.XXXXXX").stdout.strip()
     try:
-        camera_pi.copy([CAMERA_SETUP], folder)
+        camera_pi.copy(sorted(stage.iterdir()), folder)
         camera_pi.run(f"cat > {shlex.quote(folder)}/controller.pub", input_text=public + "\n")
         mode = "apply" if yes else "check"
         result = camera_pi.run(
-            f"sudo -n sh {shlex.quote(folder)}/setup.sh {mode} {shlex.quote(folder)}/controller.pub",
+            f"sudo -n sh {shlex.quote(folder)}/setup.sh {mode} {shlex.quote(user)} "
+            f"{shlex.quote(folder)}/controller.pub",
             check=False,
         )
         print(result.stdout, end="")
@@ -329,7 +372,7 @@ def camera(camera_pi: Remote, controller: Remote, yes: bool) -> int:
         camera_pi.run(f"rm -rf {shlex.quote(folder)}", check=False)
     line = camera_line(f"{name}.local", host_key)
     have = controller.run(f"sudo -n cat {CAMERA_KNOWN_HOSTS} 2>/dev/null || true", check=False)
-    if have.stdout == line:
+    if line in have.stdout.splitlines(keepends=True):
         print(f"통과 카메라 파이 호스트 키: {controller.host}의 {CAMERA_KNOWN_HOSTS}")
     elif not yes:
         print(
@@ -341,13 +384,92 @@ def camera(camera_pi: Remote, controller: Remote, yes: bool) -> int:
             f"chown horilab-controller:horilab {CAMERA_KNOWN_HOSTS}.new && "
             f"mv {CAMERA_KNOWN_HOSTS}.new {CAMERA_KNOWN_HOSTS}"
         )
-        controller.run(write, input_text=line)
+        controller.run(write, input_text=merged_known_hosts(have.stdout, line))
         print(
             f"바꿈 카메라 파이 호스트 키: {controller.host}의 {CAMERA_KNOWN_HOSTS}에 {name}.local"
         )
     if not yes:
-        print("--yes를 붙이면 '할 것'을 넣는다")
+        print("--yes를 붙이면 '할 것'을 넣는다 (NAS 연결은 login, 판은 camera-deploy로 따로 한다)")
     return result.returncode
+
+
+def camera_files() -> list[Path]:
+    """카메라 파이의 판에 넣는 레포 파일 (환경, 캐시, 시험은 뺀다)."""
+    files: list[Path] = []
+    for tree in CAMERA_TREES:
+        for path in sorted((ROOT / tree).rglob("*")):
+            relative = path.relative_to(ROOT)
+            if path.is_file() and not CAMERA_SKIP & set(relative.parts) and path.suffix != ".pyc":
+                files.append(relative)
+    return files
+
+
+def camera_archive(name: str) -> Path:
+    """카메라 파이에 올릴 판: 레포와 같은 상대 자리의 tar (권한은 파일 644, 폴더 755)."""
+    stage = STAGE / "camera-release"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    archive = stage / f"{name}.tar"
+
+    def plain(info: tarfile.TarInfo) -> tarfile.TarInfo:
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mode = 0o755 if info.isdir() else 0o644
+        return info
+
+    with tarfile.open(archive, "w") as tar:
+        for relative in camera_files():
+            tar.add(ROOT / relative, arcname=relative.as_posix(), filter=plain)
+    return archive
+
+
+def camera_deploy(remote: Remote, yes: bool) -> int:
+    """카메라 파이 서비스를 새 판으로 올리고 다시 띄운다 (0048의 5)."""
+    commit = git("rev-parse", "HEAD")
+    dirty = bool(git("--no-optional-locks", "status", "--porcelain"))
+    name = release_name(dt.datetime.now(), commit, dirty)
+    current = remote.run(f"readlink {CAMERA_CURRENT} || true", check=False).stdout.strip()
+    print(f"{remote.host}: 지금 판 {current.rsplit('/', 1)[-1] or '없음'}")
+    print(f"새 판 {name}" + (" (커밋하지 않은 변경이 들어간다)" if dirty else ""))
+    if not yes:
+        print("--yes를 붙이면 올리고 current를 바꾼 뒤 카메라 서비스를 다시 띄운다")
+        return 0
+    archive = camera_archive(name)
+    folder = f"{CAMERA_RELEASES}/{name}"
+    upload = remote.run("mktemp /tmp/horilab-camera-release.XXXXXX.tar").stdout.strip()
+    try:
+        remote.copy([archive], upload)
+        remote.run(f"mkdir -p {shlex.quote(folder)} && tar -xf {upload} -C {shlex.quote(folder)}")
+    finally:
+        remote.run(f"rm -f {upload}", check=False)
+    # Python과 꾸러미는 판 폴더 곁에 받아 둔다: 서비스 사용자는 로그인 사용자의 홈을 읽지 못한다
+    env = f"UV_PYTHON_INSTALL_DIR={CAMERA_DIR}/python UV_CACHE_DIR={CAMERA_DIR}/cache"
+    remote.run(
+        f"cd {shlex.quote(folder)}/pi/camera && {env} $HOME/.local/bin/uv sync -q --frozen --no-dev"
+    )
+    remote.run(
+        f"ln -sfn releases/{shlex.quote(name)} {CAMERA_DIR}/current.new && "
+        f"mv -T {CAMERA_DIR}/current.new {CAMERA_CURRENT}"
+    )
+    since = remote.run("date '+%F %T'").stdout.strip()
+    remote.run(f"sudo -n systemctl restart {CAMERA_SERVICE}")
+    log = ""
+    for _ in range(30):
+        time.sleep(1)
+        log = remote.run(
+            f"journalctl -u {CAMERA_SERVICE} --since {shlex.quote(since)} -o cat --no-pager || true",
+            check=False,
+        ).stdout
+        if "미리보기:" in log or "인증서를 기다린다" in log:
+            break
+    state = remote.run(f"systemctl is-active {CAMERA_SERVICE} || true", check=False).stdout.strip()
+    print(f"카메라 서비스: {state}")
+    print("".join(f"  {line}\n" for line in log.strip().splitlines()[-4:]), end="")
+    names = remote.run(f"ls -1 {CAMERA_RELEASES}", check=False).stdout.split()
+    for old in releases_to_prune(names, name, keep=CAMERA_KEEP):
+        remote.run(f"rm -rf {CAMERA_RELEASES}/{shlex.quote(old)}", check=False)
+    return 0 if state == "active" else 1
 
 
 # --- 배포 ------------------------------------------------------------------------------------------
@@ -680,7 +802,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name, text, takes_yes in (
         ("setup", "처음 설정: 지금 상태를 보고, --yes면 빠진 것을 넣는다", True),
         ("login", "업로드 사용자의 NAS 연결 (파이마다 한 번)", False),
-        ("camera", "끄기 때 컨트롤러 파이가 카메라 파이를 끄게 한다", True),
+        ("camera", "카메라 파이의 처음 설정 (카메라 서비스, 인증서, 끄기)", True),
+        ("camera-deploy", "카메라 파이 서비스를 새 판으로 올린다", True),
         ("deploy", "컨트롤러를 빌드해 새 판으로 올린다", True),
         ("rollback", "바로 앞 판으로 되돌린다", True),
         ("status", "지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기", False),
@@ -688,12 +811,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("start", "컨트롤러 서비스를 띄운다", False),
     ):
         command = commands.add_parser(name, help=text)
-        if name == "camera":
+        if name in ("camera", "camera-deploy"):
             command.add_argument("host", metavar="카메라 파이", help="ssh에 주는 이름 (예: hori2)")
+        if name == "camera":
             command.add_argument(
                 "--controller", required=True, metavar="파이", help="컨트롤러 파이 (예: hori1)"
             )
-        else:
+        elif name != "camera-deploy":
             command.add_argument("host", metavar="파이", help="ssh에 주는 이름 (예: hori1)")
         if name == "login":
             command.add_argument(
@@ -711,6 +835,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return login(remote, args.nas_host)
     if args.command == "camera":
         return camera(remote, Remote(args.controller), args.yes)
+    if args.command == "camera-deploy":
+        return camera_deploy(remote, args.yes)
     if args.command == "deploy":
         return deploy(remote, args.yes)
     if args.command == "rollback":

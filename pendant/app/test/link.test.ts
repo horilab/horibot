@@ -57,6 +57,7 @@ const WELCOME: Welcome = {
   poses: ["home"],
   limits: exampleWelcome().limits,
   geometry: exampleWelcome().geometry,
+  cameras: exampleWelcome().cameras,
 };
 
 function setup() {

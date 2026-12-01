@@ -1,8 +1,8 @@
 """D405 화면 보기 (docs/decisions/0039-camera-stream.md, 0031의 D405 선).
 
 카메라 파이가 보내는 영상을 받아 창에 컬러와 뎁스를 나란히 띄우고, 정한 간격(1초)마다 한 장씩 기록 폴더에
-저장한다. 처음 전원 날 관절을 돌릴 때 D405 고리가 화면에 들어오는지 본다. 카메라 파이에서 보내는 프로그램
-(pi/camera/send.py)이 먼저 돌고 있어야 한다.
+저장한다. 처음 전원 날 관절을 돌릴 때 D405 고리가 화면에 들어오는지 본다. 카메라 파이의 서비스
+(pi/camera/serve.py, 유닛 horilab-camera)가 늘 돌고, 이 프로그램이 붙으면 카메라를 켠다.
 
 uv run tools/d405_view.py [--host hori2.local] [--port 5555] [--every 1.0] [--seconds 0] [--no-window]
 

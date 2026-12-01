@@ -37,3 +37,16 @@ offset_mm = 0 # 베이스를 놓은 면
 name = "벽"
 normal = [1, 0, 0]
 offset_mm = -211 # J1 축 뒤 211 mm (0014: 책상 뒤 가장자리에서 축까지 60 mm, 잰 틈 151.4 mm)
+
+# 화면이 볼 카메라 (0048의 5): 카메라 파이가 미리보기를 HTTPS(443)로 직접 낸다 (0044의 5). host는 카메라 파이의
+# 이름이다: 화면은 제 주소의 앞 이름만 바꿔 붙는다 (hori1.home.… → hori2.home.…). 시험이나 개발에서는 url로 주소를
+# 따로 준다 (예: url = "ws://127.0.0.1:5801/preview"). kind는 wrist(손목) 또는 cell(셀 전체)이다
+[[cameras]]
+name = "손목"
+kind = "wrist"
+host = "hori2"
+
+[[cameras]]
+name = "셀"
+kind = "cell"
+host = "hori3"

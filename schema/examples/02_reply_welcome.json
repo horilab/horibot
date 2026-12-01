@@ -131,7 +131,19 @@
             "offset_mm": -211.0
           }
         ]
-      }
+      },
+      "cameras": [
+        {
+          "name": "손목",
+          "kind": "wrist",
+          "host": "hori2"
+        },
+        {
+          "name": "셀",
+          "kind": "cell",
+          "host": "hori3"
+        }
+      ]
     }
   }
 }

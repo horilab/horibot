@@ -2,9 +2,10 @@
 // 타입만 있다. 받은 메시지의 실행 중 검사는 받는 쪽(컨트롤러)이 한다.
 
 /**
- * 어느 쪽 메시지든 (기록을 읽을 때 쓴다). 정의 파일의 뿌리다.
+ * 어느 쪽 메시지든 (기록을 읽을 때 쓴다): 손님과 컨트롤러, 카메라 파이와 화면. 정의 파일의 뿌리다.
  */
-export type Message = ToControllerEnvelope | FromControllerEnvelope;
+export type Message =
+  ToControllerEnvelope | FromControllerEnvelope | FromCameraEnvelope | ToCameraEnvelope;
 /**
  * 봉투: 모든 메시지의 겉 (0023의 4).
  */
@@ -168,9 +169,51 @@ export type Phase = "off" | "waking" | "ready" | "resting" | "shutting_down";
  */
 export type WarningCause = "hot" | "low_voltage";
 /**
- * 끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7).
+ * 끄기에서 카메라 파이를 끈 결과 (0026의 7).
  */
 export type CameraOff = "seen" | "not_seen" | "unreachable";
+/**
+ * 봉투: 모든 메시지의 겉 (0023의 4).
+ */
+export type FromCameraEnvelope = {
+  /**
+   * 명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+   * 명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+   */
+  id?: number | null;
+  /**
+   * 보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+   * 것을 버린다)
+   */
+  seq: number;
+  /**
+   * 보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+   * 값을 읽은 박자의 때다
+   */
+  t: number;
+} & FromCameraEnvelope1;
+export type FromCameraEnvelope1 = CameraFrameMsg | CameraStatusMsg;
+/**
+ * 봉투: 모든 메시지의 겉 (0023의 4).
+ */
+export type ToCameraEnvelope = {
+  /**
+   * 명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+   * 명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+   */
+  id?: number | null;
+  /**
+   * 보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+   * 것을 버린다)
+   */
+  seq: number;
+  /**
+   * 보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+   * 값을 읽은 박자의 때다
+   */
+  t: number;
+} & ToCameraEnvelope1;
+export type ToCameraEnvelope1 = CameraDrawnMsg;
 
 /**
  * 인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판이 맞지 않으면(앞자리가
@@ -606,6 +649,10 @@ export interface Welcome {
   poses: string[];
   limits: Limits;
   geometry: Geometry;
+  /**
+   * 화면이 볼 카메라 (설치 설정, 0048의 5): 카메라 파이가 미리보기를 직접 낸다 (0044의 5)
+   */
+  cameras: CameraInfo[];
 }
 /**
  * 한계와 단의 값: 화면이 색과 조그 단의 값을 그린다 (로봇 설정, 0048의 8)
@@ -732,6 +779,28 @@ export interface SafetyPlane {
    * [mm]
    */
   offset_mm: number;
+}
+/**
+ * 화면이 볼 카메라 하나 (설치 설정, 인사의 답에 실린다).
+ */
+export interface CameraInfo {
+  /**
+   * 화면에 보일 이름 ("손목", "셀")
+   */
+  name: string;
+  /**
+   * 단 자리
+   */
+  kind: "wrist" | "cell";
+  /**
+   * 미리보기를 내는 카메라 파이의 이름 (`hori2`): 화면은 제 주소의 앞 이름만 바꿔 `wss://<host>.<같은 뒤>/preview`로
+   * 붙는다
+   */
+  host: string;
+  /**
+   * 미리보기 주소를 따로 줄 때 (시험, 개발): 있으면 `host`보다 먼저 쓴다
+   */
+  url?: string | null;
 }
 /**
  * 상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
@@ -1382,14 +1451,86 @@ export interface PowerOffEvent {
    */
   unsent?: number | null;
   /**
-   * 카메라 파이를 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 없다
+   * 카메라 파이마다 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 비었다
    */
-  camera?: CameraOff | null;
+  cameras?: CameraOffResult[];
   /**
    * 사람이 읽는 글
    */
   detail: string;
 }
+/**
+ * 끄기에서 카메라 파이 하나를 끈 결과.
+ */
+export interface CameraOffResult {
+  /**
+   * 카메라 파이 (`hori2.local`)
+   */
+  host: string;
+  result: CameraOff;
+}
+/**
+ * 장 하나의 머리: 바이너리 메시지에서 JPEG 앞에 온다
+ */
+export interface CameraFrameMsg {
+  type: "camera_frame";
+  body: CameraFrame;
+}
+/**
+ * 장 하나의 머리.
+ */
+export interface CameraFrame {
+  /**
+   * 찍은 때 [ms]: 카메라 파이 시계의 유닉스 시각. 카메라가 알려 주면 노출 가운데, 아니면 파이가 장을 받은 때다.
+   * 화면은 컨트롤러 시계로 어림한 지금에서 빼서 늦음을 보인다 (두 파이 시계가 맞아야 한다, 0044의 5)
+   */
+  captured_ms: number;
+  /**
+   * 그림 크기 [화소]
+   */
+  width: number;
+  height: number;
+}
+/**
+ * 카메라 상태
+ */
+export interface CameraStatusMsg {
+  type: "camera_status";
+  body: CameraStatus;
+}
+/**
+ * 카메라 상태.
+ */
+export interface CameraStatus {
+  /**
+   * 카메라 모델 ("D405", "U20CAM-720P")
+   */
+  camera: string;
+  /**
+   * 장을 내는 중이다 (카메라를 열었고 장이 온다)
+   */
+  streaming: boolean;
+  /**
+   * 사람이 읽는 글 (카메라를 열지 못했다, 다시 여는 중 등)
+   */
+  detail?: string | null;
+}
+/**
+ * 장을 그렸다
+ */
+export interface CameraDrawnMsg {
+  type: "camera_drawn";
+  body: CameraDrawn;
+}
+/**
+ * 그린 장.
+ */
+export interface CameraDrawn {
+  /**
+   * 그린 장의 번호 (그 장 봉투의 `seq`)
+   */
+  frame: number;
+}
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.8";
+export const API_VERSION = "0.9";

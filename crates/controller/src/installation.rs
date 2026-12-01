@@ -7,6 +7,7 @@
 //! - 지금 단 도구의 이름과 끝점 (0043의 4, 0044의 4). 끝점은 기구학(로봇 모델 한 곳)에 단다 ([`Settings::install`]).
 //! - 사람이 서는 쪽 (0043): 직교 조그(베이스 기준)의 왼쪽·오른쪽·멀리·가까이가 이 기준이다.
 //! - 안전 평면 (0023의 1): 팔과 도구가 넘지 않을 면. 부딪힘 검사가 본다 (0041).
+//! - 화면이 볼 카메라 (0048의 5): 이름, 단 자리, 미리보기를 내는 카메라 파이. 인사의 답에 싣기만 한다.
 //!
 //! 레포의 `data/installation.toml`(로봇 설정 옆)이 처음 값이자 PC 시뮬레이션이 쓰는 값이다. 컨트롤러 파이에는 처음
 //! 설정이 [`PI_PATH`]로 한 번 깔고, 배포는 덮지 않는다 ([`default_path`]). 지문은 줄바꿈을 LF로 맞춘 내용의 SHA-256
@@ -18,6 +19,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use horibot_api::CameraInfo;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -50,6 +52,8 @@ pub struct Installation {
     pub facing: f64,
     /// 안전 평면 (베이스 좌표계)
     pub planes: Vec<SafetyPlane>,
+    /// 화면이 볼 카메라
+    pub cameras: Vec<CameraInfo>,
     /// 지문: 줄바꿈을 LF로 맞춘 내용의 SHA-256 앞 8자리 (16진수)
     pub fingerprint: String,
     /// 읽은 글 그대로 (기록에 남긴다)
@@ -73,6 +77,18 @@ pub fn default_path(robot_settings: &Path) -> PathBuf {
 pub fn fingerprint(text: &str) -> String {
     let digest = Sha256::digest(text.replace("\r\n", "\n").as_bytes());
     digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+/// 카메라 파이 이름: 주소의 맨 앞 이름(`hori2.home.…`)에 그대로 쓰므로 소문자, 숫자, `-`만 받고 63자 안이며
+/// `-`로 시작하거나 끝나지 않는다.
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 63
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// 로봇 이름: 버스 키와 폴더 이름에 그대로 쓰므로 소문자, 숫자, `-`, `_`만 받고 소문자나 숫자로 시작한다.
@@ -160,6 +176,30 @@ impl Installation {
                 offset_mm: plane.offset_mm,
             });
         }
+        for (k, camera) in file.cameras.iter().enumerate() {
+            if camera.name.trim().is_empty() {
+                problems.push("cameras: 이름이 빈 카메라가 있다".to_owned());
+            } else if file.cameras[..k].iter().any(|c| c.name == camera.name) {
+                problems.push(format!(
+                    "cameras {}: 같은 이름의 카메라가 또 있다",
+                    camera.name
+                ));
+            }
+            if !valid_host(&camera.host) {
+                problems.push(format!(
+                    "cameras {}: host는 카메라 파이 이름이다 (소문자, 숫자, -): {:?}",
+                    camera.name, camera.host
+                ));
+            }
+            if let Some(url) = &camera.url
+                && !(url.starts_with("ws://") || url.starts_with("wss://"))
+            {
+                problems.push(format!(
+                    "cameras {}: url은 ws:// 나 wss://로 시작한다: {url:?}",
+                    camera.name
+                ));
+            }
+        }
         if !problems.is_empty() {
             return Err(format!(
                 "고칠 것 {}가지\n- {}",
@@ -175,6 +215,7 @@ impl Installation {
             tcp: file.tool.tcp_mm.map(|v| v * 1e-3),
             facing: file.operator.facing_deg.to_radians(),
             planes,
+            cameras: file.cameras,
             fingerprint: fingerprint(text),
             text: text.to_owned(),
         })
@@ -195,10 +236,18 @@ impl Installation {
                 )
             })
             .collect();
+        let cameras: Vec<String> = self
+            .cameras
+            .iter()
+            .map(|c| match &c.url {
+                Some(url) => format!("{} ({url})", c.name),
+                None => format!("{} ({})", c.name, c.host),
+            })
+            .collect();
         let [x, y, z] = self.base_xyz_mm.map(|v| v + 0.0);
         format!(
             "로봇 이름 {} | 셀 안 베이스 ({x}, {y}, {z}) mm, 회전 {:?}\n도구 {}: 끝점 플랜지에서 ({}, {}, {}) mm | \
-             사람이 팔을 보는 방향 {}°\n안전 평면: {}\n",
+             사람이 팔을 보는 방향 {}°\n안전 평면: {}\n카메라: {}\n",
             self.robot,
             self.base_quat_xyzw.map(|v| v + 0.0),
             self.tool,
@@ -210,6 +259,11 @@ impl Installation {
                 "없다".to_owned()
             } else {
                 planes.join(", ")
+            },
+            if cameras.is_empty() {
+                "없다".to_owned()
+            } else {
+                cameras.join(", ")
             }
         )
     }
@@ -225,6 +279,8 @@ struct InstallationFile {
     operator: OperatorFile,
     #[serde(default)]
     planes: Vec<PlaneFile>,
+    #[serde(default)]
+    cameras: Vec<CameraInfo>,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +335,16 @@ offset_mm = 0
 name = "벽"
 normal = [1, 0, 0]
 offset_mm = -211
+
+[[cameras]]
+name = "손목"
+kind = "wrist"
+host = "hori2"
+
+[[cameras]]
+name = "셀"
+kind = "cell"
+host = "hori3"
 "#;
 
 #[cfg(test)]
@@ -314,6 +380,49 @@ mod tests {
             summary.contains("벽 (normal [1.0, 0.0, 0.0], -211 mm)"),
             "{summary}"
         );
+        let hosts: Vec<(&str, &str)> = installation
+            .cameras
+            .iter()
+            .map(|c| (c.name.as_str(), c.host.as_str()))
+            .collect();
+        assert_eq!(hosts, [("손목", "hori2"), ("셀", "hori3")]);
+        assert_eq!(installation.cameras[0].kind, horibot_api::CameraKind::Wrist);
+        assert!(
+            summary.contains("카메라: 손목 (hori2), 셀 (hori3)"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn cameras_need_a_unique_name_a_pi_name_and_a_websocket_url() {
+        let text = TEST_INSTALLATION
+            .replace(
+                "host = \"hori3\"",
+                "host = \"hori3.home\"\nurl = \"http://hori3/preview\"",
+            )
+            .replace("name = \"셀\"", "name = \"손목\"");
+        let message = error(&text);
+        assert!(message.starts_with("고칠 것 3가지"), "{message}");
+        for expected in [
+            "cameras 손목: 같은 이름의 카메라가 또 있다",
+            "host는 카메라 파이 이름이다",
+            "url은 ws:// 나 wss://로 시작한다",
+        ] {
+            assert!(message.contains(expected), "{expected}: {message}");
+        }
+        // 주소를 따로 주면 요약에 그 주소를 쓰고, 카메라가 없어도 된다
+        let local = TEST_INSTALLATION.replace(
+            "host = \"hori3\"",
+            "host = \"hori3\"\nurl = \"ws://127.0.0.1:5801/preview\"",
+        );
+        let summary = Installation::parse(&local).unwrap().summary();
+        assert!(
+            summary.contains("셀 (ws://127.0.0.1:5801/preview)"),
+            "{summary}"
+        );
+        let start = TEST_INSTALLATION.find("[[cameras]]").unwrap();
+        let bare = Installation::parse(&TEST_INSTALLATION[..start]).unwrap();
+        assert!(bare.summary().contains("카메라: 없다"));
     }
 
     #[test]
@@ -356,7 +465,13 @@ mod tests {
         assert!(message.contains("operator"), "{message}");
         // 평면은 없어도 된다 (책상 위가 아닌 시험대 등)
         let start = TEST_INSTALLATION.find("[[planes]]").unwrap();
-        let installation = Installation::parse(&TEST_INSTALLATION[..start]).unwrap();
+        let end = TEST_INSTALLATION.find("[[cameras]]").unwrap();
+        let text = format!(
+            "{}{}",
+            &TEST_INSTALLATION[..start],
+            &TEST_INSTALLATION[end..]
+        );
+        let installation = Installation::parse(&text).unwrap();
         assert!(installation.planes.is_empty());
         assert!(installation.summary().contains("안전 평면: 없다"));
     }

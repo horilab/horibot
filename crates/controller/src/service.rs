@@ -31,8 +31,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horibot_api::{
-    Backend, CameraOff, Event, Geometry, JogSpeeds, JogSteps, Limits, Phase, Safety,
-    SafetyPlane as ApiPlane, SpeedLevel, StepLevel,
+    Backend, CameraOff, CameraOffResult, Event, Geometry, JogSpeeds, JogSteps, Limits, Phase,
+    Safety, SafetyPlane as ApiPlane, SpeedLevel, StepLevel,
 };
 
 use horibot_servo::feetech::ServoBus;
@@ -116,7 +116,8 @@ pub struct Config<B> {
     pub https: tls::Setup,
 }
 
-/// 카메라 파이를 끄고 꺼지기를 지켜본다 (상한을 받는다): 결과와 사람이 읽는 글 ([`system::power_off_camera`]).
+/// 카메라 파이 하나를 끄고 꺼지기를 지켜본다 (상한을 받는다): 결과와 사람이 읽는 글
+/// ([`system::power_off_camera`]).
 pub type CameraPowerOff = Box<dyn FnOnce(Duration) -> (CameraOff, String) + Send>;
 
 /// 끄기를 마친 뒤 컨트롤러 파이가 할 일 (0047의 2, 0026의 7): 기록을 닫은 뒤 남은 기록을 올리고 카메라 파이를 끈다.
@@ -124,8 +125,8 @@ pub type CameraPowerOff = Box<dyn FnOnce(Duration) -> (CameraOff, String) + Send
 pub struct PowerOff {
     /// 남은 기록을 올린다 (상한을 받는다): 다 올렸으면 Ok
     pub upload: Box<dyn FnOnce(Duration) -> Result<(), String> + Send>,
-    /// 카메라 파이를 끈다. 없으면 끄지 않는다 (`serve --camera-off`가 없다)
-    pub camera: Option<CameraPowerOff>,
+    /// 끌 카메라 파이: (이름, 끄기). 같이 끄고 다 기다린다. 비었으면 끄지 않는다 (`serve --camera-off`가 없다)
+    pub cameras: Vec<(String, CameraPowerOff)>,
 }
 
 /// 기록 칸과 살필 것에 넘기는 것 (0048의 6, 8, [`crate::upkeep`]).
@@ -245,6 +246,7 @@ impl Service {
             poses: settings.poses.keys().cloned().collect(),
             limits: limits(&settings),
             geometry: geometry(&settings),
+            cameras: installation.cameras.clone(),
             period: period_s,
             liveness,
         };
@@ -575,16 +577,13 @@ impl Finish {
                     false
                 }
             };
-            // 카메라 파이를 끈다 (0026의 7): 올리기가 오래 걸렸으면 유닛의 상한 안에 들게 줄인다
-            let camera = plan.camera.map(|power_off_camera| {
-                let limit = CAMERA_OFF_LIMIT.min(STOP_LIMIT.saturating_sub(stopping.elapsed()));
-                system::notify("STATUS=shutting_down: 끄는 중 (카메라 파이를 끈다)");
-                let (seen, detail) = power_off_camera(limit);
-                server::log(&detail);
-                seen
-            });
+            // 카메라 파이를 같이 끈다 (0026의 7): 올리기가 오래 걸렸으면 유닛의 상한 안에 들게 줄인다
+            let cameras = power_off_cameras(
+                plan.cameras,
+                CAMERA_OFF_LIMIT.min(STOP_LIMIT.saturating_sub(stopping.elapsed())),
+            );
             let unsent = upkeep.unsent_after_upload(uploaded);
-            let detail = power_off_detail(uploaded, camera);
+            let detail = power_off_detail(uploaded, &cameras);
             server::log(&detail);
             let report = Report {
                 t_ms: shared.clock_ms.load(Ordering::Relaxed),
@@ -592,7 +591,7 @@ impl Finish {
                 events: vec![Event::PowerOff {
                     uploaded,
                     unsent,
-                    camera,
+                    cameras,
                     detail,
                 }],
                 notes: Vec::new(),
@@ -651,18 +650,48 @@ fn close_records(
     })
 }
 
+/// 카메라 파이를 같이 끄고 다 기다린다 (각자 상한 안): 파이마다 결과. 사람이 읽는 글은 서비스의 로그에 남긴다.
+fn power_off_cameras(
+    cameras: Vec<(String, CameraPowerOff)>,
+    limit: Duration,
+) -> Vec<CameraOffResult> {
+    if cameras.is_empty() {
+        return Vec::new();
+    }
+    system::notify("STATUS=shutting_down: 끄는 중 (카메라 파이를 끈다)");
+    let running: Vec<(String, JoinHandle<(CameraOff, String)>)> = cameras
+        .into_iter()
+        .map(|(host, power_off)| (host, thread::spawn(move || power_off(limit))))
+        .collect();
+    running
+        .into_iter()
+        .map(|(host, thread)| {
+            let (result, detail) = thread.join().unwrap_or_else(|_| {
+                (
+                    CameraOff::NotSeen,
+                    format!("카메라 파이({host})를 끄던 스레드가 죽었다"),
+                )
+            });
+            server::log(&detail);
+            CameraOffResult { host, result }
+        })
+        .collect()
+}
+
 /// "꺼도 된다"의 글 (이벤트, 서비스의 로그): 남은 기록을 다 올렸는지와 카메라 파이를 끈 결과 (끄지 않으면 없다).
-fn power_off_detail(uploaded: bool, camera: Option<CameraOff>) -> String {
+fn power_off_detail(uploaded: bool, cameras: &[CameraOffResult]) -> String {
     let mut notes = Vec::new();
     if !uploaded {
-        notes.push("남은 기록은 다음에 켤 때 올린다");
+        notes.push("남은 기록은 다음에 켤 때 올린다".to_owned());
     }
-    match camera {
-        Some(CameraOff::Seen) | None => {}
-        Some(CameraOff::NotSeen) => notes.push("카메라 파이가 꺼지는 것은 보지 못했다"),
-        Some(CameraOff::Unreachable) => notes.push("카메라 파이에는 닿지 않았다"),
+    for camera in cameras {
+        match camera.result {
+            CameraOff::Seen => {}
+            CameraOff::NotSeen => notes.push(format!("{}이 꺼지는 것은 보지 못했다", camera.host)),
+            CameraOff::Unreachable => notes.push(format!("{}에는 닿지 않았다", camera.host)),
+        }
     }
-    let what = if camera == Some(CameraOff::Seen) {
+    let what = if !cameras.is_empty() && cameras.iter().all(|c| c.result == CameraOff::Seen) {
         "카메라 파이를 껐고 컨트롤러 파이를 끈다"
     } else {
         "파이를 끈다"
@@ -1371,25 +1400,75 @@ mod tests {
 
     #[test]
     fn the_power_off_notice_says_whether_the_records_went_up() {
-        assert!(power_off_detail(true, None).starts_with("꺼도 된다: 파이를 끈다."));
-        assert!(power_off_detail(false, None).contains("다음에 켤 때 올린다"));
+        assert!(power_off_detail(true, &[]).starts_with("꺼도 된다: 파이를 끈다."));
+        assert!(power_off_detail(false, &[]).contains("다음에 켤 때 올린다"));
+    }
+
+    fn off(host: &str, result: CameraOff) -> CameraOffResult {
+        CameraOffResult {
+            host: host.to_owned(),
+            result,
+        }
     }
 
     #[test]
-    fn the_power_off_notice_says_what_happened_to_the_camera_pi() {
+    fn the_power_off_notice_says_what_happened_to_each_camera_pi() {
+        let both = [
+            off("hori2.local", CameraOff::Seen),
+            off("hori3.local", CameraOff::Seen),
+        ];
         assert_eq!(
-            power_off_detail(true, Some(CameraOff::Seen)),
+            power_off_detail(true, &both),
             "꺼도 된다: 카메라 파이를 껐고 컨트롤러 파이를 끈다. 서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
         );
         assert_eq!(
-            power_off_detail(false, Some(CameraOff::NotSeen)),
-            "꺼도 된다: 파이를 끈다 (남은 기록은 다음에 켤 때 올린다, 카메라 파이가 꺼지는 것은 보지 못했다). \
+            power_off_detail(
+                false,
+                &[
+                    off("hori2.local", CameraOff::Seen),
+                    off("hori3.local", CameraOff::NotSeen)
+                ]
+            ),
+            "꺼도 된다: 파이를 끈다 (남은 기록은 다음에 켤 때 올린다, hori3.local이 꺼지는 것은 보지 못했다). \
              서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
         );
         assert!(
-            power_off_detail(true, Some(CameraOff::Unreachable))
-                .contains("카메라 파이에는 닿지 않았다")
+            power_off_detail(true, &[off("hori2.local", CameraOff::Unreachable)])
+                .contains("hori2.local에는 닿지 않았다")
         );
+    }
+
+    #[test]
+    fn camera_pis_are_powered_off_together_and_all_awaited() {
+        let started = Instant::now();
+        let slow = |result: CameraOff| -> CameraPowerOff {
+            Box::new(move |limit: Duration| {
+                assert_eq!(limit, Duration::from_secs(7));
+                thread::sleep(Duration::from_millis(300));
+                (result, "시험".to_owned())
+            })
+        };
+        let results = power_off_cameras(
+            vec![
+                ("hori2.local".to_owned(), slow(CameraOff::Seen)),
+                ("hori3.local".to_owned(), slow(CameraOff::Unreachable)),
+            ],
+            Duration::from_secs(7),
+        );
+        assert_eq!(
+            results,
+            [
+                off("hori2.local", CameraOff::Seen),
+                off("hori3.local", CameraOff::Unreachable)
+            ]
+        );
+        // 하나씩 끄면 0.6초다: 같이 끄면 하나의 시간이다
+        assert!(
+            started.elapsed() < Duration::from_millis(550),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(power_off_cameras(Vec::new(), Duration::from_secs(7)).is_empty());
     }
 
     /// 카메라 파이를 끄는 몫은 유닛의 멈추는 시간 상한(TimeoutStopSec 180초) 안에 든다: 올리기가 상한까지 걸려도.

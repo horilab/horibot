@@ -1,0 +1,33 @@
+# horilab: 카메라 파이 서비스 (docs/decisions/0048-pendant-screen.md의 5, 0044의 5). pi/camera/setup.sh가 넣는다.
+# 지금 판(current)의 serve.py를 늘 띄워 둔다: 꽂힌 카메라의 미리보기를 HTTPS(443)로 화면에 내고, D405면 PC로 원본
+# (5555, 시계 재기 5556)도 낸다. 카메라는 보는 쪽이 있을 때만 켠다. 인증서는 타이머(horilab-tls.timer)가 NAS에서
+# 받아 오고 서비스는 바뀌면 다시 읽어서, 받아 오기를 기다려 뜨지 않는다 (처음에 없으면 생길 때까지 기다린다).
+# 실행 사용자는 USB 카메라(video)와 RealSense(plugdev)를 열고 인증서를 읽는다(horilab). 1024 아래 포트를 열
+# 권한(CAP_NET_BIND_SERVICE)만 따로 준다. 판 올리기와 다시 띄우기는 PC의 배포 명령이 한다:
+# uv run tools/deploy.py camera-deploy <파이>. 로그는 journalctl -u horilab-camera.
+[Unit]
+Description=horilab: 카메라 파이 서비스
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/opt/horilab/camera/current/pi/camera/serve.py
+
+[Service]
+Type=simple
+User=horilab-camera
+Group=horilab
+SupplementaryGroups=video plugdev
+WorkingDirectory=/opt/horilab/camera/current/pi/camera
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/horilab/camera/current/pi/camera/.venv/bin/python serve.py --tls /var/lib/horilab/tls/home.pem
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

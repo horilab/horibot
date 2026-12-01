@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_INTERNAL: dict[str, set[str]] = {
     "horibot_design": set(),
     "horibot_servo": set(),
-    "horibot_camera": set(),
+    # 카메라 파이의 미리보기 메시지는 crates/api에서 뽑은 bus의 타입이다 (0048의 5)
+    "horibot_camera": {"horibot_bus"},
     "horibot_bus": set(),
     "horibot_sim": {"horibot_camera"},
     "horibot_camera_calibration": {"horibot_bus", "horibot_camera"},

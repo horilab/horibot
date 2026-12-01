@@ -1,0 +1,10 @@
+{
+  "type": "camera_frame",
+  "seq": 41,
+  "t": 1796013704112,
+  "body": {
+    "captured_ms": 1796013704071.5,
+    "width": 640,
+    "height": 480
+  }
+}

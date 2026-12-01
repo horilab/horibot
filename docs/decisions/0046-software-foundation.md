@@ -74,7 +74,7 @@
 └─────│ WSS 컨트롤러 API ────│ ZMQ (0039) ────────────────── 경계 2 ───────┘
       ▼                      ▼
 [컨트롤러 파이 hori1]    [카메라 파이 hori2]
- 컨트롤러(Rust) ─ 서보     send.py ─ D405
+ 컨트롤러(Rust) ─ 서보     serve.py ─ D405
  시뮬레이션일 때는 PC의 horibot_sim이 서보와 카메라 자리를 대신한다
 
 [NAS, 늘 켜짐]  데이터 폴더 · Postgres · MLflow · 지난 판 보기

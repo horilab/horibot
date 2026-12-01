@@ -644,6 +644,21 @@ class SafetyPlane(BaseModel):
     """
 
 
+class CameraKind(StrEnum):
+    """
+    카메라를 단 자리.
+    """
+
+    wrist = "wrist"
+    """
+    손목 (D405, 손끝을 본다)
+    """
+    cell = "cell"
+    """
+    셀 전체를 비추는 카메라 (보기만, 움직임의 조건이 아니다)
+    """
+
+
 type ServoError = Annotated[int | None, Field(ge=0, le=255)]
 
 
@@ -1231,7 +1246,7 @@ class WarningCause(StrEnum):
 
 class CameraOff(StrEnum):
     """
-    끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7).
+    끄기에서 카메라 파이를 끈 결과 (0026의 7).
     """
 
     seen = "seen"
@@ -1245,6 +1260,62 @@ class CameraOff(StrEnum):
     unreachable = "unreachable"
     """
     처음부터 닿지 않았다 (이름을 찾지 못했거나 SSH 포트가 답하지 않았다): 이미 꺼져 있었을 수 있다
+    """
+
+
+class CameraFrame(BaseModel):
+    """
+    장 하나의 머리.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    captured_ms: float
+    """
+    찍은 때 [ms]: 카메라 파이 시계의 유닉스 시각. 카메라가 알려 주면 노출 가운데, 아니면 파이가 장을 받은 때다.
+    화면은 컨트롤러 시계로 어림한 지금에서 빼서 늦음을 보인다 (두 파이 시계가 맞아야 한다, 0044의 5)
+    """
+    width: Annotated[int, Field(ge=0)]
+    """
+    그림 크기 [화소]
+    """
+    height: Annotated[int, Field(ge=0)]
+
+
+class CameraStatus(BaseModel):
+    """
+    카메라 상태.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    camera: str
+    """
+    카메라 모델 ("D405", "U20CAM-720P")
+    """
+    streaming: bool
+    """
+    장을 내는 중이다 (카메라를 열었고 장이 온다)
+    """
+    detail: str | None = None
+    """
+    사람이 읽는 글 (카메라를 열지 못했다, 다시 여는 중 등)
+    """
+
+
+class CameraDrawn(BaseModel):
+    """
+    그린 장.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    frame: Annotated[int, Field(ge=0)]
+    """
+    그린 장의 번호 (그 장 봉투의 `seq`)
     """
 
 
@@ -1545,6 +1616,33 @@ class Geometry(BaseModel):
     """
 
 
+class CameraInfo(BaseModel):
+    """
+    화면이 볼 카메라 하나 (설치 설정, 인사의 답에 실린다).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str
+    """
+    화면에 보일 이름 ("손목", "셀")
+    """
+    kind: CameraKind
+    """
+    단 자리
+    """
+    host: str
+    """
+    미리보기를 내는 카메라 파이의 이름 (`hori2`): 화면은 제 주소의 앞 이름만 바꿔 `wss://<host>.<같은 뒤>/preview`로
+    붙는다
+    """
+    url: str | None = None
+    """
+    미리보기 주소를 따로 줄 때 (시험, 개발): 있으면 `host`보다 먼저 쓴다
+    """
+
+
 class GripperState(BaseModel):
     """
     그리퍼 상태.
@@ -1775,33 +1873,97 @@ class WarningEvent(BaseModel):
     """
 
 
-class PowerOffEvent(BaseModel):
+class CameraOffResult(BaseModel):
     """
-    꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을
-    닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는
-    시뮬레이션에서는 오지 않는다
+    끄기에서 카메라 파이 하나를 끈 결과.
     """
 
     model_config = ConfigDict(
         extra="forbid",
     )
-    kind: Literal["power_off"] = "power_off"
-    uploaded: bool
+    host: str
     """
-    남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다
+    카메라 파이 (`hori2.local`)
     """
-    unsent: Annotated[int | None, Field(ge=0)] = None
+    result: CameraOff
+
+
+class CameraFrameMsg(BaseModel):
     """
-    아직 올리지 못한 기록 수 (다 올렸으면 0). 올리기를 보지 않으면 없다
+    장 하나의 머리: 바이너리 메시지에서 JPEG 앞에 온다
     """
-    camera: CameraOff | None = None
+
+    id: Annotated[int | None, Field(ge=0)] = None
     """
-    카메라 파이를 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 없다
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
     """
-    detail: str
+    seq: Annotated[int, Field(ge=0)]
     """
-    사람이 읽는 글
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
     """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["camera_frame"] = "camera_frame"
+    body: CameraFrame
+
+
+class CameraStatusMsg(BaseModel):
+    """
+    카메라 상태
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["camera_status"] = "camera_status"
+    body: CameraStatus
+
+
+class CameraDrawnMsg(BaseModel):
+    """
+    장을 그렸다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["camera_drawn"] = "camera_drawn"
+    body: CameraDrawn
+
+
+type ToCameraEnvelope = Annotated[CameraDrawnMsg, Field(discriminator="type")]
+"""
+봉투: 모든 메시지의 겉 (0023의 4).
+"""
 
 
 class HelloMsg(BaseModel):
@@ -1948,50 +2110,6 @@ class MoveJoint(BaseModel):
     """
 
 
-class EventMsg(BaseModel):
-    """
-    이벤트: 생기면 바로 민다
-    """
-
-    id: Annotated[int | None, Field(ge=0)] = None
-    """
-    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
-    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
-    """
-    seq: Annotated[int, Field(ge=0)]
-    """
-    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
-    것을 버린다)
-    """
-    t: Annotated[int, Field(ge=0)]
-    """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
-    값을 읽은 박자의 때다
-    """
-    type: Literal["event"] = "event"
-    body: Annotated[
-        DoneEvent
-        | GripperDoneEvent
-        | FailedEvent
-        | CancelledEvent
-        | ProtectiveStopEvent
-        | FaultEvent
-        | PausedEvent
-        | RefusedEvent
-        | NotedEvent
-        | RecoveredEvent
-        | ControlChangedEvent
-        | ModeChangedEvent
-        | PhaseChangedEvent
-        | WarningEvent
-        | PowerOffEvent,
-        Field(discriminator="kind"),
-    ]
-    """
-    이벤트 (`kind`로 가른다, 0023의 2).
-    """
-
-
 class Limits(BaseModel):
     """
     한계와 단의 값 (로봇 설정): 화면이 온도와 전압의 색, 조그 단 옆의 값, 그리퍼 폭 막대를 그린다 (0048의 4).
@@ -2133,6 +2251,35 @@ class State(BaseModel):
     """
 
 
+class PowerOffEvent(BaseModel):
+    """
+    꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을
+    닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는
+    시뮬레이션에서는 오지 않는다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["power_off"] = "power_off"
+    uploaded: bool
+    """
+    남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다
+    """
+    unsent: Annotated[int | None, Field(ge=0)] = None
+    """
+    아직 올리지 못한 기록 수 (다 올렸으면 0). 올리기를 보지 않으면 없다
+    """
+    cameras: list[CameraOffResult] | None = None
+    """
+    카메라 파이마다 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 비었다
+    """
+    detail: str
+    """
+    사람이 읽는 글
+    """
+
+
 class MoveJointMsg(BaseModel):
     """
     관절 이동: 관절마다 곧게 간다 (모든 관절이 같이 출발해 같이 선다)
@@ -2179,6 +2326,50 @@ class StateMsg(BaseModel):
     """
     type: Literal["state"] = "state"
     body: State
+
+
+class EventMsg(BaseModel):
+    """
+    이벤트: 생기면 바로 민다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["event"] = "event"
+    body: Annotated[
+        DoneEvent
+        | GripperDoneEvent
+        | FailedEvent
+        | CancelledEvent
+        | ProtectiveStopEvent
+        | FaultEvent
+        | PausedEvent
+        | RefusedEvent
+        | NotedEvent
+        | RecoveredEvent
+        | ControlChangedEvent
+        | ModeChangedEvent
+        | PhaseChangedEvent
+        | WarningEvent
+        | PowerOffEvent,
+        Field(discriminator="kind"),
+    ]
+    """
+    이벤트 (`kind`로 가른다, 0023의 2).
+    """
 
 
 class Welcome(BaseModel):
@@ -2239,6 +2430,10 @@ class Welcome(BaseModel):
     """
     3D에 그릴 로봇과 설치의 생김새: 관절 축, 직교 조그의 쪽, 안전 평면 (0048의 5)
     """
+    cameras: list[CameraInfo]
+    """
+    화면이 볼 카메라 (설치 설정, 0048의 5): 카메라 파이가 미리보기를 직접 낸다 (0044의 5)
+    """
 
 
 type Answer = Annotated[Welcome, Field(discriminator="kind")]
@@ -2291,7 +2486,8 @@ class ReplyMsg(BaseModel):
 
 
 type Message = Annotated[
-    HelloMsg
+    ToCameraEnvelope
+    | HelloMsg
     | SubscribeMsg
     | TakeControlMsg
     | ReleaseControlMsg
@@ -2316,13 +2512,15 @@ type Message = Annotated[
     | NotePoseMsg
     | ReplyMsg
     | StateMsg
-    | EventMsg,
+    | EventMsg
+    | CameraFrameMsg
+    | CameraStatusMsg,
     Field(discriminator="type", title="Message"),
 ]
 """
-어느 쪽 메시지든 (기록을 읽을 때 쓴다). 정의 파일의 뿌리다.
+어느 쪽 메시지든 (기록을 읽을 때 쓴다): 손님과 컨트롤러, 카메라 파이와 화면. 정의 파일의 뿌리다.
 """
 
 
-API_VERSION = "0.8"
+API_VERSION = "0.9"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

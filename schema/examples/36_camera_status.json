@@ -1,0 +1,9 @@
+{
+  "type": "camera_status",
+  "seq": 0,
+  "t": 1796013700000,
+  "body": {
+    "camera": "D405",
+    "streaming": true
+  }
+}

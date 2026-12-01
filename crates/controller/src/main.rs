@@ -138,7 +138,8 @@ const USAGE: &str = "\
   --camera-off <사용자@호스트>
                       끄기에서 남은 기록을 올린 뒤 이 카메라 파이에 SSH로 붙어(명령 없이: 카메라 파이의 강제 명령이
                       끈다) 끄고, 꺼지는 것을 1분까지 지켜본다 (serve --power-off. 예: horilab-poweroff@hori2.local).
-                      \"꺼도 된다\"에 봤는지를 싣는다. --camera-off-key, --camera-off-known-hosts가 같이 있어야 한다
+                      여러 번 주면 같이 끈다. \"꺼도 된다\"에 파이마다 봤는지를 싣는다. --camera-off-key,
+                      --camera-off-known-hosts가 같이 있어야 한다
   --camera-off-key <파일>
                       카메라 파이를 끄기만 할 수 있는 SSH 열쇠 (예: /var/lib/horilab/keys/camera-pi-poweroff)
   --camera-off-known-hosts <파일>
@@ -215,8 +216,8 @@ struct Options {
     tls: Option<PathBuf>,
     /// 끄기를 마치면 남은 기록을 올리고 컴퓨터를 끈다 (serve, 컨트롤러 파이)
     power_off: bool,
-    /// 끄기에서 끌 카메라 파이 (`사용자@호스트`, serve --power-off)
-    camera_off: Option<String>,
+    /// 끄기에서 끌 카메라 파이들 (`사용자@호스트`, serve --power-off)
+    camera_off: Vec<String>,
     /// 카메라 파이를 끄기만 할 수 있는 열쇠
     camera_off_key: Option<PathBuf>,
     /// 카메라 파이의 호스트 키
@@ -226,13 +227,20 @@ struct Options {
 }
 
 impl Options {
-    /// 끄기에서 끌 카메라 파이 (`--camera-off`와 그 열쇠, known_hosts가 다 있을 때).
-    fn camera_pi(&self) -> Option<CameraPi> {
-        Some(CameraPi {
-            target: self.camera_off.clone()?,
-            key: self.camera_off_key.clone()?,
-            known_hosts: self.camera_off_known_hosts.clone()?,
-        })
+    /// 끄기에서 끌 카메라 파이들 (`--camera-off`와 그 열쇠, known_hosts가 다 있을 때. 아니면 비었다).
+    fn camera_pis(&self) -> Vec<CameraPi> {
+        let (Some(key), Some(known_hosts)) = (&self.camera_off_key, &self.camera_off_known_hosts)
+        else {
+            return Vec::new();
+        };
+        self.camera_off
+            .iter()
+            .map(|target| CameraPi {
+                target: target.clone(),
+                key: key.clone(),
+                known_hosts: known_hosts.clone(),
+            })
+            .collect()
     }
 
     /// 읽을 설치 설정 파일: --installation, 없으면 컨트롤러 파이에 깔린 것, 그것도 없으면 로봇 설정 옆의 처음 값.
@@ -278,7 +286,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         https: None,
         tls: None,
         power_off: false,
-        camera_off: None,
+        camera_off: Vec::new(),
         camera_off_key: None,
         camera_off_known_hosts: None,
         upload_status: None,
@@ -391,12 +399,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                 options.tls = Some(PathBuf::from(args.next().ok_or("--tls 뒤에 파일이 없다")?))
             }
             "--power-off" => options.power_off = true,
-            "--camera-off" => {
-                options.camera_off = Some(
-                    args.next()
-                        .ok_or("--camera-off 뒤에 사용자@호스트가 없다")?,
-                )
-            }
+            "--camera-off" => options.camera_off.push(
+                args.next()
+                    .ok_or("--camera-off 뒤에 사용자@호스트가 없다")?,
+            ),
             "--camera-off-key" => {
                 options.camera_off_key = Some(PathBuf::from(
                     args.next().ok_or("--camera-off-key 뒤에 파일이 없다")?,
@@ -484,7 +490,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         return Err("--upload-status는 serve에서만 쓴다".to_owned());
     }
     let camera = [
-        options.camera_off.is_some(),
+        !options.camera_off.is_empty(),
         options.camera_off_key.is_some(),
         options.camera_off_known_hosts.is_some(),
     ];
@@ -1545,9 +1551,16 @@ fn serve(options: &Options) -> Result<(), String> {
                 .cores_finding()
                 .filter(|finding| !finding.ok)
                 .map(|finding| finding.detail);
-            let camera = options.camera_pi().map(|camera| {
-                Box::new(move |limit| system::power_off_camera(&camera, limit)) as CameraPowerOff
-            });
+            let cameras: Vec<(String, CameraPowerOff)> = options
+                .camera_pis()
+                .into_iter()
+                .map(|camera| {
+                    let host = camera.host().to_owned();
+                    let power_off: CameraPowerOff =
+                        Box::new(move |limit| system::power_off_camera(&camera, limit));
+                    (host, power_off)
+                })
+                .collect();
             run_service(Config {
                 bus,
                 settings,
@@ -1564,7 +1577,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 records: Some(records(format!("{port} ({} bps)", BAUD_RATES[0].1))),
                 power_off: options.power_off.then(|| PowerOff {
                     upload: Box::new(system::upload_records),
-                    camera,
+                    cameras,
                 }),
                 upkeep: UpkeepSetup::host(options.upload_status.clone(), boot),
                 pendant,
@@ -2882,19 +2895,27 @@ mod tests {
     }
 
     #[test]
-    fn the_pi_unit_can_power_off_the_camera_pi_and_watch_uploads() {
+    fn the_pi_unit_can_power_off_the_camera_pis_and_watch_uploads() {
         let options = parse_args(args(
             "serve --listen [::]:5700 --records /var/lib/horilab/records --power-off \
-             --camera-off horilab-poweroff@hori2.local \
+             --camera-off horilab-poweroff@hori2.local --camera-off horilab-poweroff@hori3.local \
              --camera-off-key /var/lib/horilab/keys/camera-pi-poweroff \
              --camera-off-known-hosts /var/lib/horilab/keys/known_hosts \
              --upload-status /var/lib/horilab/upload/last-ok",
         ))
         .unwrap();
-        let camera = options.camera_pi().unwrap();
-        assert_eq!(camera.target, "horilab-poweroff@hori2.local");
+        let cameras = options.camera_pis();
+        let targets: Vec<&str> = cameras.iter().map(|c| c.target.as_str()).collect();
         assert_eq!(
-            camera.known_hosts,
+            targets,
+            [
+                "horilab-poweroff@hori2.local",
+                "horilab-poweroff@hori3.local"
+            ]
+        );
+        assert_eq!(cameras[1].host(), "hori3.local");
+        assert_eq!(
+            cameras[0].known_hosts,
             PathBuf::from("/var/lib/horilab/keys/known_hosts")
         );
         assert_eq!(
@@ -2914,8 +2935,8 @@ mod tests {
         assert!(
             parse_args(args("serve --power-off"))
                 .unwrap()
-                .camera_pi()
-                .is_none()
+                .camera_pis()
+                .is_empty()
         );
         // 올리기를 보는 것은 서비스다 (PC 시뮬레이션은 주지 않는다)
         assert!(parse_args(args("serve --sim x:1 --upload-status f")).is_ok());

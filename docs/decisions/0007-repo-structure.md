@@ -70,7 +70,7 @@ horibot/
 - 폴더는 첫 코드를 넣을 때 만든다. 지금 있는 것은 servo, controller, bench 크레이트, design, servo, sim, camera 패키지와 pi/controller, pi/camera, params, data, docs, tools, tests, typings다.
 - 이름: Python 패키지의 import 이름은 `horibot_<폴더>`(`-`는 `_`로), Rust 크레이트 이름은 `horibot-<폴더>`다.
 - 의존 방향:
-  - design, servo, camera, bus는 다른 horibot 패키지를 불러오지 않는다.
+  - design, servo, bus는 다른 horibot 패키지를 불러오지 않는다. camera는 bus만 불러온다: 카메라 파이의 미리보기 메시지는 crates/api에서 뽑은 bus의 타입이다 (2026-12-02, [0048](0048-pendant-screen.md)의 5).
   - sim은 camera만 불러온다 (흉내 낸 카메라 영상을 같은 형식으로 보낸다). design은 불러오지 않고 생성된 MJCF와 서보 사양(`params/servos.toml`)만 읽는다.
   - camera-calibration은 bus와 camera만 불러온다. 팔 자세와 영상은 로봇 모듈과 카메라 모듈에서 버스로 받는다.
   - 응용 레포의 실행 코드는 bus만 불러오고 모듈과는 Zenoh로 말한다. 설계 코드(물건과 지그, 자세 검토, 출력 판)는 design의 허용 목록만 부른다 ([0040](0040-github-organization.md)의 응용 레포가 받아 쓰는 것). 그래서 허용 목록 모듈(`parts/shapes`, `printcheck`, `slicing`, `guide`, 팔 모델 입구)은 로봇 부품 코드와 섞지 않고, 이름과 함수를 바꿀 때는 응용 레포도 같이 본다. 그 검사는 응용 레포의 구조 검사가 한다 ([0046](0046-software-foundation.md)의 4).

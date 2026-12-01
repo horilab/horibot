@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::camera::CameraInfo;
 use crate::common::{
     Client, CommandRef, JogFrame, JogKind, JogMode, JogSpeed, Mode, Pose, StepSize,
 };
@@ -87,6 +88,8 @@ pub enum Answer {
         limits: Box<Limits>,
         /// 3D에 그릴 로봇과 설치의 생김새: 관절 축, 직교 조그의 쪽, 안전 평면 (0048의 5)
         geometry: Box<Geometry>,
+        /// 화면이 볼 카메라 (설치 설정, 0048의 5): 카메라 파이가 미리보기를 직접 낸다 (0044의 5)
+        cameras: Vec<CameraInfo>,
     },
 }
 
@@ -632,15 +635,24 @@ pub enum Event {
         /// 아직 올리지 못한 기록 수 (다 올렸으면 0). 올리기를 보지 않으면 없다
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unsent: Option<u32>,
-        /// 카메라 파이를 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 없다
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        camera: Option<CameraOff>,
+        /// 카메라 파이마다 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 비었다
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cameras: Vec<CameraOffResult>,
         /// 사람이 읽는 글
         detail: String,
     },
 }
 
-/// 끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7).
+/// 끄기에서 카메라 파이 하나를 끈 결과.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraOffResult {
+    /// 카메라 파이 (`hori2.local`)
+    pub host: String,
+    pub result: CameraOff,
+}
+
+/// 끄기에서 카메라 파이를 끈 결과 (0026의 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CameraOff {

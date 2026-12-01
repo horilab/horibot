@@ -1,13 +1,14 @@
 // 펜던트 화면의 끝에서 끝까지 시험 (docs/decisions/0048-pendant-screen.md의 9).
 //
-// 시뮬레이션 서버와 컨트롤러 서비스(`serve --sim --pendant`)를 띄우고, 헤드리스 크롬을 폰처럼(터치, 412 × 915) 열어
+// 시뮬레이션 서버, 가짜 카메라(카메라 파이와 같은 미리보기 코드), 컨트롤러 서비스(`serve --sim --pendant`, 카메라 둘의
+// 주소만 가짜 카메라로 바꾼 설치 설정)를 띄우고, 헤드리스 크롬을 폰처럼(터치, 412 × 915) 열어
 // 화면을 손가락으로 누르며 하루의 앞부분을 돌린다:
 //   LTE처럼 느린 망에서 첫 화면과 3D 모양이 5초 안에 뜬다 → 허용 없이는 일어나기가 눌리지 않는다 → 허용을
 //   누른 채 다른 손가락으로 일어나기 → 가다 허용을 떼면 길 위에 서고 까닭 카드가 뜬다 → 다시 누른 채 이어 가기 → 준비 → 조그(누르는 동안 가고 떼면 선다, 정밀은 한 걸음) → 홈 자세로
 //   가기 → 자세 적어 두기 → 그리퍼 펴기와 잡기 → 관절 값 표 → 정지를 누르면 까닭 카드 → 넓은 배치에서 Space를
 //   누른 채 D로 조그, Esc로 정지 → 허용을 누른 채 쉬러 가기 → 꺼짐 → 넓은 배치 → 컨트롤러가 꺼지면 끊김 띠와
 //   흐린 팔. 그동안 한 번도 떨지 않는다 (떨림은 진짜 문제에만, 0048의 2). 3D는 조그하는 동안 팔을 따라 그리고, 조그
-//   칸의 고름대로 화살표를 그린다.
+//   칸의 고름대로 화살표를 그린다. 보는 칸을 손목 카메라로 바꾸면 장이 오고, 넓은 배치는 오른쪽에 카메라 둘을 보인다.
 // 크롬은 개발자 도구 규약(CDP)으로 몰고, Node에 든 웹소켓과 fetch만 쓴다 (새 꾸러미가 없다).
 //
 // 쓰는 것: 레포의 .venv(`uv sync`), cargo, PC에 깔린 크롬이나 엣지, 만든 화면(`corepack pnpm e2e`가 먼저 만든다).
@@ -15,7 +16,7 @@
 //     node app/e2e/day.mjs [--shots <폴더>]     --shots를 주면 단계마다 화면을 PNG로 쓴다
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -146,7 +147,43 @@ async function startSim(tmp) {
   return `127.0.0.1:${port}`;
 }
 
-async function startController(sim, tmp) {
+/** 가짜 카메라 (카메라 파이와 같은 미리보기 코드, horibot_camera.preview --fake): 주소 */
+async function startCamera() {
+  const port = await freePort();
+  const camera = spawn(
+    PYTHON,
+    ["-m", "horibot_camera.preview", "--fake", "--host", "127.0.0.1", "--port", String(port)],
+    {
+      cwd: REPO,
+      stdio: ["ignore", "pipe", "inherit"],
+      env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+    },
+  );
+  children.push(camera);
+  const [, url] = await lineMatching(camera.stdout, /(ws:\/\/\S+\/preview)/, 60_000, "가짜 카메라");
+  return url;
+}
+
+/** 시험의 설치 설정: 레포의 처음 값에서 카메라 둘의 주소만 가짜 카메라로 바꾼다 */
+function testInstallation(tmp, cameraUrl) {
+  const text = readFileSync(join(REPO, "data/installation.toml"), "utf8");
+  const start = text.indexOf("[[cameras]]");
+  if (start < 0) throw new Error("data/installation.toml에 카메라가 없다");
+  const cameras = [
+    ["손목", "wrist", "hori2"],
+    ["셀", "cell", "hori3"],
+  ]
+    .map(
+      ([name, kind, host]) =>
+        `[[cameras]]\nname = "${name}"\nkind = "${kind}"\nhost = "${host}"\nurl = "${cameraUrl}"\n`,
+    )
+    .join("\n");
+  const path = join(tmp, "installation.toml");
+  writeFileSync(path, `${text.slice(0, start)}${cameras}`);
+  return path;
+}
+
+async function startController(sim, tmp, installation) {
   const built = spawnSync("cargo", ["build", "-q", "-p", "horibot-controller"], {
     cwd: REPO,
     stdio: "inherit",
@@ -171,6 +208,8 @@ async function startController(sim, tmp) {
       DIST,
       "--records",
       join(tmp, "records"),
+      "--installation",
+      installation,
     ],
     { cwd: REPO, stdio: ["ignore", "ignore", "inherit"] },
   );
@@ -328,8 +367,10 @@ async function main() {
 
   log("시뮬레이션 서버를 띄운다");
   const sim = await startSim(tmp);
+  log("가짜 카메라를 띄운다");
+  const cameraUrl = await startCamera();
   log(`컨트롤러 서비스를 띄운다 (시뮬레이션 ${sim})`);
-  const { controller, url } = await startController(sim, tmp);
+  const { controller, url } = await startController(sim, tmp, testInstallation(tmp, cameraUrl));
   log("헤드리스 크롬을 폰처럼 연다");
   const cdp = await openBrowser(tmp);
   const errors = [];
@@ -505,6 +546,17 @@ async function main() {
   await until("관절 화살표", async () => (await attr("viewer", "data-arrows")) === "joint/base");
   await hands.tap(2, "view-person");
 
+  step("카메라: 보는 칸을 손목 카메라로 바꾸면 장이 오고, 3D로 돌아온다 (가짜 카메라)");
+  await hands.tap(2, "seen-wrist");
+  await until(
+    "손목 카메라의 장",
+    async () => Number(await attr("camera-wrist", "data-frames")) >= 3,
+  );
+  await until("늦음이 보인다", async () => (await attr("camera-wrist", "data-state")) === "live");
+  await shot("6d-camera-wrist");
+  await hands.tap(2, "seen-3d");
+  await until("3D로 돌아왔다", async () => (await attr("viewer", "data-model")) === "ready");
+
   step("정밀: 크게 고르고 + 한 번이 한 걸음 (2°)");
   await hands.tap(2, "jog-mode-step");
   await hands.tap(2, "jog-step-large");
@@ -583,6 +635,12 @@ async function main() {
   await wideScreen(cdp);
   await until("넓은 배치", async () => (await text("stop"))?.includes("Esc"));
   await until("왕복 시간", async () => /연결됨 \d+ ms/.test((await text("link-chip")) ?? ""));
+  for (const kind of ["wrist", "cell"]) {
+    await until(
+      `오른쪽의 ${kind} 카메라`,
+      async () => Number(await attr(`camera-${kind}`, "data-frames")) >= 3,
+    );
+  }
   await shot("13-wide");
   if (SHOTS) {
     // 어두운 모드의 3D 바탕 (흰 부품과 검은 부품이 다 보이는지는 그림으로 본다)

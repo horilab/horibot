@@ -1,12 +1,15 @@
 [project]
 name = "horibot-camera-pi"
 version = "0.1.0"
-description = "카메라 파이 프로그램: D405 영상을 압축 없이 PC로 보낸다 (docs/decisions/0039-camera-stream.md)"
+description = "카메라 파이 서비스: 화면에 미리보기(HTTPS), D405면 PC에 원본 (docs/decisions/0048-pendant-screen.md의 5, 0039)"
 # 파이의 Python은 uv가 받은 3.12다. pyrealsense2 2.59.2의 aarch64 리눅스 판이 3.11용은 없어서(2026-11-28 uv가
 # 풀지 못했다) 시험한 3.12로 묶는다.
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "horibot-bus",
     "horibot-camera",
+    # 셀 카메라(USB, V4L2)의 MJPEG 장을 받는다. 2026-12-01 hori3에서 시험한 판
+    "linuxpy==0.25.*",
     # 2026-11-22 hori2에서 시험한 판 (docs/decisions/0039-camera-stream.md)
     "pyrealsense2==2.59.2.*",
     "pyzmq>=26",
@@ -18,8 +21,9 @@ package = false
 environments = ["sys_platform == 'linux' and platform_machine == 'aarch64'"]
 
 [tool.uv.sources]
+horibot-bus = { path = "../../packages/bus", editable = true }
 horibot-camera = { path = "../../packages/camera" }
 
 [tool.ruff]
 extend = "../../pyproject.toml"
-target-version = "py311"
+target-version = "py312"

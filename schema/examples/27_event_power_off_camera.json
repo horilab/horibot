@@ -6,7 +6,16 @@
     "kind": "power_off",
     "uploaded": false,
     "unsent": 1,
-    "camera": "not_seen",
-    "detail": "꺼도 된다: 파이를 끈다 (남은 기록은 다음에 켤 때 올린다, 카메라 파이가 꺼지는 것은 보지 못했다). 서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
+    "cameras": [
+      {
+        "host": "hori2.local",
+        "result": "seen"
+      },
+      {
+        "host": "hori3.local",
+        "result": "not_seen"
+      }
+    ],
+    "detail": "꺼도 된다: 파이를 끈다 (남은 기록은 다음에 켤 때 올린다, hori3.local이 꺼지는 것은 보지 못했다). 서보 전원의 + 플러그를 빼고 멀티탭을 끈다"
   }
 }

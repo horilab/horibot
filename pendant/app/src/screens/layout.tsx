@@ -1,8 +1,8 @@
 // 배치 둘 (0048의 1): 기기 종류가 아니라 창 너비로 고른다 (어림 900 px). 칸은 한 벌이고 두 배치가 다르게 놓는다.
 //
-// - 좁은 배치 (폰, 세로): 위에서 아래로 늘 같은 다섯 층. 상태 띠, 까닭 카드, 보는 칸, 하는 칸(흐름과, 조그·자세·
-//   그리퍼·상태 가운데 하나), 바닥 띠(왼쪽 허용, 오른쪽 정지). 허용 버튼은 화면 가장자리(뒤로 가기와 홈 몸짓
-//   자리)에서 띄운다.
+// - 좁은 배치 (폰, 세로): 위에서 아래로 늘 같은 다섯 층. 상태 띠, 까닭 카드, 보는 칸(3D, 손목 카메라, 셀 카메라
+//   가운데 하나), 하는 칸(흐름과, 조그·자세·그리퍼·상태 가운데 하나), 바닥 띠(왼쪽 허용, 오른쪽 정지). 허용 버튼은
+//   화면 가장자리(뒤로 가기와 홈 몸짓 자리)에서 띄운다.
 // - 넓은 배치 (PC): 위에 상태 띠와 정지, 왼쪽에 까닭 카드·흐름·자세·그리퍼와 허용, 가운데에 3D와 그 밑의 관절 값
 //   표, 오른쪽에 카메라와 조그(키 안내와 같이).
 // - 3D(view/Viewer.tsx)의 조그 화살표는 조그 칸이 보일 때만 그린다 (좁은 배치는 조그 칸을 골랐을 때).
@@ -22,10 +22,11 @@ import { ThemePicker } from "../features/ThemePicker";
 import type { EnableSignal } from "../hold/enable";
 import { EnableButton } from "../hold/EnableButton";
 import type { JogDriver } from "../jog/drive";
+import { CameraView } from "../camera/CameraView";
 import type { Commander } from "../link/link";
 import { usePendant } from "../store/store";
 import { ViewerSlot } from "../view/ViewerSlot";
-import { Later } from "./Later";
+import { ViewPanel } from "../view/ViewPanel";
 
 interface LayoutProps {
   commander: Commander;
@@ -94,7 +95,7 @@ export function Narrow({ commander, signal, jog }: LayoutProps) {
       <LostBar />
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pt-2 pb-2">
         <Reason commander={commander} />
-        <ViewerSlot className="h-[210px] flex-none" arrows={tab === "jog"} />
+        <ViewPanel className="h-[210px] flex-none" arrows={tab === "jog"} />
         <FlowCard commander={commander} />
         <Tabs />
         <Doing commander={commander} jog={jog} />
@@ -108,6 +109,7 @@ export function Narrow({ commander, signal, jog }: LayoutProps) {
 }
 
 export function Wide({ commander, signal, jog }: LayoutProps) {
+  const cameras = usePendant((store) => store.welcome?.cameras);
   return (
     <div className="flex h-dvh flex-col bg-panel">
       <Band commander={commander} wide />
@@ -133,7 +135,9 @@ export function Wide({ commander, signal, jog }: LayoutProps) {
           <StatusPanel className="flex-none" />
         </main>
         <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto border-l border-line p-2.5">
-          <Later label="손목 카메라" className="h-[180px] flex-none" />
+          {cameras?.map((camera) => (
+            <CameraView key={camera.name} camera={camera} className="h-[200px] flex-none" />
+          ))}
           <JogPanel driver={jog} keys />
         </aside>
       </div>

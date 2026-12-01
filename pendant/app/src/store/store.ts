@@ -84,6 +84,8 @@ export interface PendantStore {
   pushing?: Push;
   /** 좁은 배치에서 보이는 하는 칸 */
   tab: Tab;
+  /** 좁은 배치의 보는 칸: 3D("3d")나 카메라 이름 (0048의 1의 3) */
+  seen: string;
 }
 
 export const usePendant = create<PendantStore>()(() => ({
@@ -95,6 +97,7 @@ export const usePendant = create<PendantStore>()(() => ({
   holdingSince: 0,
   jog: FIRST_JOG,
   tab: "jog",
+  seen: "3d",
 }));
 
 /** 팔을 움직이는 버튼을 눌러도 되는가: 허용을 누르고, 컨트롤러가 받았고, 끊기지 않았다 (두 손가락 규칙, 0048의 2) */
