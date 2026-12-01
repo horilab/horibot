@@ -83,7 +83,70 @@ pub enum Answer {
         installation_hash: String,
         /// 이름 붙은 자세
         poses: Vec<String>,
+        /// 한계와 단의 값: 화면이 색과 조그 단의 값을 그린다 (로봇 설정, 0048의 8)
+        limits: Box<Limits>,
     },
+}
+
+/// 한계와 단의 값 (로봇 설정): 화면이 온도와 전압의 색, 조그 단 옆의 값, 그리퍼 폭 막대를 그린다 (0048의 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// 서보 온도가 이 이상이면 알린다 [°C]
+    pub temp_warn_c: f64,
+    /// 서보 온도가 이 이상이면 서서 식힌다 [°C] (보호 정지)
+    pub temp_rest_c: f64,
+    /// 서보 전압이 이보다 낮으면 알린다 [V]
+    pub voltage_warn_v: f64,
+    /// 이동(연속 조그)의 빠르기 단마다 값
+    pub jog_speeds: JogSpeeds,
+    /// 정밀(걸음 조그)의 걸음 단마다 값
+    pub jog_steps: JogSteps,
+    /// 그리퍼를 다 벌린 열림 폭 [mm] (닫으면 0). 그리퍼가 없는 도구면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gripper_max_width_mm: Option<f64>,
+}
+
+/// 이동의 빠르기 단마다 값 (이름은 [`JogSpeed`]와 같다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JogSpeeds {
+    pub slow: SpeedLevel,
+    pub normal: SpeedLevel,
+    pub fast: SpeedLevel,
+}
+
+/// 이동의 빠르기 단 하나.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpeedLevel {
+    /// 직교 조그의 옮기기 [mm/s]
+    pub linear_mm_s: f64,
+    /// 직교 조그의 돌리기 [°/s]
+    pub rotation_deg_s: f64,
+    /// 관절 조그 [°/s]
+    pub joint_deg_s: f64,
+}
+
+/// 정밀의 걸음 단마다 값 (이름은 [`StepSize`]와 같다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JogSteps {
+    pub small: StepLevel,
+    pub medium: StepLevel,
+    pub large: StepLevel,
+}
+
+/// 정밀의 걸음 단 하나: 한 걸음의 크기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StepLevel {
+    /// 직교 조그의 옮기기 [mm]
+    pub linear_mm: f64,
+    /// 직교 조그의 돌리기 [°]
+    pub rotation_deg: f64,
+    /// 관절 조그 [°]
+    pub joint_deg: f64,
 }
 
 /// 서보 자리에 붙은 것 (0033).
@@ -387,6 +450,23 @@ pub struct JogStatus {
     /// 섰거나 받지 않은 까닭 (사람이 읽는 글)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 가장 가까운 짝: 조그 중에 부딪힘 지킴이가 느려지기 시작하는 창 안에 든 짝이 있을 때만 있다 (0048의 4)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<Near>,
+}
+
+/// 조그 중 가장 가까운 짝 (0043의 5, 0048의 4): 화면이 "그리퍼 ↔ 책상 24 mm"처럼 보인다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Near {
+    /// 팔의 부품 이름 (부딪힘 검사의 이름: "<묶음>/<부품>")
+    pub part: String,
+    /// 짝: 다른 부품 이름이나 안전 평면 이름 ("책상", "벽")
+    pub other: String,
+    /// 거리 [mm]
+    pub distance_mm: f64,
+    /// 조그 빠르기에 곱하는 몫 (0 ~ 1): 다가가며 느려지면 1보다 작다
+    pub scale: f64,
 }
 
 /// 이벤트 (`kind`로 가른다, 0023의 2).
@@ -458,6 +538,17 @@ pub enum Event {
         input: String,
         /// 받지 않은 까닭
         detail: String,
+    },
+    /// 적어 둠: 지금 자세를 기록에 남겼다 (펜던트의 "지금 자세 적어 두기", 0048의 4). 이 값을 설치 설정 파일의
+    /// 자세에 옮겨 적는다
+    #[schemars(title = "NotedEvent")]
+    Noted {
+        /// 적어 두게 한 손님
+        by: Client,
+        /// 관절 각 [°]: 토크가 켜졌으면 실행 루프가 따르는 목표(설치 설정의 자세와 같은 값), 꺼졌으면 서보가 읽은 각
+        q_deg: [f64; 6],
+        /// 그 관절 각의 끝점 자세 (단 도구의 끝점)
+        tcp: Pose,
     },
     /// 사람 확인으로 준비로 돌아왔다
     #[schemars(title = "RecoveredEvent")]

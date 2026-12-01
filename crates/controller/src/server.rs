@@ -12,7 +12,8 @@
 //!   않게, 0047의 1).
 //! - 연결마다 세션이다. 첫 메시지는 인사다: 판이 맞지 않거나 컨트롤러 안의 손님(게임패드, 순서 파일)이면 까닭을
 //!   답하고 끊는다. 인증이 들어갈 자리는 [`admit`]이다 (0023의 4: 지금은 집 랜이라 그냥 통과시킨다).
-//! - 인사와 받을 상태는 여기서 받고, 다른 명령은 손님을 붙여 동작 층에 넘긴다. 조종권과 모드는 동작 층이 지킨다.
+//! - 인사, 받을 상태, 핑은 여기서 받고, 다른 명령은 손님을 붙여 동작 층에 넘긴다. 조종권과 모드는 동작 층이
+//!   지킨다. 핑은 실행 루프를 거치지 않고 바로 답한다 (화면이 왕복 시간과 컨트롤러 시계를 어림한다, 0048의 8).
 //! - 상태는 손님마다 고른 주기로 보낸다. 끝점·링크 자리와 JSON은 상태 한 번에 한 번만 만들어 같이 쓰고, 느린
 //!   연결에는 가장 새것만 간다. 답과 이벤트는 버리지 않는다: 연결의 보낼 줄([`OUTBOX`])이 넘치면 그 연결을 끊고,
 //!   실행 루프가 보고를 넣지 못했으면(이 스레드가 밀렸다) 모든 연결을 끊는다.
@@ -22,7 +23,8 @@
 //! - 끊긴 연결은 동작 층에 알린다: 조종하던 연결이면 서고 줄을 버리고, 움직이던 중이면 보호 정지다 (0047의 3).
 //! - 실행 루프가 끝나면(끄기, 멈춤 신호) 남은 답과 이벤트를 보낸 뒤 모든 연결을 닫고 돌아온다.
 //! - 기록([`crate::recorder`])에는 받은 글 그대로, 보낸 답, 이벤트(손님이 없어도), 동작 층의 글, 연결이 열리고
-//!   인사하고 닫힌 것을 넣는다. 상태와 핑은 넣지 않는다 (관절 값은 실행 루프가 박자마다 넣는다).
+//!   인사하고 닫힌 것을 넣는다. 상태와 핑은 넣지 않는다 (관절 값은 실행 루프가 박자마다 넣는다). 사람 쪽 연결은
+//!   웹소켓 핑마다(1초) 왕복 시간과 그동안의 허용 신호 수, 가장 긴 간격을 한 줄 넣는다 ([`Probe`], 0048의 8).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -47,10 +49,10 @@ use chrono::Local;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
-    API_VERSION, Answer, Backend, Client, ClientKind, Envelope, Event, FromController,
-    GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog,
-    Pose as ApiPose, ReasonKind, RecordsStatus, Reply, ReplyCode, State, StepSize, Subscribe,
-    ToController, compatible,
+    API_VERSION, Answer, Backend, Client, ClientKind, Enable, Envelope, Event, FromController,
+    GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed, JogStatus as ApiJog, Limits,
+    Near as ApiNear, Pose as ApiPose, ReasonKind, RecordsStatus, Reply, ReplyCode, State, StepSize,
+    Subscribe, ToController, compatible,
 };
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::time::MissedTickBehavior;
@@ -183,6 +185,8 @@ pub struct Info {
     pub installation_hash: String,
     /// 이름 붙은 자세
     pub poses: Vec<String>,
+    /// 한계와 단의 값 (로봇 설정): 화면이 색과 조그 단의 값을 그린다
+    pub limits: Limits,
     /// 실행 루프의 박자 [s] (상태의 가장 빠른 주기)
     pub period: f64,
     /// 끊긴 것으로 보는 시간 ([`LIVENESS`], 시험에서 줄인다)
@@ -459,6 +463,73 @@ struct Session {
     /// 받을 상태의 주기 [Hz] (f64 비트, 0이면 받지 않는다)
     rate: Arc<AtomicU64>,
     closing: watch::Sender<Option<Closing>>,
+    /// 왕복 시간과 허용 신호 간격 (`/api/latency`)
+    probe: Arc<Mutex<Probe>>,
+}
+
+/// 연결 하나의 왕복 시간과 허용 신호 (0048의 8의 `/api/latency`): 핑을 보낼 때마다(1초) 지난 창을 한 줄로 남기고
+/// 비운다. 끊김 기준(0.2초)과 밖의 규칙을 이 기록으로 나중에 정한다.
+#[derive(Debug, Default)]
+struct Probe {
+    /// 마지막으로 보낸 핑의 번호와 때
+    ping: Option<(u64, Instant)>,
+    /// 그 핑의 왕복 시간 (답이 왔으면)
+    rtt: Option<Duration>,
+    /// 이 창 동안 받은 허용 신호(누름) 수
+    enables: u32,
+    /// 이 창 동안 허용 신호 사이의 가장 긴 간격 (누름 뒤의 뗌까지)
+    enable_gap: Option<Duration>,
+    /// 마지막으로 받은 누름 (뗌을 받으면 지운다: 뗀 뒤의 조용함은 간격이 아니다)
+    last_enable: Option<Instant>,
+}
+
+/// 창 하나의 줄.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Window {
+    rtt: Option<Duration>,
+    enables: u32,
+    enable_gap: Option<Duration>,
+}
+
+impl Probe {
+    /// 허용 신호 하나를 받았다.
+    fn enable(&mut self, held: bool, now: Instant) {
+        if let Some(last) = self.last_enable {
+            let gap = now.saturating_duration_since(last);
+            self.enable_gap = Some(self.enable_gap.map_or(gap, |known| known.max(gap)));
+        }
+        self.last_enable = held.then_some(now);
+        if held {
+            self.enables += 1;
+        }
+    }
+
+    /// 핑의 답(퐁)이 왔다: 보낸 핑의 번호와 같으면 왕복 시간이다 (늦게 온 지난 답은 버린다).
+    fn pong(&mut self, payload: &[u8], now: Instant) {
+        if let Some((number, sent)) = self.ping
+            && payload == number.to_be_bytes()
+        {
+            self.rtt = Some(now.saturating_duration_since(sent));
+        }
+    }
+
+    /// 핑을 보낸다: 지난 창이 있으면 그 줄을 내고 비운다.
+    fn turn(&mut self, number: u64, now: Instant) -> Option<Window> {
+        let window = self.ping.map(|_| Window {
+            rtt: self.rtt,
+            enables: self.enables,
+            enable_gap: self.enable_gap,
+        });
+        self.ping = Some((number, now));
+        self.rtt = None;
+        self.enables = 0;
+        self.enable_gap = None;
+        window
+    }
+}
+
+fn lock_probe(probe: &Mutex<Probe>) -> MutexGuard<'_, Probe> {
+    probe.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Default)]
@@ -532,6 +603,7 @@ impl Hub {
         outbox: tmpsc::Sender<Out>,
         closing: watch::Sender<Option<Closing>>,
         rate: Arc<AtomicU64>,
+        probe: Arc<Mutex<Probe>>,
     ) -> Option<u64> {
         let mut sessions = self.lock();
         if sessions.closing {
@@ -546,9 +618,34 @@ impl Hub {
                 outbox: Some(outbox),
                 rate,
                 closing,
+                probe,
             },
         );
         Some(session)
+    }
+
+    /// 핑 하나의 창을 기록에 남긴다 (사람 쪽 손님만, 0048의 8).
+    fn record_latency(&self, session: u64, window: Window) {
+        let Some(client) = self
+            .lock()
+            .open
+            .get(&session)
+            .and_then(|open| open.client.clone())
+        else {
+            return;
+        };
+        if !crate::arm::human_side(client.kind) {
+            return;
+        }
+        let ms = |d: Duration| round(d.as_secs_f64() * 1e3, 1e-3);
+        self.record(|log_ns| Entry::Latency {
+            log_ns,
+            session,
+            client,
+            rtt_ms: window.rtt.map(ms),
+            enables: window.enables,
+            enable_gap_ms: window.enable_gap.map(ms),
+        });
     }
 
     fn closing(&self) -> bool {
@@ -696,11 +793,17 @@ impl Hub {
             }
         };
         let id = envelope.id;
-        let client = self
+        let Some((client, probe)) = self
             .lock()
             .open
             .get(&session)
-            .and_then(|open| open.client.clone());
+            .map(|open| (open.client.clone(), Arc::clone(&open.probe)))
+        else {
+            return;
+        };
+        if let ToController::Enable(Enable { held }) = &envelope.msg {
+            lock_probe(&probe).enable(*held, Instant::now());
+        }
         match (client, envelope.msg) {
             (None, ToController::Hello(hello)) => self.hello(session, peer, id, hello),
             (None, _) => self.answer(
@@ -714,6 +817,16 @@ impl Hub {
             (Some(_), ToController::Subscribe(Subscribe { state_hz })) => {
                 self.subscribe(session, id, state_hz);
             }
+            // 실행 루프를 거치지 않고 바로 답한다: 답의 봉투 시각이 컨트롤러 시계다
+            (Some(_), ToController::Ping) => self.answer(
+                session,
+                id,
+                Reply {
+                    code: ReplyCode::Ok,
+                    detail: None,
+                    result: None,
+                },
+            ),
             (Some(client), command) => {
                 let request = Request {
                     client,
@@ -801,6 +914,7 @@ impl Hub {
                 collision_hash: info.collision_hash.clone(),
                 installation_hash: info.installation_hash.clone(),
                 poses: info.poses.clone(),
+                limits: Box::new(info.limits.clone()),
             }),
         };
         self.answer(session, id, welcome);
@@ -1033,10 +1147,22 @@ async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
     let (outbox, outbox_rx) = tmpsc::channel(OUTBOX);
     let (closing, mut closed) = watch::channel(None);
     let rate = Arc::new(AtomicU64::new(0f64.to_bits()));
-    let Some(session) = hub.open(outbox, closing.clone(), Arc::clone(&rate)) else {
+    let probe = Arc::new(Mutex::new(Probe::default()));
+    let Some(session) = hub.open(
+        outbox,
+        closing.clone(),
+        Arc::clone(&rate),
+        Arc::clone(&probe),
+    ) else {
         return;
     };
     hub.record_session(session, SessionChange::Opened { peer });
+    let pings = Pings {
+        every: hub.info.liveness / PINGS_PER_LIVENESS,
+        probe: Arc::clone(&probe),
+        hub: Arc::clone(&hub),
+        session,
+    };
     let writer = tokio::spawn(write(
         sink,
         outbox_rx,
@@ -1044,7 +1170,7 @@ async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
         rate,
         closing.subscribe(),
         hub.info.period,
-        hub.info.liveness / PINGS_PER_LIVENESS,
+        pings,
     ));
     let liveness = hub.info.liveness;
     // 손님 쪽에서 끝난 까닭 (컨트롤러가 닫았으면 그 까닭을 쓴다)
@@ -1087,7 +1213,10 @@ async fn connection(socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) {
             Ok(Some(Ok(Message::Binary(_)))) => {
                 hub.close_after(session, 1003, "글(JSON) 메시지만 받는다");
             }
-            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
+            Ok(Some(Ok(Message::Pong(payload)))) => {
+                lock_probe(&probe).pong(&payload, Instant::now());
+            }
+            Ok(Some(Ok(Message::Ping(_)))) => {}
         }
     }
     let reason = match &*closed.borrow() {
@@ -1151,7 +1280,16 @@ fn state_text(frame: &StateFrame, seq: u64) -> String {
     )
 }
 
-/// 보내는 작업: 답과 이벤트를 차례대로, 상태는 고른 주기로 가장 새것을, 핑은 `ping_every`마다 보낸다.
+/// 핑: 간격, 왕복 시간을 재는 곳, 창마다 기록할 곳.
+struct Pings {
+    every: Duration,
+    probe: Arc<Mutex<Probe>>,
+    hub: Arc<Hub>,
+    session: u64,
+}
+
+/// 보내는 작업: 답과 이벤트를 차례대로, 상태는 고른 주기로 가장 새것을, 핑은 `pings.every`마다 보낸다. 핑에는
+/// 번호를 실어 답(퐁)으로 왕복 시간을 재고, 보낼 때마다 지난 창을 기록에 남긴다 ([`Probe`]).
 async fn write(
     mut sink: Sink,
     mut outbox: tmpsc::Receiver<Out>,
@@ -1159,11 +1297,12 @@ async fn write(
     rate: Arc<AtomicU64>,
     mut closing: watch::Receiver<Option<Closing>>,
     period: f64,
-    ping_every: Duration,
+    pings: Pings,
 ) {
     let mut seq = 0u64;
-    let mut ping = tokio::time::interval(ping_every);
+    let mut ping = tokio::time::interval(pings.every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ping_number = 0u64;
     let mut last_state: Option<Instant> = None;
     let mut states_open = true;
     let mut closing_open = true;
@@ -1224,7 +1363,13 @@ async fn write(
                 }
             }
             _ = ping.tick() => {
-                if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                ping_number += 1;
+                let window = lock_probe(&pings.probe).turn(ping_number, Instant::now());
+                if let Some(window) = window {
+                    pings.hub.record_latency(pings.session, window);
+                }
+                let payload = Bytes::copy_from_slice(&ping_number.to_be_bytes());
+                if sink.send(Message::Ping(payload)).await.is_err() {
                     return;
                 }
             }
@@ -1271,6 +1416,7 @@ fn jog_of(status: &JogStatus) -> ApiJog {
         },
         input: None,
         note: None,
+        near: None,
     }
 }
 
@@ -1351,6 +1497,12 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
                 .as_ref()
                 .filter(|reason| matches!(reason.kind, ReasonKind::JogStopped | ReasonKind::Seated))
                 .map(|reason| reason.detail.clone()),
+            near: view.jog_near.as_ref().map(|near| ApiNear {
+                part: near.part.clone(),
+                other: near.other.clone(),
+                distance_mm: round(f64::from(near.distance), 0.1),
+                scale: round(near.scale, 0.01),
+            }),
             ..jog_of(&view.jog)
         },
         tool: view.tool.clone(),
@@ -1427,6 +1579,14 @@ mod tests {
             collision_hash: "c0111510".to_owned(),
             installation_hash: "1a2b3c4d".to_owned(),
             poses: vec!["home".to_owned(), "rest".to_owned()],
+            limits: crate::service::limits(
+                &crate::settings::Settings::parse(&format!(
+                    "{}{}",
+                    crate::settings::TEST_J3,
+                    crate::settings::TEST_GRIPPER
+                ))
+                .unwrap(),
+            ),
             period: 0.01,
             liveness: QUIET,
         }
@@ -1892,6 +2052,17 @@ mod tests {
             assert_eq!(welcome.collision_hash, "c0111510");
             assert_eq!(welcome.installation_hash, "1a2b3c4d");
             assert_eq!(welcome.poses, ["home", "rest"]);
+            // 한계와 단의 값은 로봇 설정의 것 (mm, °)
+            let limits = welcome.limits.as_ref().unwrap();
+            assert_eq!(limits.temp_warn_c, 50.0);
+            assert_eq!(limits.temp_rest_c, 55.0);
+            assert_eq!(limits.jog_speeds.normal.linear_mm_s, 30.0);
+            assert_eq!(limits.jog_speeds.fast.joint_deg_s, 20.0);
+            assert_eq!(limits.jog_steps.small.joint_deg, 0.1);
+            assert_eq!(limits.gripper_max_width_mm, Some(60.0));
+            // 핑은 실행 루프를 거치지 않고 바로 답한다
+            let (_, pong) = robot.request(ToController::Ping).await.unwrap();
+            assert_eq!(pong.code, ReplyCode::Ok);
             // 게임패드와 순서 파일은 컨트롤러 안의 손님이다
             match Robot::connect(&url, ClientKind::Gamepad, "패드").await {
                 Err(ClientError::Refused { code, detail }) => {
@@ -1934,12 +2105,89 @@ mod tests {
         });
         stop.store(true, Ordering::Relaxed);
         let seen = fake.join().unwrap();
-        // 인사, 거절, 인사 전의 명령은 동작 층에 가지 않는다
+        // 인사, 핑, 거절, 인사 전의 명령은 동작 층에 가지 않는다
         assert!(
             !seen.iter().any(|m| matches!(m, Inbound::Command(_))),
             "{seen:?}"
         );
         server.join().unwrap().unwrap();
+    }
+
+    /// 사람 쪽 연결은 핑마다 왕복 시간과 그동안 받은 허용 신호 수, 신호 사이의 가장 긴 간격을 기록에 한 줄 남긴다
+    /// (0048의 8의 `/api/latency`). 로봇 모듈은 남기지 않는다.
+    #[test]
+    fn human_connections_leave_their_round_trip_and_enable_gaps() {
+        let (records, entries) = Records::channel();
+        let (side, url, server) = start_with(Some(records));
+        let stop = Arc::new(AtomicBool::new(false));
+        let fake = echo(side, Arc::clone(&stop));
+        runtime().block_on(async {
+            let person = Robot::connect(&url, ClientKind::Pendant, "폰")
+                .await
+                .unwrap();
+            let module = Robot::connect(&url, ClientKind::RobotModule, "응용")
+                .await
+                .unwrap();
+            let held = person.press_enable();
+            tokio::time::sleep(QUIET).await;
+            held.release();
+            tokio::time::sleep(QUIET / 2).await;
+            module.close().await;
+            person.close().await;
+        });
+        stop.store(true, Ordering::Relaxed);
+        fake.join().unwrap();
+        server.join().unwrap().unwrap();
+        let lines: Vec<(Client, Option<f64>, u32, Option<f64>)> = entries
+            .try_iter()
+            .filter_map(|entry| match entry {
+                Entry::Latency {
+                    client,
+                    rtt_ms,
+                    enables,
+                    enable_gap_ms,
+                    ..
+                } => Some((client, rtt_ms, enables, enable_gap_ms)),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.len() >= 3, "핑(80 ms)마다 한 줄: {lines:?}");
+        assert!(
+            lines.iter().all(|line| line.0.kind == ClientKind::Pendant),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.1.is_some()), "{lines:?}");
+        let enables: u32 = lines.iter().map(|line| line.2).sum();
+        assert!(enables >= 4, "50 ms마다 보낸 허용 신호를 센다: {lines:?}");
+        let gap = lines.iter().filter_map(|line| line.3).fold(0.0, f64::max);
+        assert!(gap >= 30.0, "신호 사이 간격 (50 ms 둘레): {lines:?}");
+    }
+
+    /// 핑 창: 번호가 맞는 답만 왕복 시간이고, 뗀 뒤의 조용함은 간격이 아니며, 창을 넘기면 비운다.
+    #[test]
+    fn a_probe_window_counts_only_what_belongs_to_it() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut probe = Probe::default();
+        assert_eq!(probe.turn(1, at(0)), None, "첫 핑 앞에는 창이 없다");
+        probe.pong(&7u64.to_be_bytes(), at(5));
+        probe.pong(&1u64.to_be_bytes(), at(12));
+        probe.enable(true, at(100));
+        probe.enable(true, at(150));
+        probe.enable(true, at(230));
+        probe.enable(false, at(240));
+        // 뗀 뒤 다시 누르기까지는 간격이 아니다
+        probe.enable(true, at(900));
+        let window = probe.turn(2, at(1000)).unwrap();
+        assert_eq!(window.rtt, Some(Duration::from_millis(12)));
+        assert_eq!(window.enables, 4);
+        assert_eq!(window.enable_gap, Some(Duration::from_millis(80)));
+        // 답이 오지 않은 창
+        probe.enable(true, at(1300));
+        let quiet = probe.turn(3, at(2000)).unwrap();
+        assert_eq!(quiet.rtt, None);
+        assert_eq!(quiet.enables, 1);
+        assert_eq!(quiet.enable_gap, Some(Duration::from_millis(400)));
     }
 
     #[test]
@@ -2024,6 +2272,8 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         fake.join().unwrap();
         server.join().unwrap().unwrap();
+        // 핑마다 남는 왕복 시간 줄은 때에 따라 끼어든다 (따로 본다)
+        found.retain(|entry| !matches!(entry, Entry::Latency { .. }));
         let kinds: Vec<String> = found
             .iter()
             .map(|entry| match entry {
@@ -2063,7 +2313,8 @@ mod tests {
                 | Entry::Received { log_ns, .. }
                 | Entry::Replied { log_ns, .. }
                 | Entry::Event { log_ns, .. }
-                | Entry::Note { log_ns, .. } => *log_ns,
+                | Entry::Note { log_ns, .. }
+                | Entry::Latency { log_ns, .. } => *log_ns,
                 Entry::Tick(tick) => tick.log_ns,
                 Entry::Segment(segment) => segment.log_ns,
             })
@@ -2141,6 +2392,7 @@ mod tests {
                 step: jog::StepSize::Small,
             },
             jog_input: None,
+            jog_near: None,
             tool: "평행 그리퍼".to_owned(),
             reason: None,
             enable: None,

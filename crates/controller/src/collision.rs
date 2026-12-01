@@ -498,6 +498,25 @@ impl Model {
         &self.parts[index].name
     }
 
+    /// 짝의 이름 둘: 움직이는 팔의 부품이 앞이다. 안전 평면은 그 이름("책상")이다 (조그 칸의 가까운 짝, 0048의 4).
+    pub fn pair_names(&self, contact: &Contact) -> (String, String) {
+        match *contact {
+            Contact::Parts(a, b) => {
+                // 베이스 쪽(링크 0)은 움직이지 않는다
+                let (moving, other) = if self.parts[a].link == 0 {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                (
+                    self.parts[moving].name.clone(),
+                    self.parts[other].name.clone(),
+                )
+            }
+            Contact::Plane(a, p) => (self.parts[a].name.clone(), self.planes[p].name.clone()),
+        }
+    }
+
     /// 사람이 볼 짝: "위팔/위팔 ↔ 책상 (2.1 mm)".
     pub fn describe(&self, nearest: &Nearest) -> String {
         let what = match nearest.contact {

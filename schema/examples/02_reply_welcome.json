@@ -20,7 +20,47 @@
         "home",
         "rest",
         "rest_above"
-      ]
+      ],
+      "limits": {
+        "temp_warn_c": 45.0,
+        "temp_rest_c": 50.0,
+        "voltage_warn_v": 11.0,
+        "jog_speeds": {
+          "slow": {
+            "linear_mm_s": 10.0,
+            "rotation_deg_s": 5.0,
+            "joint_deg_s": 5.0
+          },
+          "normal": {
+            "linear_mm_s": 30.0,
+            "rotation_deg_s": 15.0,
+            "joint_deg_s": 10.0
+          },
+          "fast": {
+            "linear_mm_s": 60.0,
+            "rotation_deg_s": 30.0,
+            "joint_deg_s": 20.0
+          }
+        },
+        "jog_steps": {
+          "small": {
+            "linear_mm": 0.5,
+            "rotation_deg": 0.5,
+            "joint_deg": 0.1
+          },
+          "medium": {
+            "linear_mm": 2.0,
+            "rotation_deg": 2.0,
+            "joint_deg": 0.5
+          },
+          "large": {
+            "linear_mm": 10.0,
+            "rotation_deg": 5.0,
+            "joint_deg": 2.0
+          }
+        },
+        "gripper_max_width_mm": 60.0
+      }
     }
   }
 }

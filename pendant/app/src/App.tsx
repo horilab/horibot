@@ -1,4 +1,4 @@
-// 펜던트 앱 (0048): 연결, 상태 저장, 허용 신호를 하나씩 두고 배치를 고른다.
+// 펜던트 앱 (0048): 연결, 상태 저장, 허용 신호, 조그 입력을 하나씩 두고 배치를 고른다.
 
 import { useEffect, useMemo } from "react";
 
@@ -6,6 +6,7 @@ import { Alarm } from "./hold/alarm";
 import { buzz } from "./hold/haptics";
 import { useEnableSignal } from "./hold/useEnableSignal";
 import { keepScreenOn } from "./hold/wakeLock";
+import { useJog } from "./jog/useJog";
 import { Link, apiUrl } from "./link/link";
 import { Narrow, Wide } from "./screens/layout";
 import { useWide } from "./screens/useWide";
@@ -29,6 +30,7 @@ export function App() {
           welcome: update.welcome,
           state: update.state,
           event: update.event,
+          latency: update.latency,
         },
       ),
     [],
@@ -72,10 +74,11 @@ export function App() {
   }, [link]);
 
   const signal = useEnableSignal(link);
+  const jog = useJog(link);
   const wide = useWide();
   return wide ? (
-    <Wide commander={link} signal={signal} />
+    <Wide commander={link} signal={signal} jog={jog} />
   ) : (
-    <Narrow commander={link} signal={signal} />
+    <Narrow commander={link} signal={signal} jog={jog} />
   );
 }

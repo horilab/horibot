@@ -46,7 +46,9 @@ export type ToControllerEnvelope1 =
   | ClearQueueMsg
   | SetSpeedMsg
   | JogMsg
-  | JogStepMsg;
+  | JogStepMsg
+  | PingMsg
+  | NotePoseMsg;
 /**
  * 모드 (0023의 3).
  */
@@ -138,6 +140,7 @@ export type Event =
   | FaultEvent
   | PausedEvent
   | RefusedEvent
+  | NotedEvent
   | RecoveredEvent
   | ControlChangedEvent
   | ModeChangedEvent
@@ -521,6 +524,20 @@ export interface JogStep {
   size: "small" | "medium" | "large";
 }
 /**
+ * 핑: 번호를 주면 API 서버가 바로 답한다. 답의 봉투 `t`가 컨트롤러 시계라서, 화면이 왕복 시간과 컨트롤러 시계를
+ * 어림한다 (0048의 8)
+ */
+export interface PingMsg {
+  type: "ping";
+}
+/**
+ * 자세 적어 두기: 지금 관절 각과 끝점을 기록에 남기고 적어 둠 이벤트로 알린다 (0048의 4). 움직이지 않으므로
+ * 조종권 없이 받는다. 관절 각을 다 읽지 못했으면 받지 않는다
+ */
+export interface NotePoseMsg {
+  type: "note_pose";
+}
+/**
  * 명령의 답: 봉투의 `id`가 명령의 번호다
  */
 export interface ReplyMsg {
@@ -587,6 +604,80 @@ export interface Welcome {
    * 이름 붙은 자세
    */
   poses: string[];
+  limits: Limits;
+}
+/**
+ * 한계와 단의 값: 화면이 색과 조그 단의 값을 그린다 (로봇 설정, 0048의 8)
+ */
+export interface Limits {
+  /**
+   * 서보 온도가 이 이상이면 알린다 [°C]
+   */
+  temp_warn_c: number;
+  /**
+   * 서보 온도가 이 이상이면 서서 식힌다 [°C] (보호 정지)
+   */
+  temp_rest_c: number;
+  /**
+   * 서보 전압이 이보다 낮으면 알린다 [V]
+   */
+  voltage_warn_v: number;
+  jog_speeds: JogSpeeds;
+  jog_steps: JogSteps;
+  /**
+   * 그리퍼를 다 벌린 열림 폭 [mm] (닫으면 0). 그리퍼가 없는 도구면 없다
+   */
+  gripper_max_width_mm?: number | null;
+}
+/**
+ * 이동(연속 조그)의 빠르기 단마다 값
+ */
+export interface JogSpeeds {
+  slow: SpeedLevel;
+  normal: SpeedLevel;
+  fast: SpeedLevel;
+}
+/**
+ * 이동의 빠르기 단 하나.
+ */
+export interface SpeedLevel {
+  /**
+   * 직교 조그의 옮기기 [mm/s]
+   */
+  linear_mm_s: number;
+  /**
+   * 직교 조그의 돌리기 [°/s]
+   */
+  rotation_deg_s: number;
+  /**
+   * 관절 조그 [°/s]
+   */
+  joint_deg_s: number;
+}
+/**
+ * 정밀(걸음 조그)의 걸음 단마다 값
+ */
+export interface JogSteps {
+  small: StepLevel;
+  medium: StepLevel;
+  large: StepLevel;
+}
+/**
+ * 정밀의 걸음 단 하나: 한 걸음의 크기.
+ */
+export interface StepLevel {
+  /**
+   * 직교 조그의 옮기기 [mm]
+   */
+  linear_mm: number;
+  /**
+   * 직교 조그의 돌리기 [°]
+   */
+  rotation_deg: number;
+  /**
+   * 관절 조그 [°]
+   */
+  joint_deg: number;
 }
 /**
  * 상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
@@ -834,6 +925,31 @@ export interface JogStatus {
    * 섰거나 받지 않은 까닭 (사람이 읽는 글)
    */
   note?: string | null;
+  /**
+   * 가장 가까운 짝: 조그 중에 부딪힘 지킴이가 느려지기 시작하는 창 안에 든 짝이 있을 때만 있다 (0048의 4)
+   */
+  near?: Near | null;
+}
+/**
+ * 조그 중 가장 가까운 짝 (0043의 5, 0048의 4): 화면이 "그리퍼 ↔ 책상 24 mm"처럼 보인다.
+ */
+export interface Near {
+  /**
+   * 팔의 부품 이름 (부딪힘 검사의 이름: "<묶음>/<부품>")
+   */
+  part: string;
+  /**
+   * 짝: 다른 부품 이름이나 안전 평면 이름 ("책상", "벽")
+   */
+  other: string;
+  /**
+   * 거리 [mm]
+   */
+  distance_mm: number;
+  /**
+   * 조그 빠르기에 곱하는 몫 (0 ~ 1): 다가가며 느려지면 1보다 작다
+   */
+  scale: number;
 }
 /**
  * 까닭 하나 (0048의 3): 화면의 까닭 카드가 보인다. 상태에 실려 와서 새로 고치거나 다른 기기로 열어도 같은 카드가
@@ -1068,16 +1184,65 @@ export interface Client2 {
   session?: number | null;
 }
 /**
- * 사람 확인으로 준비로 돌아왔다
+ * 적어 둠: 지금 자세를 기록에 남겼다 (펜던트의 "지금 자세 적어 두기", 0048의 4). 이 값을 설치 설정 파일의
+ * 자세에 옮겨 적는다
  */
-export interface RecoveredEvent {
-  kind: "recovered";
+export interface NotedEvent {
+  kind: "noted";
   by: Client3;
+  /**
+   * 관절 각 [°]: 토크가 켜졌으면 실행 루프가 따르는 목표(설치 설정의 자세와 같은 값), 꺼졌으면 서보가 읽은 각
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  q_deg: [number, number, number, number, number, number];
+  tcp: Pose1;
 }
 /**
  * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
  */
 export interface Client3 {
+  kind: ClientKind;
+  /**
+   * 사람이 읽는 이름 (인사에서 준 이름)
+   */
+  name: string;
+  /**
+   * 연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+   */
+  session?: number | null;
+}
+/**
+ * 자세: 베이스 좌표계에서 본 자리와 방향.
+ */
+export interface Pose1 {
+  /**
+   * 자리 [mm]
+   *
+   * @minItems 3
+   * @maxItems 3
+   */
+  xyz_mm: [number, number, number];
+  /**
+   * 방향: 단위 사원수 (x, y, z, w)
+   *
+   * @minItems 4
+   * @maxItems 4
+   */
+  quat_xyzw: [number, number, number, number];
+}
+/**
+ * 사람 확인으로 준비로 돌아왔다
+ */
+export interface RecoveredEvent {
+  kind: "recovered";
+  by: Client4;
+}
+/**
+ * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+ */
+export interface Client4 {
   kind: ClientKind;
   /**
    * 사람이 읽는 이름 (인사에서 준 이름)
@@ -1157,4 +1322,4 @@ export interface PowerOffEvent {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.6";
+export const API_VERSION = "0.7";

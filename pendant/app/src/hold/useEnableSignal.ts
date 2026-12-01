@@ -73,8 +73,8 @@ export function useEnableSignal(commander: Commander): EnableSignal {
   return signal;
 }
 
-/** 글을 쓰는 칸에서는 Space가 글자다 */
-function typingInto(target: EventTarget | null): boolean {
+/** 글을 쓰는 칸에서는 Space와 글자 키가 글자다 */
+export function typingInto(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
     (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA")

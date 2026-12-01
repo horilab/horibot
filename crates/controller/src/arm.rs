@@ -43,7 +43,7 @@ use crate::jog::{
     JogStatus, PadJog,
 };
 use crate::joints::{Caps, Joints, Servo, Snapshot};
-use crate::kinematics::{Pose, rotation};
+use crate::kinematics::{Pose, quaternion, rotation};
 use crate::motion::{Goal, Job, Leg, Outcome, Refused, Worker};
 use crate::plan::Planner;
 use crate::record::{self, SERVO_FIELDS};
@@ -149,6 +149,8 @@ pub struct View {
     pub jog: JogStatus,
     /// API 조그의 지금 입력 (축마다 -1 ~ 1). 조그 중이 아니면 없다
     pub jog_input: Option<[f64; 6]>,
+    /// 조그하며 본 가장 가까운 짝 (조그 칸, 0048의 4). 조그 중이 아니거나 창 안에 든 짝이 없으면 없다
+    pub jog_near: Option<jog::Near>,
     /// 달린 도구의 이름 (설치 설정)
     pub tool: String,
     /// 까닭 (0048의 3)
@@ -663,10 +665,13 @@ impl<B: ServoBus> Arm<B> {
             .zip(id)
             .map(|(session, id)| CommandRef { session, id });
         let answer = match command {
-            ToController::Hello(_) | ToController::Subscribe(_) => Some(reply(
-                ReplyCode::BadState,
-                "인사와 받을 상태는 API 서버가 받는다",
-            )),
+            ToController::Hello(_) | ToController::Subscribe(_) | ToController::Ping => {
+                Some(reply(
+                    ReplyCode::BadState,
+                    "인사, 받을 상태, 핑은 API 서버가 받는다",
+                ))
+            }
+            ToController::NotePose => Some(self.note_pose_by(&client)),
             ToController::TakeControl => Some(self.take_control(&client)),
             ToController::ReleaseControl => Some(self.release_control_by(&client)),
             ToController::Enable(Enable { held }) => {
@@ -982,6 +987,7 @@ impl<B: ServoBus> Arm<B> {
             } else {
                 None
             },
+            jog_near: self.jog.as_ref().and_then(JogSession::near).cloned(),
             tool: self.installation.tool.clone(),
             reason: self.reason.as_ref().map(|entry| entry.reason.clone()),
             enable: self.control.clone().filter(|_| self.enable_held()),
@@ -1964,6 +1970,37 @@ impl<B: ServoBus> Arm<B> {
         }
         self.drop_line("줄을 비웠다");
         ok()
+    }
+
+    /// 자세 적어 두기 (0048의 4): 움직이지 않으므로 조종권 없이 받는다. 토크가 켜졌으면 실행 루프의 목표(설치
+    /// 설정의 자세와 같은 값), 꺼졌으면 서보가 읽은 각이다 (손으로 옮겨 둔 자세도 적는다).
+    fn note_pose_by(&mut self, client: &Client) -> Reply {
+        let q = self.view().targets;
+        if q.iter().any(|v| !v.is_finite()) {
+            return reply(
+                ReplyCode::BadState,
+                "관절 각을 다 읽지 못해 적어 두지 않았다 (서보 전원?)",
+            );
+        }
+        self.noted(client.clone(), q);
+        ok()
+    }
+
+    /// 적어 둔 자세를 기록의 글과 적어 둠 이벤트로 낸다.
+    fn noted(&mut self, by: Client, q: [f64; 6]) {
+        let tool = self.settings.kinematics.tool_pose(&q);
+        self.outputs
+            .notes
+            .push(jog::mark_text(&self.settings.kinematics, &q, &by.name));
+        let round = |value: f64, step: f64| (value / step).round() * step;
+        self.outputs.events.push(Event::Noted {
+            by,
+            q_deg: q.map(|v| round(v.to_degrees(), 1e-4)),
+            tcp: horibot_api::Pose {
+                xyz_mm: tool.position.map(|v| round(v * 1e3, 1e-3)),
+                quat_xyzw: quaternion(&tool.rotation).map(|v| round(v, 1e-7)),
+            },
+        });
     }
 
     fn speed_by(&mut self, client: &Client, percent: f64) -> Reply {
@@ -3592,6 +3629,60 @@ mod tests {
         // 꺼짐에서는 쓰지 않는다
         rig.ticks(20);
         assert!(!rig.torque(2));
+    }
+
+    /// 적어 둔 자세 (이벤트): 손님, 관절 각 [°], 끝점 [mm]
+    fn noted(rig: &Rig) -> Vec<(Client, [f64; 6], [f64; 3])> {
+        rig.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Noted { by, q_deg, tcp } => Some((by.clone(), *q_deg, tcp.xyz_mm)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 자세 적어 두기는 움직이지 않아 조종권 없이 받고, 적어 둠 이벤트로 모두에게 알린다 (0048의 4): 꺼짐에서는
+    /// 서보가 읽은 각, 준비에서는 실행 루프의 목표다. 끝점은 도구를 단 기구학의 값이다.
+    #[test]
+    fn noting_the_pose_needs_no_control_and_tells_everyone() {
+        let mut rig = rig();
+        let who = pendant();
+        rig.send(&who, 1, ToController::NotePose);
+        assert_eq!(rig.code(3, 1), ReplyCode::Ok);
+        let off = noted(&rig);
+        assert_eq!(off.len(), 1, "{:?}", rig.events);
+        assert_eq!(off[0].0, who);
+        assert!(
+            off[0].1.iter().zip(REST).all(|(a, b)| (a - b).abs() < 0.1),
+            "{:?}",
+            off[0].1
+        );
+        // 다른 손님이 조종하는 준비에서도 받는다
+        rig.wake(&tool());
+        rig.events.clear();
+        rig.send(&who, 2, ToController::NotePose);
+        assert_eq!(rig.code(3, 2), ReplyCode::Ok);
+        let ready = noted(&rig);
+        assert_eq!(ready.len(), 1, "{:?}", rig.events);
+        assert!(
+            ready[0]
+                .1
+                .iter()
+                .zip(HOME)
+                .all(|(a, b)| (a - b).abs() < 1e-3),
+            "{:?}",
+            ready[0].1
+        );
+        let tcp = settings().kinematics.tool_pose(&HOME.map(f64::to_radians));
+        for k in 0..3 {
+            assert!(
+                (ready[0].2[k] - tcp.position[k] * 1e3).abs() < 1e-2,
+                "{:?}",
+                ready[0].2
+            );
+        }
+        assert_eq!(rig.arm.control().map(|c| c.kind), Some(ClientKind::Tool));
     }
 
     #[test]

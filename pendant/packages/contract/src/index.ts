@@ -1,7 +1,7 @@
 // 데이터 약속 (0048의 9): 컨트롤러 API의 타입(정의 파일에서 뽑은 api.ts)과, 그 타입에서 꺼낸 이름들.
 // 실행 코드 없이 타입과 판만 있다.
 
-import type { FromControllerEnvelope, State, ToControllerEnvelope1 } from "./api";
+import type { FromControllerEnvelope, JogStatus, State, ToControllerEnvelope1 } from "./api";
 
 export * from "./api";
 
@@ -9,6 +9,10 @@ export * from "./api";
 export type Safety = State["safety"];
 /** 움직임 */
 export type Motion = State["motion"];
+/** 이동의 빠르기 단 */
+export type JogSpeed = JogStatus["speed"];
+/** 정밀의 걸음 단 */
+export type StepSize = JogStatus["step"];
 /** 손님이 보내는 메시지 하나 (봉투 안의 종류와 내용) */
 export type Command = ToControllerEnvelope1;
 /** 손님이 보내는 메시지 종류 */

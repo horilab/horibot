@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, ClientKind, CommandRef, Enable, Envelope, Event, FromController,
-    Hello, Reply, ReplyCode, State, Subscribe, ToController,
+    Hello, Limits, Reply, ReplyCode, State, Subscribe, ToController,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -78,6 +78,8 @@ pub struct Welcome {
     pub installation_hash: String,
     /// 이름 붙은 자세
     pub poses: Vec<String>,
+    /// 한계와 단의 값 (로봇 설정). 인사 전에는 없다
+    pub limits: Option<Limits>,
 }
 
 /// 클라이언트의 오류.
@@ -223,6 +225,7 @@ impl Robot {
                 collision_hash: String::new(),
                 installation_hash: String::new(),
                 poses: Vec::new(),
+                limits: None,
             },
             outbox,
             pending,
@@ -252,6 +255,7 @@ impl Robot {
             collision_hash,
             installation_hash,
             poses,
+            limits,
         }) = reply.result
         else {
             return Err(Error::Protocol("인사의 답에 로봇 정보가 없다".to_owned()));
@@ -267,6 +271,7 @@ impl Robot {
             collision_hash,
             installation_hash,
             poses,
+            limits: Some(*limits),
         };
         Ok(robot)
     }

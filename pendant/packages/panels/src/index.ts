@@ -3,15 +3,32 @@
 // 같은 색 변수가 있어야 한다 (앱의 index.css).
 
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
+export { GripperGauge, type GripperGaugeProps } from "./GripperGauge";
 export { HoldButton, type HoldButtonProps } from "./HoldButton";
+export { JointTable, type JointTableProps } from "./JointTable";
 export {
+  GRIP_LABEL,
+  JOG_FRAME_LABEL,
+  JOG_KIND_LABEL,
+  JOG_MODE_LABEL,
   MODE_LABEL,
   PHASE_LABEL,
   REASON_TITLE,
   REASON_TONE,
+  SLOW_RTT_MS,
+  SPEEDS,
+  SPEED_LABEL,
+  STEPS,
+  STEP_LABEL,
   clientLabel,
+  decimal,
+  jogRows,
   jointLabel,
+  levelText,
+  poseLabel,
   statusPill,
+  temperatureTone,
+  type JogRow,
   type Tone,
 } from "./labels";
 export { ReasonCard, type ReasonCardProps } from "./ReasonCard";

@@ -917,6 +917,15 @@ fn describe(event: &Event) -> String {
         Event::Refused { by, input, detail } => {
             format!("받지 않음 ({input}, {}): {detail}", by.name)
         }
+        Event::Noted { by, q_deg, tcp } => {
+            let angles: Vec<String> = q_deg.iter().map(|a| format!("{a:.1}")).collect();
+            let [x, y, z] = tcp.xyz_mm;
+            format!(
+                "자세를 적어 두었다 ({}): J1~J6 {} ° | 끝점 x {x:.1}, y {y:.1}, z {z:.1} mm",
+                by.name,
+                angles.join(" ")
+            )
+        }
     }
 }
 

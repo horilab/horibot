@@ -209,9 +209,12 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// 인증서 파일을 지켜본다: 곧바로 한 번 읽고, 그 뒤로는 `every`마다 파일의 바뀐 때와 크기를 보고 달라졌으면 다시
-/// 읽는다. 읽으면 `current`를 바꾸고 `report`로 기간을 알린다. 읽지 못하면 쓰던 것을 그대로 쓰고, 쓰던 것이 없을
-/// 때만 까닭을 알린다 (같은 까닭은 한 번만 남긴다). `done`이 서면 돌아온다.
+/// 인증서 파일을 지켜본다: 처음 불렸을 때 기다리지 않고 한 번 읽고, 그 뒤로는 `every`마다 파일의 바뀐 때와 크기를
+/// 보고 달라졌으면 다시 읽는다. 읽으면 `current`를 바꾸고 `report`로 기간을 알린다. 읽지 못하면 쓰던 것을 그대로
+/// 쓰고, 쓰던 것이 없을 때만 까닭을 알린다 (같은 까닭은 한 번만 남긴다). `done`이 서면 돌아온다.
+///
+/// 첫 읽기를 타이머 앞에 둔다: tokio의 interval은 첫 박자도 실행기의 시계가 한 번 돈 뒤에 올 수 있어서, 뜨자마자 온
+/// 연결이 인증서 없이 받혀 닫혔다 (2026-12-01 시험이 세 번에 한 번 걸렸다).
 pub async fn watch_file(
     path: PathBuf,
     every: Duration,
@@ -219,15 +222,17 @@ pub async fn watch_file(
     report: impl Fn(Standing),
     mut done: watch::Receiver<bool>,
 ) {
-    let mut tick = tokio::time::interval(every);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut seen = None;
     let mut last_error = None;
+    let mut first = true;
     loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            () = stopped(&mut done) => return,
+        if !first {
+            tokio::select! {
+                () = tokio::time::sleep(every) => {}
+                () = stopped(&mut done) => return,
+            }
         }
+        first = false;
         let now = stamp(&path);
         if now.is_some() && now == seen {
             continue;

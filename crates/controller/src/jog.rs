@@ -649,6 +649,21 @@ pub struct Watch {
     /// 지금 자세에서 가장 가까운 거리 [mm] (창 밖이면 창)
     pub distance: f32,
     pub approaching: bool,
+    /// 조그 칸에 보일 가장 가까운 짝: 느려지기 시작하는 창 안에 든 것 (팔 자기 부품끼리는 [`SELF_WINDOW_MM`] 안)
+    pub near: Option<Near>,
+}
+
+/// 조그 칸에 보일 가장 가까운 짝 (0048의 4: "그리퍼 ↔ 책상 24 mm").
+#[derive(Debug, Clone, PartialEq)]
+pub struct Near {
+    /// 팔의 부품 이름
+    pub part: String,
+    /// 짝: 다른 부품 이름이나 안전 평면 이름
+    pub other: String,
+    /// [mm]
+    pub distance: f32,
+    /// 조그 속도에 곱하는 몫 ([`Watch::scale`])
+    pub scale: f64,
 }
 
 /// 지금 자세 `q`에서 관절 속도 `qd`로 반응 시간만큼 더 가고 가속 한계로 서는 길 위의 자세들이 여유 안에 드는지,
@@ -670,12 +685,33 @@ pub fn assess(
     let window = window.max(WINDOW_MM);
     let now = model.all_within(q, window);
     let nearest = now.iter().map(|(_, d)| *d).fold(window, f32::min);
+    // 보일 짝은 느려지는 짝과 같은 창으로 고른다: 늘 10 ~ 15 mm인 손목 안의 짝이 책상을 가리지 않게
+    let near = now
+        .iter()
+        .filter(|(contact, d)| {
+            *d < if model.is_self(contact) {
+                SELF_WINDOW_MM
+            } else {
+                window
+            }
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(contact, d)| {
+            let (part, other) = model.pair_names(contact);
+            Near {
+                part,
+                other,
+                distance: *d,
+                scale: 1.0,
+            }
+        });
     let mut watch = Watch {
         seq,
         stop: None,
         scale: 1.0,
         distance: nearest,
         approaching: false,
+        near,
     };
     if qd.iter().all(|v| *v == 0.0) {
         return watch;
@@ -716,6 +752,9 @@ pub fn assess(
     }
     if let Some(share) = closing {
         watch.scale = share.clamp(SLOWEST, 1.0);
+    }
+    if let Some(near) = &mut watch.near {
+        near.scale = watch.scale;
     }
     watch
 }
@@ -1053,6 +1092,8 @@ pub struct JogSession {
     pending: Option<Command>,
     /// RT로 그리퍼를 움직이는 중: 쥐는 중이면 참, 펴는 중이면 거짓 (끝나면 알린다)
     gripping: Option<bool>,
+    /// 이번 박자에 조그하며 본 가장 가까운 짝 (조그 칸에 보인다). 조그하지 않는 박자에는 없다
+    near: Option<Near>,
 }
 
 /// 기록할 입력의 지난 상태 ([`JogSession::note_inputs`]).
@@ -1094,7 +1135,13 @@ impl JogSession {
             seen: None,
             pending: None,
             gripping: None,
+            near: None,
         }
+    }
+
+    /// 조그하며 본 가장 가까운 짝 (조그 칸, 0048의 4). 조그하지 않거나 창 안에 든 짝이 없으면 없다.
+    pub fn near(&self) -> Option<&Near> {
+        self.near.as_ref()
     }
 
     /// 기록에만 남길 것 (버튼 누름, LT를 쥠과 놓음, 다른 버튼, 떨림)을 가져간다.
@@ -1235,6 +1282,7 @@ impl JogSession {
         now: f64,
         input: JogInput,
     ) -> JogOutcome {
+        self.near = None;
         let targets = run.targets();
         if targets.len() < 6 {
             return JogOutcome::Stop("조그에는 팔 관절 여섯을 다 켠다".to_owned());
@@ -1277,7 +1325,7 @@ impl JogSession {
             console.say(&format!("조그: {}", status.describe()));
         }
         if update.mark {
-            console.say(&mark_text(&kit.kinematics, &q));
+            console.say(&mark_text(&kit.kinematics, &q, "A"));
         }
         if update.grip {
             self.toggle_gripper(run, console);
@@ -1488,6 +1536,7 @@ impl JogSession {
             self.last_seq = kit.guard.watch(&ahead, &qd, window);
         }
         let watch = kit.guard.latest().cloned();
+        self.near = watch.as_ref().and_then(|w| w.near.clone());
         if let Some(after) = self.guarded {
             match &watch {
                 Some(w) if w.seq > after && w.stop.is_none() => self.guarded = None,
@@ -1734,15 +1783,15 @@ fn same_pose(a: &[f64; 6], b: &[f64; 6]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-9)
 }
 
-/// A를 눌러 남기는 줄: 관절 각과 도구 끝점의 자리.
-pub fn mark_text(kinematics: &Kinematics, q: &[f64; 6]) -> String {
+/// 적어 둔 자세의 줄: 관절 각과 도구 끝점의 자리. `who`는 적게 한 것이다 (게임패드는 "A", 펜던트는 손님 이름).
+pub fn mark_text(kinematics: &Kinematics, q: &[f64; 6], who: &str) -> String {
     let angles: Vec<String> = q
         .iter()
         .map(|a| format!("{:.1}", a.to_degrees() + 0.0))
         .collect();
     let tcp = kinematics.tool_pose(q).position;
     format!(
-        "자세 (A): J1~J6 {} ° | 끝점 x {:.1}, y {:.1}, z {:.1} mm",
+        "자세 ({who}): J1~J6 {} ° | 끝점 x {:.1}, y {:.1}, z {:.1} mm",
         angles.join(" "),
         tcp[0] * 1e3,
         tcp[1] * 1e3,

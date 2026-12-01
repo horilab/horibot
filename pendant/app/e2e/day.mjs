@@ -3,8 +3,10 @@
 // 시뮬레이션 서버와 컨트롤러 서비스(`serve --sim --pendant`)를 띄우고, 헤드리스 크롬을 폰처럼(터치, 412 × 915) 열어
 // 화면을 손가락으로 누르며 하루의 앞부분을 돌린다:
 //   허용 없이는 일어나기가 눌리지 않는다 → 허용을 누른 채 다른 손가락으로 일어나기 → 가다 허용을 떼면 길 위에 서고
-//   까닭 카드가 뜬다 → 다시 누른 채 이어 가기 → 준비 → 정지를 누르면 까닭 카드 → 허용을 누른 채 쉬러 가기 → 꺼짐
-//   → 넓은 배치 → 컨트롤러가 꺼지면 끊김 띠. 그동안 한 번도 떨지 않는다 (떨림은 진짜 문제에만, 0048의 2).
+//   까닭 카드가 뜬다 → 다시 누른 채 이어 가기 → 준비 → 조그(누르는 동안 가고 떼면 선다, 정밀은 한 걸음) → 홈 자세로
+//   가기 → 자세 적어 두기 → 그리퍼 펴기와 잡기 → 관절 값 표 → 정지를 누르면 까닭 카드 → 넓은 배치에서 Space를
+//   누른 채 D로 조그, Esc로 정지 → 허용을 누른 채 쉬러 가기 → 꺼짐 → 넓은 배치 → 컨트롤러가 꺼지면 끊김 띠. 그동안
+//   한 번도 떨지 않는다 (떨림은 진짜 문제에만, 0048의 2).
 // 크롬은 개발자 도구 규약(CDP)으로 몰고, Node에 든 웹소켓과 fetch만 쓴다 (새 꾸러미가 없다).
 //
 // 쓰는 것: 레포의 .venv(`uv sync`), cargo, PC에 깔린 크롬이나 엣지, 만든 화면(`corepack pnpm e2e`가 먼저 만든다).
@@ -281,6 +283,26 @@ class Hands {
   }
 }
 
+/** 폰 크기 (세로) */
+function narrowScreen(cdp) {
+  return cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 412,
+    height: 915,
+    deviceScaleFactor: 2,
+    mobile: true,
+  });
+}
+
+/** PC 크기 */
+function wideScreen(cdp) {
+  return cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+}
+
 async function main() {
   if (!existsSync(join(DIST, "index.html")))
     throw new Error(`${DIST}에 화면이 없다: corepack pnpm build`);
@@ -316,12 +338,7 @@ async function main() {
         value: () => { window.__buzzes += 1; return true; },
       });`,
   });
-  await cdp.send("Emulation.setDeviceMetricsOverride", {
-    width: 412,
-    height: 915,
-    deviceScaleFactor: 2,
-    mobile: true,
-  });
+  await narrowScreen(cdp);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await cdp.send("Page.navigate", { url });
@@ -332,6 +349,25 @@ async function main() {
   const attr = (id, name) =>
     cdp.eval(`document.querySelector('[data-testid="${id}"]')?.getAttribute("${name}") ?? null`);
   const pill = () => text("status-pill");
+  const number = async (id) => Number.parseFloat((await text(id)) ?? "NaN");
+  /** 조그 칸의 관절 각 [°] (관절 조그일 때) */
+  const angle = (k) => number(`jog-value-${k}`);
+  const effective = () =>
+    until("허용이 받아짐", async () => (await attr("enable", "data-effective")) === "true");
+  const KEYS = {
+    Space: { key: " ", vk: 32 },
+    KeyD: { key: "d", vk: 68 },
+    Escape: { key: "Escape", vk: 27 },
+  };
+  /** PC 키 하나를 누르거나 뗀다 */
+  const key = (type, code) =>
+    cdp.send("Input.dispatchKeyEvent", {
+      type,
+      code,
+      key: KEYS[code].key,
+      windowsVirtualKeyCode: KEYS[code].vk,
+      nativeVirtualKeyCode: KEYS[code].vk,
+    });
   const shot = async (name) => {
     if (!SHOTS) return;
     const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
@@ -385,10 +421,85 @@ async function main() {
   await hands.lift(1);
   await shot("5-ready");
 
+  step("조그: 허용 없이는 −, +가 눌리지 않는다");
+  if ((await attr("jog-0-plus", "disabled")) === null) throw new Error("허용 없이 조그가 눌린다");
+  const start = await angle(0);
+
+  step("조그: 허용을 누른 채 J1 +를 누르는 동안 가고, 떼면 선다");
+  await hands.press(1, "enable");
+  await effective();
+  await hands.press(2, "jog-0-plus");
+  await sleep(1500);
+  await hands.lift(2);
+  await until("J1이 갔다", async () => (await angle(0)) > start + 3);
+  await sleep(1200);
+  const stopped = await angle(0);
+  await sleep(500);
+  if (Math.abs((await angle(0)) - stopped) > 0.2) throw new Error("떼었는데 계속 간다");
+  await shot("6-jogged");
+
+  step("정밀: 크게 고르고 + 한 번이 한 걸음 (2°)");
+  await hands.tap(2, "jog-mode-step");
+  await hands.tap(2, "jog-step-large");
+  const before = await angle(0);
+  await hands.tap(2, "jog-0-plus");
+  await until("한 걸음", async () => Math.abs((await angle(0)) - before - 2) < 0.3);
+  await hands.tap(2, "jog-mode-move");
+
+  step("자세: 허용을 누른 채 홈 자세로 가기");
+  await hands.tap(2, "tab-poses");
+  await until("가기가 눌림", async () => (await attr("pose-go-home", "disabled")) === null);
+  await hands.tap(2, "pose-go-home");
+  await hands.tap(2, "tab-jog");
+  await until("홈 자세 (J1 0°)", async () => Math.abs(await angle(0)) < 0.3);
+  await sleep(1000);
+
+  step("자세: 지금 자세 적어 두기");
+  await hands.tap(2, "tab-poses");
+  await hands.tap(2, "pose-note");
+  await until("적어 둔 값", async () => (await text("pose-noted"))?.includes("J1~J6 0.0 15.0"));
+  await shot("7-noted");
+
+  step("그리퍼: 펴기와 잡기 (잡을 것이 없어 다 닫힌다)");
+  await hands.tap(2, "tab-gripper");
+  await until("그리퍼 폭", async () => (await text("gripper-width")) !== null);
+  await hands.tap(2, "gripper-open");
+  await until("다 폈다", async () => (await number("gripper-width")) > 58);
+  await hands.tap(2, "gripper-grasp");
+  await until("다 닫혔다", async () => (await number("gripper-width")) < 2);
+  await until("닿았다", async () => (await text("gripper-grip")) === "닿았다");
+  await shot("8-gripper");
+
+  step("상태: 관절 값 표");
+  await hands.tap(2, "tab-status");
+  await until("관절 값 표", async () => (await text("joint-table"))?.includes("J6"));
+  await hands.lift(1);
+  await shot("9-status");
+
   step("정지를 누르면 까닭 카드에 남는다");
   await hands.tap(3, "stop");
   await until("정지 까닭", async () => (await text("reason-card"))?.includes("정지를 눌렀다"));
-  await shot("6-stopped");
+  await shot("10-stopped");
+
+  step("넓은 배치: Space를 누른 채 D를 누르는 동안 J1이 가고, Esc는 정지다");
+  await wideScreen(cdp);
+  await until("넓은 배치", async () => (await text("stop"))?.includes("Esc"));
+  const keyed = await angle(0);
+  await key("keyDown", "Space");
+  await effective();
+  await key("keyDown", "KeyD");
+  await sleep(1200);
+  await key("keyUp", "KeyD");
+  await key("keyUp", "Space");
+  await until("J1이 갔다", async () => (await angle(0)) > keyed + 2);
+  await key("keyDown", "Escape");
+  await key("keyUp", "Escape");
+  await until("Esc의 정지 까닭", async () =>
+    (await text("reason-card"))?.includes("정지를 눌렀다"),
+  );
+  await shot("11-wide-keys");
+  await narrowScreen(cdp);
+  await until("좁은 배치", async () => !(await text("stop"))?.includes("Esc"));
 
   step("허용을 누른 채 쉬러 가기 → 꺼짐");
   await hands.press(1, "enable");
@@ -398,22 +509,18 @@ async function main() {
   await until("쉬러 가는 중", async () => (await pill()) === "쉬러 가는 중");
   await until("꺼짐", async () => (await pill()) === "꺼짐");
   await hands.lift(1);
-  await shot("7-rested");
+  await shot("12-rested");
 
-  step("넓은 화면에서는 넓은 배치다");
-  await cdp.send("Emulation.setDeviceMetricsOverride", {
-    width: 1280,
-    height: 800,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  step("넓은 화면에서는 넓은 배치다 (왕복 시간이 보인다)");
+  await wideScreen(cdp);
   await until("넓은 배치", async () => (await text("stop"))?.includes("Esc"));
-  await shot("8-wide");
+  await until("왕복 시간", async () => /연결됨 \d+ ms/.test((await text("link-chip")) ?? ""));
+  await shot("13-wide");
 
   step("컨트롤러가 꺼지면 끊김 띠가 뜬다");
   controller.kill();
   await until("끊김 띠", async () => (await text("lost-bar"))?.includes("연결이 끊겼다"), 10_000);
-  await shot("9-lost");
+  await shot("14-lost");
 
   step("평소 조종에는 한 번도 떨지 않았다 (끊긴 뒤 1초가 지나도)");
   await sleep(1500);

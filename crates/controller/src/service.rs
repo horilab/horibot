@@ -30,7 +30,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use horibot_api::{Backend, CameraOff, Event, Phase, Safety};
+use horibot_api::{
+    Backend, CameraOff, Event, JogSpeeds, JogSteps, Limits, Phase, Safety, SpeedLevel, StepLevel,
+};
 
 use horibot_servo::feetech::ServoBus;
 
@@ -240,6 +242,7 @@ impl Service {
             collision_hash,
             installation_hash: installation.fingerprint.clone(),
             poses: settings.poses.keys().cloned().collect(),
+            limits: limits(&settings),
             period: period_s,
             liveness,
         };
@@ -774,6 +777,42 @@ struct QuitOnDrop(Arc<AtomicBool>);
 impl Drop for QuitOnDrop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 인사에 싣는 한계와 단의 값 (0048의 8): 로봇 설정의 온도·전압 기준, 조그 단의 값, 그리퍼 폭.
+pub fn limits(settings: &Settings) -> Limits {
+    // 설정은 [m, rad]로 들고 있다: 화면에는 mm와 °로 (읽은 값으로 되돌리며 생긴 끝자리는 깎는다)
+    let mm = |v: f64| (v * 1e6).round() / 1e3;
+    let deg = |v: f64| (v.to_degrees() * 1e3).round() / 1e3;
+    let speed = |[linear, rotation, joint]: [f64; 3]| SpeedLevel {
+        linear_mm_s: mm(linear),
+        rotation_deg_s: deg(rotation),
+        joint_deg_s: deg(joint),
+    };
+    let step = |[linear, rotation, joint]: [f64; 3]| StepLevel {
+        linear_mm: mm(linear),
+        rotation_deg: deg(rotation),
+        joint_deg: deg(joint),
+    };
+    let [slow, normal, fast] = settings.jog.speeds;
+    let [small, medium, large] = settings.jog.steps;
+    let run = &settings.run_loop;
+    Limits {
+        temp_warn_c: run.temperature_warn,
+        temp_rest_c: run.temperature_rest,
+        voltage_warn_v: run.voltage_warn,
+        jog_speeds: JogSpeeds {
+            slow: speed(slow),
+            normal: speed(normal),
+            fast: speed(fast),
+        },
+        jog_steps: JogSteps {
+            small: step(small),
+            medium: step(medium),
+            large: step(large),
+        },
+        gripper_max_width_mm: settings.gripper.as_ref().map(|gripper| gripper.max_width),
     }
 }
 

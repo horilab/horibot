@@ -9,7 +9,8 @@
 //! - 토픽: [`JOINTS`](관절 값: 토크가 켜졌으면 박자마다, 꺼짐이면 [`OFF_EVERY`]마다), [`SEGMENTS`](구간: 이동
 //!   하나, 그리퍼 명령 하나, 조그 한 판, 일어나기, 쉬러 가기. 끝날 때 하나), [`EVENTS`](이벤트, 손님이 없어도),
 //!   [`RECEIVED`](API가 받은 글 그대로), [`REPLIES`](보낸 답), [`SESSIONS`](연결이 열리고, 인사하고, 닫힘),
-//!   [`NOTES`](동작 층의 글: 게임패드 입력, 조그의 안내, 고른 길).
+//!   [`NOTES`](동작 층의 글: 게임패드 입력, 조그의 안내, 고른 길), [`LATENCY`](사람 쪽 연결마다 1초에 한 줄:
+//!   왕복 시간과 허용 신호 간격, 0048의 8).
 //! - 메시지의 시각(log time)은 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각이다 (API 메시지와 같다).
 //!   관절 값과 구간의 `t`, `start`, `end`는 서비스가 뜬 뒤의 단조 시계 [s]다 (벽시계는 파이가 켜진 뒤 시각 서버에
 //!   맞으며 뛴다, 0026).
@@ -42,7 +43,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeDelta};
-use horibot_api::{ClientKind, Event, Reply};
+use horibot_api::{Client, ClientKind, Event, Reply};
 use mcap::records::{MessageHeader, Metadata};
 use mcap::{Compression, WriteOptions, Writer};
 use serde_json::{Map, Value, json};
@@ -94,7 +95,11 @@ pub const REPLIES: &str = "/api/replies";
 pub const SESSIONS: &str = "/api/sessions";
 /// 토픽: 동작 층의 글
 pub const NOTES: &str = "/notes";
-const TOPICS: [&str; 7] = [JOINTS, SEGMENTS, EVENTS, RECEIVED, REPLIES, SESSIONS, NOTES];
+/// 토픽: 사람 쪽 연결마다 1초에 한 줄, 왕복 시간과 허용 신호 (0048의 8)
+pub const LATENCY: &str = "/api/latency";
+const TOPICS: [&str; 8] = [
+    JOINTS, SEGMENTS, EVENTS, RECEIVED, REPLIES, SESSIONS, NOTES, LATENCY,
+];
 
 /// 실행 루프의 박자 하나 (힙을 쓰지 않는다).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -194,6 +199,16 @@ pub enum Entry {
     Note {
         log_ns: u64,
         text: String,
+    },
+    /// 사람 쪽 연결의 핑 한 창 (1초): 웹소켓 핑의 왕복 시간 [ms](답이 창 안에 오지 않았으면 없다), 그동안 받은 허용
+    /// 신호 수와 신호 사이의 가장 긴 간격 [ms]
+    Latency {
+        log_ns: u64,
+        session: u64,
+        client: Client,
+        rtt_ms: Option<f64>,
+        enables: u32,
+        enable_gap_ms: Option<f64>,
     },
 }
 
@@ -777,6 +792,25 @@ fn write_entry(open: &mut Open, entry: Entry, names: &[(u8, String)]) -> Result<
             change,
         } => (SESSIONS, log_ns, session_json(session, &change)),
         Entry::Note { log_ns, text } => (NOTES, log_ns, json!({ "text": text })),
+        Entry::Latency {
+            log_ns,
+            session,
+            client,
+            rtt_ms,
+            enables,
+            enable_gap_ms,
+        } => (
+            LATENCY,
+            log_ns,
+            json!({
+                "session": session,
+                "client": client.kind,
+                "name": client.name,
+                "rtt_ms": rtt_ms,
+                "enables": enables,
+                "enable_gap_ms": enable_gap_ms,
+            }),
+        ),
     };
     let data = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     let k = TOPICS

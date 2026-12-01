@@ -281,6 +281,8 @@ fn the_guard_slows_and_stops_before_the_desk() {
                 "J{} {sign}: {watch:?}",
                 k + 1
             );
+            // 조그 칸에도 늘 붙어 있는 손목 안의 짝을 보이지 않는다
+            assert!(watch.near.is_none(), "J{} {sign}: {watch:?}", k + 1);
         }
     }
     let model = model(&settings);
@@ -289,6 +291,10 @@ fn the_guard_slows_and_stops_before_the_desk() {
     let home = *settings.pose("home").unwrap();
     let still = assess(&model, &home, &[0.0; 6], accel, WINDOW_MM, 1);
     assert!(still.stop.is_none() && still.scale == 1.0, "{still:?}");
+    assert!(
+        still.near.is_none(),
+        "홈 자세에서는 창 안에 든 짝이 없다: {still:?}"
+    );
     // 도구 끝점을 30 mm/s로 아래로: 관절 속도
     let down = |q: &[f64; 6], sign: f64| {
         let twist = [0.0, 0.0, -0.03 * sign, 0.0, 0.0, 0.0];
@@ -322,6 +328,17 @@ fn the_guard_slows_and_stops_before_the_desk() {
             .is_some_and(|why| why.contains("책상")),
         "{stopped:?}"
     );
+    // 조그 칸의 가까운 짝: 움직이는 부품이 앞, 안전 평면은 그 이름, 느려지는 몫이 같이 간다
+    let near = stopped
+        .near
+        .as_ref()
+        .expect("책상 앞에서는 가까운 짝이 보인다");
+    assert_eq!(near.other, "책상", "{near:?}");
+    assert!(
+        near.distance > model.margin() && near.distance < WINDOW_MM,
+        "{near:?}"
+    );
+    assert_eq!(near.scale, stopped.scale);
     // 그 자리에서 위로는 세우지 않는다
     let up = assess(&model, &q, &down(&q, -1.0), accel, WINDOW_MM, 9999);
     assert!(up.stop.is_none(), "{up:?}");

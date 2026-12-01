@@ -81,6 +81,14 @@ pub enum ToController {
     /// 정밀 조그의 한 걸음: 누를 때마다 한 번 보낸다 (번호를 주지 않는다)
     #[schemars(title = "JogStepMsg")]
     JogStep(JogStep),
+    /// 핑: 번호를 주면 API 서버가 바로 답한다. 답의 봉투 `t`가 컨트롤러 시계라서, 화면이 왕복 시간과 컨트롤러 시계를
+    /// 어림한다 (0048의 8)
+    #[schemars(title = "PingMsg")]
+    Ping,
+    /// 자세 적어 두기: 지금 관절 각과 끝점을 기록에 남기고 적어 둠 이벤트로 알린다 (0048의 4). 움직이지 않으므로
+    /// 조종권 없이 받는다. 관절 각을 다 읽지 못했으면 받지 않는다
+    #[schemars(title = "NotePoseMsg")]
+    NotePose,
 }
 
 /// 인사.
