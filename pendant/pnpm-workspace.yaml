@@ -1,0 +1,6 @@
+packages:
+  - app
+  - packages/*
+
+# 올린 지 일주일이 안 된 판은 받지 않는다 [분] (0046의 7, 0047의 10과 같은 규칙)
+minimumReleaseAge: 10080

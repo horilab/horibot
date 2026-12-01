@@ -1,0 +1,5 @@
+node_modules/
+dist/
+pnpm-lock.yaml
+# 뽑은 파일: 모양은 json-schema-to-typescript가 정한다 (tools/api_types.py)
+packages/contract/src/api.ts

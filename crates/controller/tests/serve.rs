@@ -196,6 +196,7 @@ fn the_service_runs_a_day_on_the_simulation() {
             clock_wait: Duration::from_secs(600),
             scan_every: Duration::from_millis(200),
         },
+        pendant: None,
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let url = service.url();

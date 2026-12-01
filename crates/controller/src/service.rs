@@ -106,6 +106,8 @@ pub struct Config<B> {
     pub power_off: Option<PowerOff>,
     /// 상태의 기록 칸과 살필 것 (0048의 6, 8)
     pub upkeep: UpkeepSetup,
+    /// 펜던트 화면 파일의 폴더 (0048의 9). 없으면 API만 연다
+    pub pendant: Option<PathBuf>,
 }
 
 /// 카메라 파이를 끄고 꺼지기를 지켜본다 (상한을 받는다): 결과와 사람이 읽는 글 ([`system::power_off_camera`]).
@@ -208,6 +210,7 @@ impl Service {
             records: records_setup,
             power_off,
             upkeep: upkeep_setup,
+            pendant,
         } = config;
         let address = listener
             .local_addr()
@@ -358,7 +361,7 @@ impl Service {
                 // API 서버가 멈추면(오류나 패닉도) 서비스도 끝낸다: 손님이 붙을 길도, 끊김을 알릴 길도 없다
                 let _quit = QuitOnDrop(api_quit);
                 system::avoid_loop_cpu();
-                server::run(listener, info, api_side, records, Some(api_upkeep))
+                server::run(listener, info, api_side, records, Some(api_upkeep), pendant)
             });
         let api = match api {
             Ok(api) => api,

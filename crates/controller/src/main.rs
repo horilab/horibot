@@ -126,6 +126,8 @@ const USAGE: &str = "\
   --listen <주소>     API 서버의 주소 (serve, 기본 127.0.0.1:5700. 집 랜의 다른 컴퓨터가 붙으려면 0.0.0.0:5700.
                       컨트롤러 파이의 유닛은 [::]:5700: 리눅스에서는 IPv6와 IPv4를 같이 듣는다)
   --auto              자동 모드로 시작한다 (serve --sim에서만: 사람이 없는 판)
+  --pendant <폴더>    펜던트 화면 파일을 이 폴더에서 낸다 (serve. 기본은 실행 파일 옆의 pendant/가 있으면 그것.
+                      PC에서는 pendant/app/dist: `corepack pnpm build`로 만든다, 0048의 9)
   --power-off         끄기를 마치면 남은 기록을 올리고(2분까지) \"꺼도 된다\"를 이벤트와 게임패드 떨림으로 알린 뒤
                       이 컴퓨터를 끈다 (serve, 실물에서만. 컨트롤러 파이의 유닛이 준다. sudo 규칙은 처음 설정)
   --camera-off <사용자@호스트>
@@ -200,6 +202,8 @@ struct Options {
     listen: Option<SocketAddr>,
     /// 자동 모드로 시작한다 (serve --sim)
     auto: bool,
+    /// 펜던트 화면 파일의 폴더 (serve)
+    pendant: Option<PathBuf>,
     /// 끄기를 마치면 남은 기록을 올리고 컴퓨터를 끈다 (serve, 컨트롤러 파이)
     power_off: bool,
     /// 끄기에서 끌 카메라 파이 (`사용자@호스트`, serve --power-off)
@@ -261,6 +265,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         trials: Vec::new(),
         listen: None,
         auto: false,
+        pendant: None,
         power_off: false,
         camera_off: None,
         camera_off_key: None,
@@ -360,6 +365,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                 })?);
             }
             "--auto" => options.auto = true,
+            "--pendant" => {
+                options.pendant = Some(PathBuf::from(
+                    args.next().ok_or("--pendant 뒤에 폴더가 없다")?,
+                ))
+            }
             "--power-off" => options.power_off = true,
             "--camera-off" => {
                 options.camera_off = Some(
@@ -440,6 +450,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     }
     if options.listen.is_some() && options.command != Command::Serve {
         return Err("--listen은 serve에서만 쓴다".to_owned());
+    }
+    if options.pendant.is_some() && options.command != Command::Serve {
+        return Err("--pendant는 serve에서만 쓴다".to_owned());
     }
     if options.upload_status.is_some() && options.command != Command::Serve {
         return Err("--upload-status는 serve에서만 쓴다".to_owned());
@@ -1331,6 +1344,24 @@ fn run_script(options: &Options) -> Result<(), String> {
     )
 }
 
+/// 펜던트 화면 파일의 폴더 (0048의 9): `--pendant`로 준 것, 없으면 실행 파일 옆의 `pendant/`(판 폴더에 같이
+/// 올린다). 둘 다 없으면 화면 없이 API만 연다.
+fn pendant_dir(options: &Options) -> Result<Option<PathBuf>, String> {
+    if let Some(dir) = &options.pendant {
+        if !dir.join("index.html").is_file() {
+            return Err(format!(
+                "펜던트 화면 파일이 없다: {}/index.html (pendant에서 corepack pnpm build)",
+                dir.display()
+            ));
+        }
+        return Ok(Some(dir.clone()));
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("pendant")));
+    Ok(beside.filter(|dir| dir.join("index.html").is_file()))
+}
+
 /// 부딪힘 검사의 형상 폴더: 로봇 설정 옆의 `collision/`.
 fn collision_dir(options: &Options) -> PathBuf {
     options
@@ -1383,6 +1414,11 @@ fn serve(options: &Options) -> Result<(), String> {
         .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], server::DEFAULT_PORT)));
     let listener =
         TcpListener::bind(listen).map_err(|e| format!("API 주소 {listen}을 열지 못했다: {e}"))?;
+    let pendant = pendant_dir(options)?;
+    match &pendant {
+        Some(dir) => println!("펜던트 화면: {} (http://{listen}/)", dir.display()),
+        None => println!("펜던트 화면 파일이 없어 API만 연다 (--pendant)"),
+    }
     let off = realtime_off_reason(options);
     let environment = Environment::read();
     if off.is_none() {
@@ -1441,6 +1477,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 records: Some(records(format!("시뮬레이션 {address}"))),
                 power_off: None,
                 upkeep: UpkeepSetup::host(options.upload_status.clone(), None),
+                pendant,
             })
         }
         None => {
@@ -1480,6 +1517,7 @@ fn serve(options: &Options) -> Result<(), String> {
                     camera,
                 }),
                 upkeep: UpkeepSetup::host(options.upload_status.clone(), boot),
+                pendant,
             })
         }
     }

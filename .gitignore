@@ -22,3 +22,8 @@ target/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+
+# 펜던트 화면 (pendant/, pnpm)
+node_modules/
+pendant/app/dist/
+*.tsbuildinfo

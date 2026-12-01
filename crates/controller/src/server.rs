@@ -1,6 +1,9 @@
 //! API 서버 (docs/decisions/0047-controller-service.md의 1, 3, 4, 0023의 4): 손님(명령 줄 도구, 펜던트 화면, 로봇
-//! 모듈, 시험)이 웹소켓으로 붙는다. 주소는 `ws://<컴퓨터>:5700/api`다 ([`DEFAULT_PORT`], [`PATH`]). TLS는 펜던트 때
-//! 얹는다.
+//! 모듈, 시험)이 웹소켓으로 붙는다. 주소는 `ws://<컴퓨터>:5700/api`다 ([`DEFAULT_PORT`], [`PATH`]). TLS는 펜던트
+//! 만드는 차례 3에서 얹는다.
+//!
+//! - 같은 포트의 나머지 길에서는 펜던트 화면 파일을 낸다 (0048의 8, [`pendant_files`]): 미리 눌러 둔 gzip 파일을
+//!   받는 쪽에 맞춰 내고, 이름에 해시가 든 파일은 오래 기억하게, 나머지(`index.html`, 모양 목록)는 기억하지 않게 낸다.
 //!
 //! - tokio 실행기 하나가 API 스레드에서 돈다. 실행 루프와는 길이를 정한 줄로만 주고받는다 ([`link`]): 실행 루프는
 //!   넣고 꺼내기만 하고, 이쪽은 줄을 잠들어 기다리지 않고 [`POLL`]마다 들여다본다 (실행 루프가 깨우는 데 들지
@@ -26,11 +29,14 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use std::path::{Path, PathBuf};
+
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State as Extract};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::Local;
@@ -44,6 +50,7 @@ use horibot_api::{
 };
 use tokio::sync::{mpsc as tmpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
+use tower_http::services::ServeDir;
 
 use crate::arm::{Request, View};
 use crate::jog::{self, JogStatus};
@@ -214,15 +221,45 @@ pub fn log(text: &str) {
     println!("{} {text}", Local::now().format("%H:%M:%S%.3f"));
 }
 
+/// 오래 기억해도 되는 화면 파일인가: 이름에 내용의 해시가 든 파일(`assets/`, `model/`)이다. 모양 목록
+/// (`model/manifest.json`)은 이름이 그대로라 기억하지 않는다.
+fn long_lived(path: &str) -> bool {
+    (path.starts_with("/assets/") || path.starts_with("/model/"))
+        && !path.ends_with("/manifest.json")
+}
+
+/// 화면 파일의 기억 머리글 (0048의 8): 새 판을 올리면 `index.html`을 다시 받아 새 해시의 파일로 간다.
+async fn cache_headers(request: axum::extract::Request, next: Next) -> Response {
+    let lasting = long_lived(request.uri().path());
+    let mut response = next.run(request).await;
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        let value = if lasting {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// 펜던트 화면 파일 (0048의 8, 9): 폴더의 파일을 내고, 받는 쪽이 gzip을 받으면 옆의 `.gz`를 낸다.
+pub fn pendant_files(dir: &Path) -> ServeDir {
+    ServeDir::new(dir).precompressed_gzip()
+}
+
 /// API 서버를 이 스레드에서 돌린다. 실행 루프가 끝나 보고 줄이 닫히면 남은 것을 보내고 모든 연결을 닫은 뒤
 /// 돌아온다. `records`가 있으면 오간 메시지를 기록에 넣는다. `upkeep`이 있으면 상태에 그 기록 칸과 살필 것을
-/// 싣는다 (0048의 6, 8).
+/// 싣는다 (0048의 6, 8). `pendant`가 있으면 나머지 길에서 그 폴더의 펜던트 화면 파일을 낸다.
 pub fn run(
     listener: std::net::TcpListener,
     info: Info,
     side: ApiSide,
     records: Option<Records>,
     upkeep: Option<Arc<Upkeep>>,
+    pendant: Option<PathBuf>,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -250,9 +287,13 @@ pub fn run(
             records,
             upkeep,
         });
-        let app = Router::new()
-            .route(PATH, get(upgrade))
-            .with_state(Arc::clone(&hub));
+        let mut app = Router::new().route(PATH, get(upgrade));
+        if let Some(dir) = &pendant {
+            app = app
+                .fallback_service(pendant_files(dir))
+                .layer(middleware::from_fn(cache_headers));
+        }
+        let app = app.with_state(Arc::clone(&hub));
         let (done_tx, done_rx) = oneshot::channel();
         tokio::spawn(bridge(Arc::clone(&hub), reports, samples, done_tx));
         axum::serve(
@@ -1275,8 +1316,103 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (loop_side, api_side) = link();
-        let server = thread::spawn(move || run(listener, info(), api_side, records, None));
+        let server = thread::spawn(move || run(listener, info(), api_side, records, None, None));
         (loop_side, url(address), server)
+    }
+
+    /// 화면 파일 하나를 받는다: (상태 줄, 머리글(이름은 소문자), 몸).
+    fn fetch(
+        address: SocketAddr,
+        path: &str,
+        gzip: bool,
+    ) -> (String, Vec<(String, String)>, Vec<u8>) {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let accept = if gzip {
+            "Accept-Encoding: gzip\r\n"
+        } else {
+            ""
+        };
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\n{accept}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let mut lines = head.lines();
+        let status = lines.next().unwrap().to_owned();
+        let headers = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+            .collect();
+        (status, headers, raw[split + 4..].to_vec())
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn hashed_files_live_long_and_the_rest_are_checked_each_time() {
+        assert!(long_lived("/assets/index-BIa6rD9l.js"));
+        assert!(long_lived("/model/j3-1a2b3c4d.glb"));
+        assert!(!long_lived("/model/manifest.json"));
+        assert!(!long_lived("/index.html"));
+        assert!(!long_lived("/"));
+    }
+
+    #[test]
+    fn serves_the_pendant_files_beside_the_api() {
+        let dir =
+            std::env::temp_dir().join(format!("horibot-pendant-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        let page = "<!doctype html><title>펜던트</title>";
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        std::fs::write(dir.join("index.html.gz"), b"gzip").unwrap();
+        std::fs::write(dir.join("assets/index-abc123.js"), "1").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (loop_side, api_side) = link();
+        let files = dir.clone();
+        let server =
+            thread::spawn(move || run(listener, info(), api_side, None, None, Some(files)));
+
+        let (status, headers, body) = fetch(address, "/", false);
+        assert!(status.contains(" 200 "), "{status}");
+        assert_eq!(header(&headers, "cache-control"), Some("no-cache"));
+        assert!(
+            header(&headers, "content-type")
+                .unwrap()
+                .starts_with("text/html")
+        );
+        assert_eq!(body, page.as_bytes());
+        // 받는 쪽이 gzip을 받으면 미리 눌러 둔 파일을 낸다
+        let (_, headers, body) = fetch(address, "/", true);
+        assert_eq!(header(&headers, "content-encoding"), Some("gzip"));
+        assert_eq!(body, b"gzip");
+        let (status, headers, _) = fetch(address, "/assets/index-abc123.js", false);
+        assert!(status.contains(" 200 "), "{status}");
+        assert_eq!(
+            header(&headers, "cache-control"),
+            Some("public, max-age=31536000, immutable")
+        );
+        let (status, headers, _) = fetch(address, "/assets/nothing.js", false);
+        assert!(status.contains(" 404 "), "{status}");
+        assert_eq!(header(&headers, "cache-control"), None);
+
+        drop(loop_side);
+        server.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn runtime() -> tokio::runtime::Runtime {

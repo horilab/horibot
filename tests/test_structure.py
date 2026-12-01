@@ -74,6 +74,27 @@ CRATE_ALLOWED_DEV: dict[str, set[str]] = {
 # 시리얼 포트를 여는 크레이트. 서보에 닿는 길이라 horibot-servo만 쓴다.
 SERIAL_CRATES = {"serialport", "serial2", "tokio-serial", "mio-serial", "rustypot"}
 
+# 펜던트 화면(pendant/)의 꾸러미마다 기대어도 되는 것 (docs/decisions/0048-pendant-screen.md의 9). 앱만 연결과 상태
+# 저장(zustand)을 갖고, 3D 조각(scene)과 보여 주기 조각(panels)은 데이터만 받아 그린다. 아직 없는 꾸러미(scene)도
+# 미리 적어 둔다. 새 꾸러미는 여기에 규칙을 먼저 넣어야 시험이 통과한다. 소스의 import가 package.json에 적힌 것만
+# 쓰는지는 ESLint(import-x의 no-extraneous-dependencies)가 본다. 개발용(devDependencies)은 시험과 타입이라 보지 않는다.
+PENDANT_ALLOWED: dict[str, set[str]] = {
+    "@horibot/contract": set(),
+    "@horibot/panels": {"react", "@horibot/contract"},
+    "@horibot/scene": {"react", "three", "@react-three/fiber", "@horibot/contract"},
+    "@horibot/pendant-app": {
+        "react",
+        "react-dom",
+        "zustand",
+        "three",
+        "@react-three/fiber",
+        "@react-three/drei",
+        "@horibot/contract",
+        "@horibot/panels",
+        "@horibot/scene",
+    },
+}
+
 # 검사하지 않는 폴더 (생성물, 받은 도구, 가상환경). git에서 뺀 데이터 폴더(tools/sync.py의 SYNC_DIRS)도
 # 보지 않는다: 시험 기록에 같이 남긴 스크립트 사본은 레포 코드가 아니다.
 SKIP_DIRS = {".venv", ".git", "build", "target", "node_modules", "__pycache__"}
@@ -185,6 +206,33 @@ def test_crate_dependencies_follow_direction() -> None:
         assert not serial or name == "horibot-servo", (
             f"{name}: {sorted(serial)}. 시리얼 포트는 horibot-servo만 연다"
         )
+
+
+def _pendant_packages() -> dict[str, dict[str, Any]]:
+    """펜던트 워크스페이스의 꾸러미 (이름 → package.json). 워크스페이스 뿌리는 빼고 본다."""
+    base = ROOT / "pendant"
+    found: dict[str, dict[str, Any]] = {}
+    for path in sorted(base.glob("*/package.json")) + sorted(base.glob("packages/*/package.json")):
+        if SKIP_DIRS.intersection(path.relative_to(ROOT).parts):
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        found[data["name"]] = data
+    return found
+
+
+def test_every_pendant_package_has_rules() -> None:
+    missing = set(_pendant_packages()) - set(PENDANT_ALLOWED)
+    assert not missing, (
+        f"규칙이 없는 펜던트 꾸러미: {sorted(missing)}. 0048의 9와 이 파일에 먼저 넣는다"
+    )
+
+
+@pytest.mark.parametrize("name", sorted(_pendant_packages()))
+def test_pendant_dependencies_stay_inside_their_role(name: str) -> None:
+    data = _pendant_packages()[name]
+    used = set(data.get("dependencies", {})) | set(data.get("peerDependencies", {}))
+    extra = used - PENDANT_ALLOWED.get(name, set())
+    assert not extra, f"{name}: {sorted(extra)}. 조각은 데이터만 받아 그린다 (0048의 9)"
 
 
 def test_every_package_has_rules() -> None:

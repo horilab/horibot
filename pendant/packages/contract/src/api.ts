@@ -1,0 +1,1160 @@
+// 뽑은 파일이다. 고치지 않는다: 원본은 crates/api이고, `uv run tools/api_types.py`로 다시 만든다.
+// 타입만 있다. 받은 메시지의 실행 중 검사는 받는 쪽(컨트롤러)이 한다.
+
+/**
+ * 어느 쪽 메시지든 (기록을 읽을 때 쓴다). 정의 파일의 뿌리다.
+ */
+export type Message = ToControllerEnvelope | FromControllerEnvelope;
+/**
+ * 봉투: 모든 메시지의 겉 (0023의 4).
+ */
+export type ToControllerEnvelope = {
+  /**
+   * 명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+   * 명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+   */
+  id?: number | null;
+  /**
+   * 보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+   * 것을 버린다)
+   */
+  seq: number;
+  /**
+   * 보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+   * 값을 읽은 박자의 때다
+   */
+  t: number;
+} & ToControllerEnvelope1;
+export type ToControllerEnvelope1 =
+  | HelloMsg
+  | SubscribeMsg
+  | TakeControlMsg
+  | ReleaseControlMsg
+  | EnableMsg
+  | SetModeMsg
+  | WakeMsg
+  | RestMsg
+  | ShutdownMsg
+  | RecoverMsg
+  | MoveJointMsg
+  | MoveLineMsg
+  | GripperOpenMsg
+  | GripperGraspMsg
+  | PauseMsg
+  | ResumeMsg
+  | StopMsg
+  | ClearQueueMsg
+  | SetSpeedMsg
+  | JogMsg
+  | JogStepMsg;
+/**
+ * 모드 (0023의 3).
+ */
+export type Mode = "manual" | "auto";
+/**
+ * 조그 종류 (0043).
+ */
+export type JogKind = "joint" | "cartesian";
+/**
+ * 봉투: 모든 메시지의 겉 (0023의 4).
+ */
+export type FromControllerEnvelope = {
+  /**
+   * 명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+   * 명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+   */
+  id?: number | null;
+  /**
+   * 보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+   * 것을 버린다)
+   */
+  seq: number;
+  /**
+   * 보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+   * 값을 읽은 박자의 때다
+   */
+  t: number;
+} & FromControllerEnvelope1;
+export type FromControllerEnvelope1 = ReplyMsg | StateMsg | EventMsg;
+/**
+ * 답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
+ */
+export type ReplyCode = "ok" | "no_control" | "bad_state" | "bad_value" | "blocked" | "failed";
+/**
+ * 명령의 결과 (`kind`로 가른다).
+ */
+export type Answer = Welcome;
+/**
+ * 손님 종류. 게임패드와 순서 파일은 컨트롤러 안의 손님이다 (0023의 9).
+ */
+export type ClientKind = "pendant" | "gamepad" | "robot_module" | "script" | "tool" | "test";
+/**
+ * 그리퍼의 움직임 (0023).
+ */
+export type Grip = "idle" | "moving" | "reached" | "grasped";
+/**
+ * 직교 조그의 기준 (0043).
+ */
+export type JogFrame = "base" | "tool";
+/**
+ * 조그 모드 (0043).
+ */
+export type JogMode = "move" | "step";
+/**
+ * 까닭의 종류 (0048의 3의 표). 화면은 종류로 누를 것을 고른다. 새 종류는 더하기만 한다.
+ */
+export type ReasonKind =
+  | "no_servo_power"
+  | "check_failed"
+  | "enable_released"
+  | "enable_lost"
+  | "blocked"
+  | "jog_stopped"
+  | "seated"
+  | "holding_object"
+  | "protective_stop"
+  | "overheat"
+  | "fault"
+  | "client_action"
+  | "other";
+/**
+ * 살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다.
+ */
+export type NoticeKind =
+  "unsent_records" | "upload_stalled" | "low_space" | "clock" | "boot_config";
+/**
+ * 살필 것의 급한 정도.
+ */
+export type Urgency = "info" | "warning" | "critical";
+/**
+ * 이벤트 (`kind`로 가른다, 0023의 2).
+ */
+export type Event =
+  | DoneEvent
+  | GripperDoneEvent
+  | FailedEvent
+  | CancelledEvent
+  | ProtectiveStopEvent
+  | FaultEvent
+  | PausedEvent
+  | RefusedEvent
+  | RecoveredEvent
+  | ControlChangedEvent
+  | ModeChangedEvent
+  | PhaseChangedEvent
+  | WarningEvent
+  | PowerOffEvent;
+/**
+ * 보호 정지의 까닭.
+ */
+export type StopCause = "collision" | "overheat" | "disconnected" | "other";
+/**
+ * 고장의 까닭 (0032).
+ */
+export type FaultCause = "servo_protection" | "torque_lost" | "comms" | "loop" | "other";
+/**
+ * 멈춤의 까닭 (허용).
+ */
+export type PauseCause = "released" | "signal_lost";
+/**
+ * 켜고 끄는 흐름 (0044의 1).
+ */
+export type Phase = "off" | "waking" | "ready" | "resting" | "shutting_down";
+/**
+ * 알림의 까닭.
+ */
+export type WarningCause = "hot" | "low_voltage";
+/**
+ * 끄기에서 카메라 파이(hori2)를 끈 결과 (0026의 7).
+ */
+export type CameraOff = "seen" | "not_seen" | "unreachable";
+
+/**
+ * 인사: 연결하면 처음 보낸다. 답의 결과(welcome)에 연결 번호와 로봇 정보가 온다. 판이 맞지 않으면(앞자리가
+ * 다르거나, 앞자리가 0인 동안은 뒷자리도 다르면) 까닭을 답하고 끊는다. 인사 전의 다른 명령은 받지 않는다
+ */
+export interface HelloMsg {
+  type: "hello";
+  body: Hello;
+}
+/**
+ * 인사.
+ */
+export interface Hello {
+  /**
+   * 손님이 쓰는 API 판
+   */
+  api_version: string;
+  /**
+   * 손님 종류 (게임패드와 순서 파일은 받지 않는다: 컨트롤러 안의 손님이다)
+   */
+  client: "pendant" | "gamepad" | "robot_module" | "script" | "tool" | "test";
+  /**
+   * 사람이 읽는 이름: 화면의 조종권 주인과 기록에 보인다
+   */
+  name: string;
+}
+/**
+ * 상태를 받을 주기를 고른다. 처음에는 상태를 보내지 않는다 (이벤트는 늘 보낸다)
+ */
+export interface SubscribeMsg {
+  type: "subscribe";
+  body: Subscribe;
+}
+/**
+ * 받을 상태의 주기.
+ */
+export interface Subscribe {
+  /**
+   * 상태를 받는 주기 [Hz]. 0이면 받지 않는다. 실행 루프 주기보다 크면 실행 루프 주기다
+   */
+  state_hz: number;
+}
+/**
+ * 조종권 받기
+ */
+export interface TakeControlMsg {
+  type: "take_control";
+}
+/**
+ * 조종권 돌려주기
+ */
+export interface ReleaseControlMsg {
+  type: "release_control";
+}
+/**
+ * 허용 신호 (흐름, 0048의 2): 허용 버튼을 누르는 동안 50 ms마다 `held: true`를, 뗄 때 한 번 `held: false`를
+ * 보낸다. 번호를 주지 않는다 (받지 않으면 거절 이벤트가 온다). 0.2초 안에 다음 것이 오지 않으면 뗀 것으로 본다.
+ * 누르기 시작하면(앞 신호가 없거나 끊겼으면) 조종권을 가져온다. 수동 모드에서 펜던트의 움직임(일어나기, 쉬러
+ * 가기, 이동, 그리퍼, 조그, 걸음, 쉬러 가는 끄기)은 허용이 살아 있을 때만 받고, 가는 중에 놓이거나 끊기면 그 길
+ * 위에 선다 (멈춤 이벤트): 허용을 누른 채 이어서를 보내야 간다 (일어나기와 쉬러 가기는 같은 명령도 이어서다)
+ */
+export interface EnableMsg {
+  type: "enable";
+  body: Enable;
+}
+/**
+ * 허용 신호.
+ */
+export interface Enable {
+  /**
+   * 누르고 있다. 뗄 때 거짓을 한 번 보낸다
+   */
+  held: boolean;
+}
+/**
+ * 모드 바꾸기 (펜던트 화면에서 길게 누른다)
+ */
+export interface SetModeMsg {
+  type: "set_mode";
+  body: SetMode;
+}
+/**
+ * 모드 바꾸기.
+ */
+export interface SetMode {
+  mode: Mode;
+}
+/**
+ * 일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1)
+ */
+export interface WakeMsg {
+  type: "wake";
+}
+/**
+ * 쉬러 가기: 쉬는 자세로 가는 길을 골라 앉은 뒤 토크를 끈다 (0044의 1)
+ */
+export interface RestMsg {
+  type: "rest";
+}
+/**
+ * 파이 끄기: 쉬러 가서 토크를 끄고, 기록을 닫아 올린 뒤 컨트롤러 파이를 끈다 (0044의 1)
+ */
+export interface ShutdownMsg {
+  type: "shutdown";
+}
+/**
+ * 사람 확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다
+ */
+export interface RecoverMsg {
+  type: "recover";
+}
+/**
+ * 관절 이동: 관절마다 곧게 간다 (모든 관절이 같이 출발해 같이 선다)
+ */
+export interface MoveJointMsg {
+  type: "move_joint";
+  body: MoveJoint;
+}
+/**
+ * 관절 이동.
+ */
+export interface MoveJoint {
+  /**
+   * 갈 곳
+   */
+  to: JointsTarget | PoseTarget | NamedTarget | OffsetTarget;
+  /**
+   * 빠르기 [%]: 실행 루프의 속도·가속·저크 한계에 곱한다 (1 ~ 100). 없으면 100
+   */
+  speed_percent?: number | null;
+}
+/**
+ * 관절 각
+ */
+export interface JointsTarget {
+  kind: "joints";
+  /**
+   * 관절 각 [°], J1 ~ J6
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  q_deg: [number, number, number, number, number, number];
+}
+/**
+ * 끝점 자세 (베이스 좌표계). 관절 이동은 앞 자세에 가장 가까운 IK 해로 간다
+ */
+export interface PoseTarget {
+  kind: "pose";
+  /**
+   * 자리 [mm]
+   *
+   * @minItems 3
+   * @maxItems 3
+   */
+  xyz_mm: [number, number, number];
+  /**
+   * 방향: 단위 사원수 (x, y, z, w)
+   *
+   * @minItems 4
+   * @maxItems 4
+   */
+  quat_xyzw: [number, number, number, number];
+}
+/**
+ * 이름 붙은 자세 (홈 자세 같은 것. 이름 목록은 인사의 답에 온다)
+ */
+export interface NamedTarget {
+  kind: "named";
+  /**
+   * 자세 이름
+   */
+  name: string;
+}
+/**
+ * 앞 자세(줄의 앞 명령이 끝나는 자세, 줄이 비었으면 지금 자세)에서 끝점을 옮긴 곳. 방향은 그대로다
+ */
+export interface OffsetTarget {
+  kind: "offset";
+  /**
+   * 옮기는 좌표계
+   */
+  frame: "base" | "tool";
+  /**
+   * 옮길 거리 [mm] x, y, z
+   *
+   * @minItems 3
+   * @maxItems 3
+   */
+  offset_mm: [number, number, number];
+}
+/**
+ * 직선 이동: 끝점이 곧게 간다
+ */
+export interface MoveLineMsg {
+  type: "move_line";
+  body: MoveLine;
+}
+/**
+ * 직선 이동.
+ */
+export interface MoveLine {
+  /**
+   * 갈 곳
+   */
+  to: JointsTarget | PoseTarget | NamedTarget | OffsetTarget;
+  /**
+   * 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+   */
+  speed_mm_s?: number | null;
+}
+/**
+ * 그리퍼 열기
+ */
+export interface GripperOpenMsg {
+  type: "gripper_open";
+  body: GripperOpen;
+}
+/**
+ * 그리퍼 열기.
+ */
+export interface GripperOpen {
+  /**
+   * 열림 폭 [mm]. 없으면 다 연다
+   */
+  width_mm?: number | null;
+  /**
+   * 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+   */
+  queued: boolean;
+}
+/**
+ * 그리퍼로 잡기
+ */
+export interface GripperGraspMsg {
+  type: "gripper_grasp";
+  body: GripperGrasp;
+}
+/**
+ * 그리퍼로 잡기.
+ */
+export interface GripperGrasp {
+  /**
+   * 이 폭을 향해 닫는다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
+   * 멈춘다)
+   */
+  width_mm: number;
+  /**
+   * 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+   */
+  queued: boolean;
+}
+/**
+ * 멈춤: 감속해 서고 줄은 그대로 둔다
+ */
+export interface PauseMsg {
+  type: "pause";
+}
+/**
+ * 멈춘 줄을 이어서 간다
+ */
+export interface ResumeMsg {
+  type: "resume";
+}
+/**
+ * 정지: 감속해 서고 줄을 비운다. 조종권 없이 누구나 한다
+ */
+export interface StopMsg {
+  type: "stop";
+}
+/**
+ * 줄 비우기: 아직 시작하지 않은 명령을 버린다 (도는 명령은 끝까지 간다)
+ */
+export interface ClearQueueMsg {
+  type: "clear_queue";
+}
+/**
+ * 속도 비율 바꾸기
+ */
+export interface SetSpeedMsg {
+  type: "set_speed";
+  body: SetSpeed;
+}
+/**
+ * 속도 비율.
+ */
+export interface SetSpeed {
+  /**
+   * 모든 이동과 조그의 빠르기에 곱한다 [%] (1 ~ 100)
+   */
+  percent: number;
+}
+/**
+ * 조그 (흐름): 누르는 동안 계속 보낸다 (50 ms마다). 0.2초 안에 다음 것이 오지 않으면 감속해 선다. 번호를 주지
+ * 않는다: 받지 않으면 거절 이벤트가 오고, 섰거나 받지 않은 까닭은 상태의 까닭에 보인다. 게임패드와 같은 조그
+ * 단계를 지난다 (부딪힘 지킴이로 느려지고 선다). 허용을 누를 때 이미 밀고 있었으면 놓았다 다시 밀어야 간다
+ */
+export interface JogMsg {
+  type: "jog";
+  body: Jog;
+}
+/**
+ * 조그 (흐름). 게임패드도 같은 명령을 낸다 (0023의 9).
+ */
+export interface Jog {
+  kind: JogKind;
+  /**
+   * 직교 조그의 기준 (관절 조그에서는 보지 않는다)
+   */
+  frame: "base" | "tool";
+  /**
+   * 축마다 -1 ~ 1. 관절 조그는 J1 ~ J6 (+는 관절의 + 쪽), 직교 조그는 오른쪽, 멀리, 위로 옮기기와 그 세 축
+   * 둘레로 돌리기(오른손 법칙)다. 베이스 기준의 쪽은 사람이 선 자리에서 보고, 도구 기준은 도구 y가 오른쪽,
+   * x가 멀리, -z가 위다 (0043)
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  axes: [number, number, number, number, number, number];
+  /**
+   * 빠르기 단
+   */
+  speed: "slow" | "normal" | "fast";
+}
+/**
+ * 정밀 조그의 한 걸음: 누를 때마다 한 번 보낸다 (번호를 주지 않는다)
+ */
+export interface JogStepMsg {
+  type: "jog_step";
+  body: JogStep;
+}
+/**
+ * 정밀 조그의 한 걸음: 정한 만큼 가서 선다.
+ */
+export interface JogStep {
+  kind: JogKind;
+  /**
+   * 직교 조그의 기준 (관절 조그에서는 보지 않는다)
+   */
+  frame: "base" | "tool";
+  /**
+   * 축마다 -1, 0, 1: 그 쪽으로 한 걸음 (축은 조그와 같다)
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  axes: [number, number, number, number, number, number];
+  /**
+   * 걸음 단
+   */
+  size: "small" | "medium" | "large";
+}
+/**
+ * 명령의 답: 봉투의 `id`가 명령의 번호다
+ */
+export interface ReplyMsg {
+  type: "reply";
+  body: Reply;
+}
+/**
+ * 명령의 답.
+ */
+export interface Reply {
+  code: ReplyCode;
+  /**
+   * 안 된 까닭 (사람이 읽는 글)
+   */
+  detail?: string | null;
+  /**
+   * 결과가 있는 명령의 결과
+   */
+  result?: Answer | null;
+}
+/**
+ * 인사의 답
+ */
+export interface Welcome {
+  kind: "welcome";
+  /**
+   * 컨트롤러가 쓰는 API 판
+   */
+  api_version: string;
+  /**
+   * 이 연결의 번호 (이벤트와 조종권 주인에 보인다)
+   */
+  session: number;
+  /**
+   * 셀 안에서 이 로봇을 부르는 이름 (설치 설정). 버스 키에도 쓴다 (0046의 2의 셀)
+   */
+  robot: string;
+  /**
+   * 단 도구의 이름 (설치 설정)
+   */
+  tool: string;
+  /**
+   * 컨트롤러 프로그램과 커밋 (기록에 남긴다)
+   */
+  controller: string;
+  /**
+   * 서보 자리에 붙은 것
+   */
+  backend: "real" | "sim";
+  /**
+   * 로봇 모델(설계 값, 보정 결과, 단 도구)의 지문: 관절 원점, 플랜지, 도구 끝점 [m]을 JSON 배열로 쓴 글의
+   * SHA-256 앞 8자리. 상태의 링크 자리와 끝점은 이 모델로 계산한다
+   */
+  kinematics_hash: string;
+  /**
+   * 부딪힘 검사 형상의 지문: `data/collision/`의 파일(자리와 내용, 줄바꿈은 LF)의 SHA-256 앞 8자리
+   */
+  collision_hash: string;
+  /**
+   * 설치 설정의 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리 (0047의 7)
+   */
+  installation_hash: string;
+  /**
+   * 이름 붙은 자세
+   */
+  poses: string[];
+}
+/**
+ * 상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
+ */
+export interface StateMsg {
+  type: "state";
+  body: State;
+}
+/**
+ * 팔 상태.
+ */
+export interface State {
+  /**
+   * 켜고 끄는 흐름의 자리
+   */
+  phase: "off" | "waking" | "ready" | "resting" | "shutting_down";
+  /**
+   * 안전 상태
+   */
+  safety: "normal" | "stopped" | "fault";
+  /**
+   * 움직임
+   */
+  motion: "still" | "moving" | "paused" | "stopping" | "jogging";
+  mode: Mode;
+  /**
+   * 조종권을 쥔 손님. 아무도 쥐지 않았으면 없다
+   */
+  control?: Client | null;
+  /**
+   * 허용을 쥔 쪽: 조종권을 쥔 손님이 허용을 누르고 있으면(게임패드는 LT) 그 손님이다 (0048의 2)
+   */
+  enable?: Client | null;
+  /**
+   * 속도 비율 [%]
+   */
+  speed_percent: number;
+  /**
+   * 지금 도는 명령 (이동, 그리퍼)
+   */
+  running?: CommandRef | null;
+  /**
+   * 줄에서 기다리는 명령 수
+   */
+  queued: number;
+  /**
+   * 관절 각 [°]: 서보가 읽은 값. 읽지 못한 관절은 null이다 (서보 전원이 꺼졌을 때 등)
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  q_deg: [number | null, number | null, number | null, number | null, number | null, number | null];
+  /**
+   * 관절 목표 [°]: 실행 루프가 따르는 값. 토크가 꺼져 있으면 없다
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  target_deg?: [number, number, number, number, number, number] | null;
+  /**
+   * 서보 부하 [%]: 부호가 있다. 읽지 못한 서보는 null이다 (아래 셋도 같다)
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  load_percent: [
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null
+  ];
+  /**
+   * 서보 온도 [°C]
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  temp_c: [
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null
+  ];
+  /**
+   * 서보 전압 [V]
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  voltage_v: [
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null
+  ];
+  /**
+   * 서보 오류 비트 (서보의 상태 칸, 0이면 없다)
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  servo_errors: [
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null
+  ];
+  /**
+   * 끝점 자세 (단 도구의 끝점). 여섯 관절을 다 읽었을 때만 있다 (링크와 플랜지도 같다)
+   */
+  tcp?: Pose | null;
+  /**
+   * J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  links?: [Pose, Pose, Pose, Pose, Pose, Pose] | null;
+  /**
+   * 플랜지 자세
+   */
+  flange?: Pose | null;
+  /**
+   * 그리퍼. 없으면 없다
+   */
+  gripper?: GripperState | null;
+  jog: JogStatus;
+  /**
+   * 단 도구의 이름 (설치 설정)
+   */
+  tool: string;
+  /**
+   * 까닭: 팔이 섰거나, 받지 않았거나, 기다리는 까닭 (0048의 3의 까닭 카드). 없으면 없다
+   */
+  reason?: Reason | null;
+  /**
+   * 링크 자리와 끝점을 계산한 로봇 모델의 지문 (인사의 답과 같다)
+   */
+  kinematics_hash: string;
+  records: RecordsStatus;
+  /**
+   * 살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
+   */
+  notices: Notice[];
+}
+/**
+ * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+ */
+export interface Client {
+  kind: ClientKind;
+  /**
+   * 사람이 읽는 이름 (인사에서 준 이름)
+   */
+  name: string;
+  /**
+   * 연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+   */
+  session?: number | null;
+}
+/**
+ * 명령 하나를 가리킨다: 보낸 연결과 그 명령의 번호 (이벤트가 어느 손님의 어느 명령인지 알린다).
+ */
+export interface CommandRef {
+  /**
+   * 연결 번호 (인사의 답에 온다)
+   */
+  session: number;
+  /**
+   * 명령 번호 (봉투의 `id`)
+   */
+  id: number;
+}
+/**
+ * 자세: 베이스 좌표계에서 본 자리와 방향.
+ */
+export interface Pose {
+  /**
+   * 자리 [mm]
+   *
+   * @minItems 3
+   * @maxItems 3
+   */
+  xyz_mm: [number, number, number];
+  /**
+   * 방향: 단위 사원수 (x, y, z, w)
+   *
+   * @minItems 4
+   * @maxItems 4
+   */
+  quat_xyzw: [number, number, number, number];
+}
+/**
+ * 그리퍼 상태.
+ */
+export interface GripperState {
+  /**
+   * 열림 폭 [mm]
+   */
+  width_mm: number;
+  /**
+   * 가려는 폭 [mm]
+   */
+  target_mm: number;
+  grip: Grip;
+  /**
+   * 서보 부하 [%]. 읽지 못했으면 없다 (온도도 같다)
+   */
+  load_percent?: number | null;
+  /**
+   * 서보 온도 [°C]
+   */
+  temp_c?: number | null;
+}
+/**
+ * 조그 상태
+ */
+export interface JogStatus {
+  kind: JogKind;
+  frame: JogFrame;
+  mode: JogMode;
+  /**
+   * 이동의 빠르기 단
+   */
+  speed: "slow" | "normal" | "fast";
+  /**
+   * 정밀의 걸음 단
+   */
+  step: "small" | "medium" | "large";
+  /**
+   * 지금 조그 입력 (축마다 -1 ~ 1, 축은 조그 명령과 같다). 조그 중이 아니면 없다
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  input?: [number, number, number, number, number, number] | null;
+  /**
+   * 섰거나 받지 않은 까닭 (사람이 읽는 글)
+   */
+  note?: string | null;
+}
+/**
+ * 까닭 하나 (0048의 3): 화면의 까닭 카드가 보인다. 상태에 실려 와서 새로 고치거나 다른 기기로 열어도 같은 카드가
+ * 뜬다. 그 일이 풀리면 빠지고(확인, 이어서, 서보가 다시 답함, 다음 명령), 손님이 한 일은 10초 뒤 빠진다.
+ */
+export interface Reason {
+  kind: ReasonKind;
+  /**
+   * 사람이 읽는 글: 무슨 일인지와 할 일. 입력 장치의 이름은 쓰지 않는다 ("LT" 대신 "허용"). 거리와 온도 같은
+   * 숫자도 여기에 든다
+   */
+  detail: string;
+  /**
+   * 관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+   */
+  joint?: number | null;
+  /**
+   * 그 일을 한 손님 (정지를 누른 쪽, 조종권을 가져간 쪽, 허용을 놓은 쪽). 컨트롤러가 스스로 한 일이면 없다
+   */
+  by?: Client | null;
+  /**
+   * 생긴 때 [ms]: 봉투의 `t`와 같은 시계 (실물은 유닉스 시각, 시뮬레이션은 시뮬레이션 시각)
+   */
+  at_ms: number;
+}
+/**
+ * 기록: 남기는지, 남은 공간, 올리기 (0048의 8)
+ */
+export interface RecordsStatus {
+  /**
+   * 기록 파일을 쓰고 있다
+   */
+  recording: boolean;
+  /**
+   * 쓰지 않는 까닭 (시계를 기다린다, 남은 공간이 모자라다, 쓰지 못했다). 쓰고 있으면 없다
+   */
+  note?: string | null;
+  /**
+   * 이 서비스의 기록 폴더: 기록의 뿌리(`records/`) 아래 경로 (예: `controller/2026-12-01_093012_serve-hori1`).
+   * 아직 열지 않았으면 없다
+   */
+  folder?: string | null;
+  /**
+   * 기록 폴더가 있는 파일 시스템의 남은 공간 [GB] (10^9 바이트). 가끔 다시 잰다. 재지 못하면 없다
+   */
+  free_gb?: number | null;
+  /**
+   * 시계가 시각 서버에 맞았다. 모르면 없다 (리눅스가 아니다)
+   */
+  clock_synced?: boolean | null;
+  /**
+   * 기록 올리기. 올리기를 보지 않으면 없다 (PC 시뮬레이션)
+   */
+  upload?: UploadStatus | null;
+}
+/**
+ * 기록 올리기 (0026의 5): 업로드 유닛이 남긴 마지막 성공과, 아직 올리지 못한 기록.
+ */
+export interface UploadStatus {
+  /**
+   * 마지막으로 올린 때: 성공한 올리기를 시작한 때, 유닉스 시각 [ms]. 아직 한 번도 올리지 못했으면 없다
+   */
+  last_ms?: number | null;
+  /**
+   * 아직 올리지 못한 기록(`records/<종류>/<세션>/`) 수. 지금 쓰는 기록은 세지 않는다
+   */
+  unsent: number;
+  /**
+   * 못 올린 기록 가운데 가장 오래된 파일의 때, 유닉스 시각 [ms]. 못 올린 기록이 없으면 없다
+   */
+  oldest_unsent_ms?: number | null;
+}
+/**
+ * 살필 것 하나 (0048의 6): 손볼 일이나 알아 둘 일. 그 일이 풀리면 목록에서 빠진다.
+ */
+export interface Notice {
+  kind: NoticeKind;
+  urgency: Urgency;
+  /**
+   * 사람이 읽는 글: 무슨 일인지와 할 일
+   */
+  detail: string;
+  /**
+   * 생긴 때: 유닉스 시각 [ms] (컨트롤러가 도는 컴퓨터의 벽시계)
+   */
+  since_ms: number;
+}
+/**
+ * 이벤트: 생기면 바로 민다
+ */
+export interface EventMsg {
+  type: "event";
+  body: Event;
+}
+/**
+ * 이동이 끝났다
+ */
+export interface DoneEvent {
+  kind: "done";
+  command: CommandRef1;
+}
+/**
+ * 명령 하나를 가리킨다: 보낸 연결과 그 명령의 번호 (이벤트가 어느 손님의 어느 명령인지 알린다).
+ */
+export interface CommandRef1 {
+  /**
+   * 연결 번호 (인사의 답에 온다)
+   */
+  session: number;
+  /**
+   * 명령 번호 (봉투의 `id`)
+   */
+  id: number;
+}
+/**
+ * 그리퍼가 섰다
+ */
+export interface GripperDoneEvent {
+  kind: "gripper_done";
+  command: CommandRef;
+  /**
+   * 막혀 섰다 (잡았다)
+   */
+  grasped: boolean;
+  /**
+   * 선 자리의 열림 폭 [mm]
+   */
+  width_mm: number;
+}
+/**
+ * 명령을 끝내지 못했다 (못 잡음, 고장, 보호 정지). 줄의 남은 명령은 버렸다
+ */
+export interface FailedEvent {
+  kind: "failed";
+  command: CommandRef;
+  /**
+   * 사람이 읽는 까닭
+   */
+  detail: string;
+}
+/**
+ * 명령을 시작하지 않고 버렸다 (정지, 줄 비우기, 앞 명령의 실패)
+ */
+export interface CancelledEvent {
+  kind: "cancelled";
+  command: CommandRef;
+}
+/**
+ * 보호 정지: 감속해 서서 버틴다. 조종권은 컨트롤러로 돌아가고, 사람 확인 뒤에 다시 받는다
+ */
+export interface ProtectiveStopEvent {
+  kind: "protective_stop";
+  cause: StopCause;
+  /**
+   * 관절 번호 (1 ~ 6). 팔 전체의 일이면 없다
+   */
+  joint?: number | null;
+  /**
+   * 사람이 읽는 까닭
+   */
+  detail: string;
+}
+/**
+ * 고장: 새 목표를 쓰지 않는다 (서보는 마지막 목표를 잡고 있다)
+ */
+export interface FaultEvent {
+  kind: "fault";
+  cause: FaultCause;
+  /**
+   * 관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+   */
+  joint?: number | null;
+  /**
+   * 사람이 읽는 까닭
+   */
+  detail: string;
+}
+/**
+ * 멈춤: 허용을 놓거나 그 신호가 끊겨 길 위에 섰다 (줄과 흐름은 그대로다). 허용을 누른 채 이어서를 보내면 간다
+ * (0048의 2)
+ */
+export interface PausedEvent {
+  kind: "paused";
+  cause: PauseCause;
+  by: Client1;
+  /**
+   * 사람이 읽는 글
+   */
+  detail: string;
+}
+/**
+ * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+ */
+export interface Client1 {
+  kind: ClientKind;
+  /**
+   * 사람이 읽는 이름 (인사에서 준 이름)
+   */
+  name: string;
+  /**
+   * 연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+   */
+  session?: number | null;
+}
+/**
+ * 거절: 번호 없는 입력(허용 신호, 조그, 걸음, 게임패드 버튼)을 받지 않았다. 번호가 있는 명령은 답으로 알린다
+ */
+export interface RefusedEvent {
+  kind: "refused";
+  by: Client2;
+  /**
+   * 받지 않은 입력 (사람이 읽는 이름: "조그", "걸음", "허용", "일어나기" 등)
+   */
+  input: string;
+  /**
+   * 받지 않은 까닭
+   */
+  detail: string;
+}
+/**
+ * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+ */
+export interface Client2 {
+  kind: ClientKind;
+  /**
+   * 사람이 읽는 이름 (인사에서 준 이름)
+   */
+  name: string;
+  /**
+   * 연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+   */
+  session?: number | null;
+}
+/**
+ * 사람 확인으로 준비로 돌아왔다
+ */
+export interface RecoveredEvent {
+  kind: "recovered";
+  by: Client3;
+}
+/**
+ * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+ */
+export interface Client3 {
+  kind: ClientKind;
+  /**
+   * 사람이 읽는 이름 (인사에서 준 이름)
+   */
+  name: string;
+  /**
+   * 연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+   */
+  session?: number | null;
+}
+/**
+ * 조종권이 바뀌었다
+ */
+export interface ControlChangedEvent {
+  kind: "control_changed";
+  /**
+   * 새 주인. 아무도 쥐지 않으면 없다
+   */
+  owner?: Client | null;
+}
+/**
+ * 모드가 바뀌었다
+ */
+export interface ModeChangedEvent {
+  kind: "mode_changed";
+  mode: Mode;
+}
+/**
+ * 켜고 끄는 흐름이 바뀌었다
+ */
+export interface PhaseChangedEvent {
+  kind: "phase_changed";
+  phase: Phase;
+  /**
+   * 사람이 읽는 까닭 (일어나지 못한 까닭 등)
+   */
+  detail?: string | null;
+}
+/**
+ * 알림: 서보 온도나 전압이 알림 기준을 넘었다
+ */
+export interface WarningEvent {
+  kind: "warning";
+  cause: WarningCause;
+  /**
+   * 관절 번호 (1 ~ 6, 그리퍼는 7). 팔 전체의 일이면 없다
+   */
+  joint?: number | null;
+  /**
+   * 사람이 읽는 글
+   */
+  detail: string;
+}
+/**
+ * 꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을
+ * 닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는
+ * 시뮬레이션에서는 오지 않는다
+ */
+export interface PowerOffEvent {
+  kind: "power_off";
+  /**
+   * 남은 기록을 다 올렸다. 못 올린 기록은 다음에 켤 때 올린다
+   */
+  uploaded: boolean;
+  /**
+   * 아직 올리지 못한 기록 수 (다 올렸으면 0). 올리기를 보지 않으면 없다
+   */
+  unsent?: number | null;
+  /**
+   * 카메라 파이를 끈 결과 (0026의 7). 끄지 않는 컨트롤러면 없다
+   */
+  camera?: CameraOff | null;
+  /**
+   * 사람이 읽는 글
+   */
+  detail: string;
+}
+
+/** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
+export const API_VERSION = "0.5";

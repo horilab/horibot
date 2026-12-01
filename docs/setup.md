@@ -9,8 +9,11 @@ PowerShell에서:
 ```powershell
 winget install --id Git.Git -e
 winget install --id astral-sh.uv -e
+winget install --id OpenJS.NodeJS.LTS -e
 winget install --id Microsoft.VisualStudioCode -e
 ```
+
+- Node는 펜던트 화면(`pendant/`)을 만들고 시험하는 데 쓴다. 22.12 이상이다.
 
 VS Code 확장:
 
@@ -46,11 +49,14 @@ git log -1 --format="%an <%ae>"
 git config user.name "<위에서 본 이름>"
 git config user.email "<위에서 본 이메일>"
 uv sync
+cd pendant
+corepack pnpm install
 ```
 
 - 작업 폴더 아래 `horilab/`에 레포 이름대로 받는다. 응용 레포도 그 옆에 받는다 ([0040](decisions/0040-github-organization.md)).
 - 커밋 작성자는 기존 커밋과 같게, 이 레포에만 설정한다 (`--global` 아님).
 - `uv sync`가 Python 3.12와 모든 패키지를 `.venv`에 맞춘다. VS Code는 이 `.venv`를 인터프리터로 쓴다 (`.vscode/settings.json`).
+- `corepack pnpm install`이 펜던트 화면의 꾸러미를 `pendant/node_modules`에 맞춘다. pnpm은 늘 corepack으로 부른다: `pendant/package.json`에 묶은 판을 받아 쓴다 (처음 한 번 받을지 물으면 Y). PC에 따로 깐 pnpm은 그 판으로 바꿔 띄우는 길이 Windows에서 깨진다 ([0048](decisions/0048-pendant-screen.md)의 9).
 
 ## 4. 확인
 

@@ -1,0 +1,138 @@
+@import "tailwindcss";
+/* 보여 주기 조각도 같은 낱말을 쓴다 (0048의 9) */
+@source "../../packages/panels/src";
+
+/*
+ * 색 변수 (0048의 1의 화면 모드): 밝게와 어둡게 두 벌. 기본은 기기 설정을 따르고, 고르면 <html data-theme>가
+ * 정한다. 상태 색, 정지, 허용 버튼 둘레, 시뮬레이션 띠는 두 모드에서 뜻이 같고 둘 다 또렷해야 한다.
+ */
+:root {
+  --bg: #eef0f3;
+  --panel: #ffffff;
+  --band: #fafbfc;
+  --sim: #f3effc;
+  --ink: #1b2330;
+  --mute: #687484;
+  --line: #dce1e7;
+  --line-strong: #b9c2ce;
+  --ok: #1c9a55;
+  --go: #2c6be0;
+  --warn: #c27200;
+  --bad: #cf3636;
+  --off: #7d8796;
+  --hold: #2c6be0;
+  --on-color: #ffffff;
+  --view: #222933;
+  --view-ink: #c9d2dd;
+  --info-soft: #eef4ff;
+  --info-line: #bcd0f7;
+  --warn-soft: #fff5e2;
+  --warn-line: #f0cf8e;
+  --bad-soft: #fdecec;
+  --bad-line: #f0b4b4;
+  color-scheme: light;
+}
+
+/* 어둡게: 고른 때와, 고르지 않고 기기가 어둡게일 때 (CSS로는 두 조건을 한 곳에 묶지 못해 값이 두 번 있다) */
+:root[data-theme="dark"] {
+  --bg: #0f1318;
+  --panel: #171c23;
+  --band: #1c222a;
+  --sim: #251e35;
+  --ink: #e6ebf1;
+  --mute: #9aa6b4;
+  --line: #2c3440;
+  --line-strong: #4a5462;
+  --ok: #2fb36b;
+  --go: #4b86f0;
+  --warn: #e8951f;
+  --bad: #e5534b;
+  --off: #7d8794;
+  --hold: #4b86f0;
+  --on-color: #ffffff;
+  --view: #0b0f13;
+  --view-ink: #c9d2dd;
+  --info-soft: #16233a;
+  --info-line: #2f4a78;
+  --warn-soft: #2d2312;
+  --warn-line: #6b4d17;
+  --bad-soft: #321a1a;
+  --bad-line: #7a2e2e;
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1318;
+    --panel: #171c23;
+    --band: #1c222a;
+    --sim: #251e35;
+    --ink: #e6ebf1;
+    --mute: #9aa6b4;
+    --line: #2c3440;
+    --line-strong: #4a5462;
+    --ok: #2fb36b;
+    --go: #4b86f0;
+    --warn: #e8951f;
+    --bad: #e5534b;
+    --off: #7d8794;
+    --hold: #4b86f0;
+    --on-color: #ffffff;
+    --view: #0b0f13;
+    --view-ink: #c9d2dd;
+    --info-soft: #16233a;
+    --info-line: #2f4a78;
+    --warn-soft: #2d2312;
+    --warn-line: #6b4d17;
+    --bad-soft: #321a1a;
+    --bad-line: #7a2e2e;
+    color-scheme: dark;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-band: var(--band);
+  --color-sim: var(--sim);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ok: var(--ok);
+  --color-go: var(--go);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-off: var(--off);
+  --color-hold: var(--hold);
+  --color-on-color: var(--on-color);
+  --color-view: var(--view);
+  --color-view-ink: var(--view-ink);
+  --color-info-soft: var(--info-soft);
+  --color-info-line: var(--info-line);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-line);
+  --color-bad-soft: var(--bad-soft);
+  --color-bad-line: var(--bad-line);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    14px/1.45 "Pretendard",
+    "Malgun Gothic",
+    "Apple SD Gothic Neo",
+    system-ui,
+    sans-serif;
+  /* 두 번 눌러 확대하지 않는다: 두 엄지로 누르는 화면이다 */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}

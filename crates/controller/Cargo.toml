@@ -27,6 +27,8 @@ sha2 = "0.11.1"
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
 # API 서버의 실행기 (0047의 10): API 스레드 하나에서 돈다
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+# 펜던트 화면 파일 내기 (0047의 10, 0048의 8): 미리 눌러 둔 gzip 파일을 받는 쪽에 맞춰 낸다
+tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
 # 서비스의 통합 시험은 로봇 모듈과 같은 클라이언트로 붙는다 (0023의 4)

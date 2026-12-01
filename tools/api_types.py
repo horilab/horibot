@@ -1,18 +1,21 @@
 """API 타입 다시 만들기 (docs/decisions/0044-controller-structure.md의 2, 쓰는 설정은 0046의 11 재기 5 결과).
 
-    uv run tools/api_types.py            정의 파일과 Python 타입을 다시 쓴다
+    uv run tools/api_types.py            정의 파일과 Python, TypeScript 타입을 다시 쓴다
     uv run tools/api_types.py --check    지금 파일이 원본과 같은지만 본다 (다르면 1로 끝난다)
 
 - 원본은 crates/api(Rust)다. 정의 파일(schema/horibot-api.json)은 cargo로 뽑고, Python 타입
-  (packages/bus/src/horibot_bus/api.py)은 그 정의 파일에서 datamodel-code-generator로 뽑는다. TypeScript 타입은
-  펜던트 화면을 만들 때 더한다.
+  (packages/bus/src/horibot_bus/api.py)은 그 정의 파일에서 datamodel-code-generator로, 펜던트 화면의 TypeScript
+  타입(pendant/packages/contract/src/api.ts)은 json-schema-to-typescript로 뽑는다 (0048의 9). TypeScript를 뽑으려면
+  Node와 펜던트의 꾸러미가 있어야 한다 (`pendant`에서 `corepack pnpm install`).
 - 정의가 지난 커밋과 다른데 판(crates/api의 API_VERSION)이 같으면 쓰지 않고 판을 올리라고 한다. 더하기만 했으면
   뒷자리, 지우거나 이름을 바꿨으면 앞자리를 올린다. 앞자리가 0인 동안은 뒷자리만 올린다 (0046의 9).
-- 시험이 같은지 본다: 정의 파일은 crates/api/tests/schema.rs, Python 타입은 packages/bus/tests/test_api.py.
+- 시험이 같은지 본다: 정의 파일은 crates/api/tests/schema.rs, Python 타입은 packages/bus/tests/test_api.py,
+  TypeScript 타입은 pendant/packages/contract의 vitest.
 """
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +24,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "schema" / "horibot-api.json"
 PYTHON = ROOT / "packages" / "bus" / "src" / "horibot_bus" / "api.py"
+CONTRACT = ROOT / "pendant" / "packages" / "contract"
+TYPESCRIPT = CONTRACT / "src" / "api.ts"
 
 # datamodel-code-generator 설정 (0046의 11 재기 5 결과)
 CODEGEN_OPTIONS = [
@@ -116,6 +121,29 @@ def python_types(schema_text: str) -> str:
     return _ruff(["format", "--quiet"], text)
 
 
+def typescript_types(schema_text: str) -> str:
+    """정의 파일에서 뽑은 TypeScript 타입 (펜던트의 contract 꾸러미가 가진 스크립트로)."""
+    node = shutil.which("node")
+    if node is None:
+        sys.exit("Node가 없어 TypeScript 타입을 뽑지 못한다: docs/setup.md대로 Node를 깐다")
+    if not (CONTRACT / "node_modules" / "json-schema-to-typescript").exists():
+        sys.exit("펜던트의 꾸러미가 없다: pendant 폴더에서 `corepack pnpm install`을 먼저 돌린다")
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "horibot-api.json"
+        source.write_text(schema_text, encoding="utf-8")
+        result = subprocess.run(
+            [node, "scripts/api-types.mjs", str(source)],
+            cwd=CONTRACT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+    if result.returncode != 0:
+        sys.exit(f"TypeScript 타입을 뽑지 못했다:\n{result.stderr}")
+    return result.stdout
+
+
 def _committed_schema() -> dict | None:
     """지난 커밋의 정의 파일. 없으면 None."""
     result = subprocess.run(
@@ -154,8 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     schema_text = rust_schema()
-    python_text = python_types(schema_text)
-    files = [(SCHEMA, schema_text), (PYTHON, python_text)]
+    files = [
+        (SCHEMA, schema_text),
+        (PYTHON, python_types(schema_text)),
+        (TYPESCRIPT, typescript_types(schema_text)),
+    ]
     if args.check:
         stale = [
             path.relative_to(ROOT).as_posix()

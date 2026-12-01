@@ -321,7 +321,7 @@ jenga/
 | 화면이 붙는 길 | FastAPI의 WebSocket | zenoh-ts 1.10.2 | zenoh-ts는 라우터에 플러그인이 더 들고 README에 WSS 설명이 없다. 백엔드는 어차피 있다 | |
 | 백엔드 | FastAPI 0.165, uvicorn 0.55 | (조건) | | MIT, BSD-3 |
 | 화면 | React 19.3, Vite 8.3(8.4.0은 2026-11-26에 나왔다), R3F 9.8(three 0.187), drei 10.7, zustand 5.1, Tailwind 4.3, shadcn/ui(CLI 4.23), TypeScript 6.0, pnpm 12 | (조건). TypeScript 7.0 | TypeScript 7.0은 도구가 쓸 API가 없어 typescript-eslint가 아직 받지 않는다 | MIT, TypeScript는 Apache-2.0 |
-| 화면 검사 | ESLint 10.15, typescript-eslint 8.74, eslint-plugin-import-x 4.18(경로 풀기 eslint-import-resolver-typescript 4.4), eslint-plugin-react-hooks 7.1, eslint-plugin-react-refresh 0.5 | eslint-plugin-import 2.32 | eslint-plugin-import는 ESLint 9까지만 받는다 | MIT, 경로 풀기는 ISC |
+| 화면 검사 | ESLint 10.15, typescript-eslint 8.74, eslint-plugin-import-x 4.18(경로 풀기 eslint-import-resolver-typescript 4.4), eslint-plugin-react-hooks 7.1, eslint-plugin-react-refresh 0.5, 모양 맞추기는 Prettier 3.10 | eslint-plugin-import 2.32 | eslint-plugin-import는 ESLint 9까지만 받는다 | MIT, 경로 풀기는 ISC |
 | 버스 기록 | MCAP (Python `mcap` 1.6.0) | 직접 만든 형식 | 컨트롤러 기록(0044)과 같은 형식이라 도구가 하나다 | MIT |
 | 영상 저장 | PyAV 19.0 (H.264). 뎁스는 무손실 장 | 원본 그대로 | 원본은 20분에 44 GB다 | BSD-3 (속의 ffmpeg는 따로) |
 | 큰 파일 저장 | NAS 폴더 + rclone | SeaweedFS, Garage, RustFS, MinIO | 쓰는 쪽이 우리 스크립트, MLflow, 학습 코드뿐이라 S3가 필요 없다. 필요해지면 SeaweedFS(Apache-2.0)부터 본다. MinIO는 닫혔다 | |
@@ -333,7 +333,7 @@ jenga/
 | 강화학습 | Stable-Baselines3 2.9.2, PyTorch 2.15 | skrl 2.1, TorchRL 0.15 | 2·3층의 작은 정책에 충분하고 gymnasium과 맞는다. 1층의 첫 모델은 PyTorch의 작은 모델이다 | MIT |
 | VLA | 처음부터 학습하지 않고 허깅페이스의 사전학습 모델을 골라 우리 데이터로 미세조정한다. 첫 후보는 SmolVLA (LeRobot 0.7.0) | π0 계열 | GPU가 3060 12 GB라서다 (사용자, 2026-11-30). 미세조정 방법(전체, LoRA, QLoRA 등)은 고른 모델이 12 GB에 드는지를 보고 그때 고르고, 12 GB로 안 되면 GPU를 빌린다 (돈이 들어 그때 묻는다). 모델을 고르는 기준: 12 GB에서 학습되고 팔이 움직이는 동안 제때 도는지, 사전학습한 로봇·카메라 구성이 우리(6축, 평행 그리퍼, 손목 D405 하나)와 비슷한지, 라이선스, LeRobot 지원. 후보와 메모리는 3단계에서 확인한다. SmolVLA가 12 GB에 드는지도 확인하지 못했다 (요약 글의 "배치 8에 10 ~ 16 GB") | Apache-2.0 |
 | 모듈 띄우기 | PC는 Windows에서 바로, NAS는 Compose | Kubernetes, 모두 컨테이너 | 기계가 PC 하나, NAS, 파이 둘이라 나눠 줄 것이 없다. 컨테이너 안에서는 영상과 GPU 길이 한 겹 더 든다 | |
-| 시험 | pytest, cargo test, vitest 5.1 (Testing Library, 3D 조각은 @react-three/test-renderer 9.1. 브라우저 흉내는 jsdom 31과 happy-dom 21 가운데 [0048](0048-pendant-screen.md)의 9대로 고른다) | | | MIT |
+| 시험 | pytest, cargo test, vitest 5.1 (Testing Library, 브라우저 흉내는 happy-dom 21, 3D 조각은 @react-three/test-renderer 9.1) | jsdom 31 | jsdom에는 포인터 붙잡기가 없어 허용 버튼을 시험하지 못한다 ([0048](0048-pendant-screen.md)의 9) | MIT |
 
 - 화면 도구도 [0047](0047-controller-service.md)의 10처럼 올린 지 일주일이 안 된 판은 쓰지 않는다 (2026-12-01에는 Vite 8.4.0, vitest 5.1.2, ESLint 10.16.0, pnpm 12.25.1).
 - 레포 사이 받기는 원문으로 확인했다. uv는 git 원천에 `tag`와 `subdirectory`를 주고, cargo는 git 레포 안에서 이름으로 크레이트를 찾는다 (0040에서 미확인이던 것).

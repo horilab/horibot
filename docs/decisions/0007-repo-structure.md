@@ -46,7 +46,7 @@ horibot/
 │   ├── controller/   컨트롤러: 실행 루프, 안전 검사, 경로 계획(궤적, 0033), 조종권, API 서버(펜던트 화면, WSS), 기록, 서보 준비·맨 서보 확인 명령
 │   └── bench/        파이에서 미리 재는 시험 프로그램: 교차 빌드 확인, 실행 루프 부하 시험 (0026)
 ├── schema/           crates/api에서 뽑은 정의 파일 (JSON Schema, 커밋한다)
-├── pendant/          펜던트 화면 (웹, R3F). 컨트롤러가 HTTPS로 내보낸다 (0023)
+├── pendant/          펜던트 화면 (pnpm 워크스페이스: packages/의 contract·panels·scene과 app/). 컨트롤러가 내보낸다 (0023, 0048의 9)
 ├── pyproject.toml, uv.lock, .python-version   Python 워크스페이스 (PC)
 ├── packages/
 │   ├── design/       치수 값 → 부품·조립 → 출력 파일·URDF·MJCF·부품표 → 검사. 응용이 쓰는 설계 라이브러리 허용 목록, 팔 모델 입구, 모델 묶음 내기 (0040, 0046)
@@ -78,9 +78,11 @@ horibot/
   - 파이에서도 도는 servo, camera와 응용이 따로 설치해 쓸 bus, camera-calibration은 무거운 라이브러리를 불러오지 않는다.
   - 따로 설치되는 것(servo, camera, bus, camera-calibration)은 불러오는 것을 모두 자기 pyproject에 적는다. 한 환경에 다 깔린 PC에서는 빠진 의존성이 드러나지 않기 때문이다.
   - Rust: servo, api, kinematics는 다른 horibot 크레이트를 부르지 않는다. collision은 kinematics만, client는 api만 부른다. controller는 servo, api, kinematics, collision을 부른다 (시험에서는 client도 부른다: 서비스의 통합 시험이 로봇 모듈과 같은 클라이언트로 붙는다). robot-module은 api, client, kinematics, collision만 부르고 controller는 부르지 않는다: 컨트롤러 안쪽에 닿지 않고 같은 기구학과 부딪힘 검사를 쓴다 ([0046](0046-software-foundation.md)). bench는 servo와 controller의 실시간 함수(rt)를 부른다 (실행 명령과 같은 코드로 잰다, [0026](0026-pi-runtime-deploy-records.md)). 시리얼 크레이트는 servo만 쓴다.
+  - 펜던트 화면 ([0048](0048-pendant-screen.md)의 9): contract는 아무것도 부르지 않는다. panels는 react와 contract만, scene은 react, three, R3F, contract만 부른다. 연결, 상태 저장(zustand), drei는 app만 쓰고, 꾸러미는 app을 부르지 않는다.
 - 경계는 문서에만 두지 않고 코드 검사로 막는다.
   - Python: `tests/test_structure.py`가 커밋 전 검사에서 위 규칙을 모두 본다. 규칙의 원본은 그 파일이고, 아직 없는 패키지(camera-calibration)와 크레이트(kinematics, collision, robot-module)의 규칙도 미리 들어 있다. 규칙이 없는 새 패키지는 테스트를 통과하지 못한다. 서보에 직접 닿는 import는 ruff(banned-api)가 편집기에서도 바로 표시한다.
   - Rust: 크레이트는 Cargo.toml에 적은 크레이트만 부를 수 있고, 크레이트 안의 경계(움직이는 명령은 joints만, [0024](0024-servo-bus.md))는 모듈 공개 범위로 컴파일러가 막는다. 크레이트 사이 방향과 시리얼 크레이트 자리는 같은 테스트가 `cargo metadata`로 본다.
+  - 펜던트 화면: 같은 테스트가 꾸러미마다 `package.json`의 의존성을 허용 목록과 견주고, ESLint가 소스의 import가 제 `package.json`에 적힌 것만 쓰는지와 조각이 연결, 기억, `<Canvas>`를 쓰지 않는지 본다.
 - 경로 계획(IK, 궤적)은 컨트롤러 안에 Rust로 둔다 ([0033](0033-planning-and-simulation.md)). 기구학과 부딪힘 검사는 로봇 모듈을 만들 때 크레이트(kinematics, collision)로 떼어 같이 쓴다 ([0046](0046-software-foundation.md)의 10).
 - 응용과 응용에 딸린 값(블록·박스 규격, 자리)과 출력물은 응용 레포에 둔다 ([0040](0040-github-organization.md)). 젠가 설계 코드만 팔 모델 입구가 생길 때까지 이 레포의 design에 임시로 둔다 ([0046](0046-software-foundation.md)의 6). 무거운 의존성(AI 모델 등)은 응용 레포에만 들어온다.
 - 파이 카메라 프로그램의 Python 버전과 pyrealsense2 설치 방법은 hori3에 26.04를 깔 때 실제로 시험해 정한다 (보는 순서는 [0026](0026-pi-runtime-deploy-records.md)의 1). 그 밖의 후보는 conda-forge의 librealsense와 서드파티 휠(dreamscale-pyrealsense2)이다. camera 패키지는 그 Python 버전에서도 돌아야 한다.
