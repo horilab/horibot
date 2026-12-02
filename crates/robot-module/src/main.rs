@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! horibot-robot-module path  --model <로봇 모델 파일> --queries <물음 파일> [--scene <장면 파일>]
-//!                            [--collision data/collision] [--fingers swept|<열림 폭 mm>] [--seed 1] [--out <답 파일>]
+//!                            [--collision data/collision] [--fingers swept|<열림 폭 mm>] [--seed 1]
+//!                            [--extra-margin 2] [--out <답 파일>]
 //! horibot-robot-module check (같은 인자, 길을 찾지 않고 곧은 길만 본다)
 //! ```
 //!
@@ -13,12 +14,15 @@
 //!   이름 붙은 자세를 부를 수 있다. ignore는 그 물음에서 닿아도 되는 물체다 (없어도 된다).
 //! - 답 파일: 물음마다 경유 자세(°), 곧은 길로 지났는지, 가장 빠듯한 짝과 남는 거리. 찾지 못하면 까닭.
 //! - 손가락: 기본은 컨트롤러의 실행처럼 닫은 자리부터 다 연 자리까지 쓸고 간 모양이다. 닫고 움직이는 순서는 0을 준다.
+//! - 계획 여유: path와 check 모두 로봇 자신·책상·벽 짝을 컨트롤러의 여유에 `--extra-margin`(기본
+//!   [`EXTRA_MARGIN_MM`])을 더한 여유로 본다 (끝 자세도). 남는 거리는 그 여유를 넘은 거리다. 장면의 물체는 물체마다
+//!   여유를 그대로 쓴다.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use horibot_collision::{Fingers, RobotFile, Scene};
-use horibot_robot_module::path::Planner;
+use horibot_robot_module::path::{EXTRA_MARGIN_MM, Planner};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -69,6 +73,8 @@ struct Options {
     out: Option<PathBuf>,
     fingers: Fingers,
     seed: u64,
+    /// 계획 여유 [mm]: 로봇 자신·책상·벽 짝의 여유에 더한다
+    extra_margin: f32,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -83,6 +89,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut out = None;
     let mut fingers = Fingers::Swept;
     let mut seed = 1u64;
+    let mut extra_margin = EXTRA_MARGIN_MM;
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
         let value = rest
@@ -110,6 +117,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .parse()
                     .map_err(|_| format!("--seed는 수다: {value}"))?
             }
+            "--extra-margin" => {
+                extra_margin = value
+                    .parse()
+                    .ok()
+                    .filter(|v: &f32| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| format!("--extra-margin은 0 이상의 mm다: {value}"))?
+            }
             other => return Err(format!("모르는 인자다: {other}")),
         }
     }
@@ -122,6 +136,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         out,
         fingers,
         seed,
+        extra_margin,
     })
 }
 
@@ -141,6 +156,8 @@ fn degrees(q: &[f64; 6]) -> [f64; 6] {
 fn run(options: &Options) -> Result<bool, String> {
     let robot = RobotFile::load(&options.model)?;
     let model = robot.model(&options.collision, options.fingers)?;
+    // 길과 검사는 컨트롤러의 여유에 계획 여유를 더해 본다
+    let model = model.with_margin(model.margin() + options.extra_margin);
     let scene = match &options.scene {
         Some(path) => Scene::load(path)?,
         None => Scene::default(),
@@ -191,7 +208,7 @@ fn run(options: &Options) -> Result<bool, String> {
         answers.push(answer);
     }
     if let Some(out) = &options.out {
-        write_answers(out, &scene, options, &robot, &answers)?;
+        write_answers(out, &scene, options, &robot, model.margin(), &answers)?;
     }
     Ok(all_ok)
 }
@@ -289,12 +306,16 @@ fn write_answers(
     scene: &Scene,
     options: &Options,
     robot: &RobotFile,
+    margin_mm: f32,
     answers: &[Answer],
 ) -> Result<(), String> {
     let body = json!({
         "command": options.command,
         "scene": scene.name,
         "seed": options.seed,
+        // 로봇 자신·책상·벽 짝을 본 여유 (컨트롤러의 여유 + 계획 여유) [mm]
+        "margin_mm": margin_mm,
+        "extra_margin_mm": options.extra_margin,
         "kinematics_hash": robot.kinematics_hash,
         "fingers": match options.fingers {
             Fingers::Swept => json!("swept"),

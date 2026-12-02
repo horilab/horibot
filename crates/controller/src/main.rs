@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use horibot_controller::bus_timing;
@@ -2286,6 +2286,8 @@ struct Ready {
     servo_values: Value,
     /// 쓴 시험 값 (쓰기 전 값과 같이)
     written: Value,
+    /// 기록의 시각 0(`t_s` = 0)인 때의 세계 시각 [유닉스 s]: 카메라 사진(파이 시계의 유닉스 시각)과 기록을 맞춘다
+    t0_unix_s: f64,
 }
 
 /// 실행 루프 스레드가 끝낸 모양.
@@ -2516,6 +2518,8 @@ fn drive_script<B: ServoBus + Send + 'static>(
         .as_ref()
         .map_or(Value::Null, LoopThread::to_json);
     meta["servo_values"] = ready.servo_values;
+    // samples.csv와 events.csv의 t_s = 0인 때의 세계 시각 [유닉스 s]. 사진을 단계 시각으로 고를 때 쓴다 (0049)
+    meta["t0_unix_s"] = json!(ready.t0_unix_s);
     if !source.trials.is_empty() {
         meta["trial"]["written"] = ready.written;
     }
@@ -2680,6 +2684,14 @@ fn drive_loop<B: ServoBus>(
         .as_ref()
         .filter(|_| runner.script().uses_gripper());
     let mut run = RunLoop::start(joints, job.settings.run_loop, gripper).map_err(fail)?;
+    // 그리퍼를 쓰지 않고 끝에 토크를 끄는 순서는 그리퍼에도 끄라고 보낸다: 앞 판을 세우면 그리퍼가 켜진 채 남아
+    // 닫은 손가락을 밀었다 (2026-12-02). 실행 루프에는 넣지 않는다 (그리퍼의 보호, 온도, 답이 순서를 막지 않게)
+    if gripper.is_none()
+        && runner.script().releases()
+        && let Some(installed) = &job.settings.gripper
+    {
+        run.release_also(installed.joint.id);
+    }
     // 직교 조그는 실행 루프가 도구 끝점을 단 기구학으로 박자마다 관절 속도를 낸다 (0043). 조그는 여섯 관절을 다 켠다
     if runner.has_jog() {
         run.set_kinematics(job.settings.kinematics.clone())
@@ -2703,17 +2715,22 @@ fn drive_loop<B: ServoBus>(
         console.say(&text);
         push_event(records, dropped, 0.0, "start", text);
     }
+    // 기록의 시각은 여기서부터 잰다. 세계 시각은 단조 시계 바로 뒤에 읽는다 (사이는 1 µs 안)
+    let start = rt::now_ns();
+    let t0_unix_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(f64::NAN, |since| since.as_secs_f64());
     let _ = ready.send(Ok(Ready {
         thread,
         servo_values,
         written: applied.to_json(),
+        t0_unix_s,
     }));
 
     let period_ns = u64::try_from(LOOP_PERIOD.as_nanos()).unwrap_or(u64::MAX);
     let period_us = period_ns / 1_000;
     let mut stats = LoopStats::default();
     let mut seen = BTreeSet::new();
-    let start = rt::now_ns();
     let mut next = start;
     let mut last = start;
     let mut tick = |run: &mut RunLoop<B>, label: &str, stats: &mut LoopStats| -> f64 {

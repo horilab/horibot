@@ -530,6 +530,15 @@ impl Model {
         self.margin
     }
 
+    /// 로봇 자신·책상·벽 짝의 여유만 바꾼 모형. 길 찾기는 컨트롤러의 여유에 계획 여유를 더한 모형으로 찾는다: 실행에서
+    /// 팔이 계획한 길에서 조금 벗어나도 컨트롤러의 여유 안으로 들지 않게 한다 (docs/decisions/0046의 5).
+    pub fn with_margin(&self, margin_mm: f32) -> Model {
+        Model {
+            margin: margin_mm,
+            ..self.clone()
+        }
+    }
+
     /// 부품 수.
     pub fn len(&self) -> usize {
         self.parts.len()

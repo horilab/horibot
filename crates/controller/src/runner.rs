@@ -30,7 +30,7 @@
 //! [[steps]]
 //! pause = "팔을 받쳤으면 (다음에 토크를 끈다)"
 //! [[steps]]
-//! release = true            # 모든 관절의 토크를 끈다 (마지막 단계만)
+//! release = true            # 모든 관절과 그리퍼의 토크를 끈다 (마지막 단계만)
 //! ```
 //!
 //! 조그 단계(0043): 게임패드의 지금 상태를 박자마다 조그 명령으로 바꿔 넣는다 ([`crate::jog`]). 실행 명령은 움직이기
@@ -253,9 +253,15 @@ fn blocked_text(model: &Model, what: &str, blocked: &crate::collision::Blocked) 
 
 impl Script {
     /// 실행 루프에 그리퍼 서보를 같이 켠다: 그리퍼 단계가 있거나, 조그 단계가 있고 로봇 설정에 닫은 자리를 잰 그리퍼가
-    /// 있다 (조그는 RT로 쥐고 편다, 0043). 참이면 로봇 설정에 그리퍼가 있다.
+    /// 있다 (조그는 RT로 쥐고 편다, 0043). 참이면 로봇 설정에 그리퍼가 있다. 그리퍼를 쓰지 않는 순서의 토크 끄기는
+    /// 실행 루프 밖의 그리퍼에도 끄라고 보낸다 ([`Script::releases`], `RunLoop::release_also`).
     pub fn uses_gripper(&self) -> bool {
         self.gripper
+    }
+
+    /// 마지막 단계가 토크 끄기다.
+    pub fn releases(&self) -> bool {
+        self.steps.last() == Some(&Step::Release)
     }
 
     /// 시험 순서를 읽고 로봇 설정과 맞춰 본다. 관절은 영점이 있어야 하고, 목표는 소프트 한계 안이어야 하고(실행
@@ -658,7 +664,9 @@ impl Script {
                 Step::Grip(width) => {
                     format!("그리퍼: 열림 폭 {width} mm로 (가다 막혀 서면 잡은 것)")
                 }
-                Step::Release => "토크 끄기: 모든 관절".to_owned(),
+                Step::Release => {
+                    "토크 끄기: 모든 관절과 그리퍼 (로봇 설정에 그리퍼가 있으면)".to_owned()
+                }
                 Step::Trial(trials) if trials.is_empty() => "시험 값: 처음 값으로".to_owned(),
                 Step::Trial(trials) => trials.describe(),
                 Step::Jog => {
@@ -1295,7 +1303,14 @@ impl Runner {
                 (Phase::Begin, Step::Release) => {
                     return match run.release_all() {
                         Ok(()) => {
-                            let text = format!("[{}] 모든 관절의 토크를 껐다", self.label());
+                            let what = if run.gripper().is_some() {
+                                "모든 관절과 그리퍼의 토크를 껐다"
+                            } else if run.releases_also().is_some() {
+                                "모든 관절의 토크를 끄고 그리퍼에도 끄라고 보냈다"
+                            } else {
+                                "모든 관절의 토크를 껐다"
+                            };
+                            let text = format!("[{}] {what}", self.label());
                             self.note(console, text);
                             self.index += 1;
                             self.released = true;
@@ -1973,6 +1988,28 @@ mod tests {
         );
         assert!(keys.said.iter().any(|line| line.contains("식히는 중")));
         assert!(keys.said.iter().any(|line| line.contains("더 식지 않아")));
+    }
+
+    /// 토크 끄기만 있는 순서는 그리퍼를 실행 루프에 넣지 않는다 (보호가 걸렸거나 떼어 낸 그리퍼로도 돈다). 끝의
+    /// 토크 끄기가 실행 루프 밖의 그리퍼에도 끄라고 보내는 것은 실행 명령이 맡는다 (`releases`).
+    #[test]
+    fn release_alone_keeps_the_gripper_out_of_the_loop() {
+        let text = "name = \"t\"\njoints = [\"j3\"]\n[[steps]]\nmove = { j3 = 10.0 }\n\
+                    [[steps]]\nrelease = true\n";
+        let script = Script::parse(text, &full_settings()).unwrap();
+        assert!(!script.uses_gripper());
+        assert!(script.releases());
+        assert!(
+            script.describe().contains("토크 끄기: 모든 관절과 그리퍼"),
+            "{}",
+            script.describe()
+        );
+        let no_release = "name = \"t\"\njoints = [\"j3\"]\n[[steps]]\nmove = { j3 = 10.0 }\n";
+        assert!(
+            !Script::parse(no_release, &full_settings())
+                .unwrap()
+                .releases()
+        );
     }
 
     #[test]

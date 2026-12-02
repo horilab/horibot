@@ -288,6 +288,8 @@ pub struct RunLoop<B: ServoBus> {
     ids: Vec<u8>,
     settings: LoopSettings,
     gripper: Option<Gripper>,
+    /// 토크 끄기에서 같이 끌, 실행 루프에 없는 서보 (그리퍼를 쓰지 않는 순서가 앞 판이 켜 둔 그리퍼를 끈다)
+    release_also: Option<u8>,
     /// 지금 따르는 목표 [rad] (관절 순서)
     targets: Vec<f64>,
     /// 처짐 보정 [rad]: 서보에 쓰는 목표는 targets + corrections (+ 앞당김)다
@@ -411,6 +413,7 @@ impl<B: ServoBus> RunLoop<B> {
             ids,
             settings,
             gripper,
+            release_also: None,
             targets: Vec::new(),
             corrections: Vec::new(),
             pushed: Vec::new(),
@@ -1078,7 +1081,23 @@ impl<B: ServoBus> RunLoop<B> {
                 failed.get_or_insert(e);
             }
         }
+        if let Some(id) = self.release_also {
+            // 실행 루프에 없는 서보는 끄라고 보내기만 한다: 없거나 답하지 않아도 토크 끄기는 실패하지 않는다
+            let _ = self.joints.torque_off_unopened(id);
+        }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// 토크 끄기([`RunLoop::release_all`])에서 실행 루프에 없는 서보 하나도 끄라고 보낸다. 그리퍼를 쓰지 않는 순서가
+    /// 앞 판이 켜 둔 그리퍼를 끈다 (2026-12-02: 세운 다이얼 판 뒤 앉히는 순서가 관절만 꺼서, 닫은 손가락을 45분 넘게
+    /// 밀었다). 실행 루프에 넣지 않으므로 그 서보의 보호, 온도, 답이 순서를 막지 않는다.
+    pub fn release_also(&mut self, id: u8) {
+        self.release_also = Some(id);
+    }
+
+    /// 토크 끄기에서 같이 끄라고 보낼, 실행 루프에 없는 서보.
+    pub fn releases_also(&self) -> Option<u8> {
+        self.release_also
     }
 
     /// 서보마다 남은 목표를 읽어 붙잡는다. 처짐 보정을 켰으면 남은 목표에 보정이 들어 있으므로, 목표는 읽은
@@ -3414,6 +3433,49 @@ mod tests {
         run.resume().unwrap();
         assert_eq!(run.tick(DT), &Mode::Holding);
         assert_eq!(fake(&mut run, 1).get(reg::TORQUE_ENABLE), 1);
+    }
+
+    /// 실행 루프에 없는 그리퍼도 토크 끄기에서 끈다 (앞 판이 켜 둔 그리퍼, 2026-12-02). 그 서보가 답하지 않아도
+    /// 토크 끄기는 실패하지 않는다.
+    #[test]
+    fn release_all_also_turns_off_a_servo_outside_the_loop() {
+        let settings = Settings::parse(&format!("{TEST_J3}{TEST_GRIPPER}")).unwrap();
+        let gripper = settings.gripper.clone().unwrap();
+        let mut j3 = settings.joint("j3").unwrap().clone();
+        j3.calibration = Some(Calibration {
+            pin: 0.0,
+            zero_raw: 2048,
+            direction: Direction::Same,
+            position_offset: 0,
+        });
+        let on_bus = [
+            Servo::from_joint(&j3).unwrap(),
+            Servo::from_joint(&gripper.joint).unwrap(),
+        ];
+        let bus = open_fake_bus(
+            on_bus
+                .iter()
+                .map(|servo| programmed(FakeServo::with(servo.id, 2825, 2048), servo)),
+        );
+        // 실행 루프는 j3만 연다: 그리퍼는 버스에 있지만 이 순서는 쓰지 않는다
+        let joints = Joints::open(
+            bus,
+            vec![Servo::from_joint(&j3).unwrap()],
+            Caps::for_loop(&SETTINGS),
+        )
+        .unwrap();
+        let mut run = RunLoop::start(joints, SETTINGS, None).unwrap();
+        fake(&mut run, 1).set(reg::TORQUE_ENABLE, reg::TORQUE_ON);
+        for _ in 0..50 {
+            run.tick(DT);
+        }
+        run.release_also(gripper.joint.id);
+        run.release_also(42); // 버스에 없는 서보도 실패로 치지 않는다
+        run.release_all().unwrap();
+        assert_eq!(fake(&mut run, 0).get(reg::TORQUE_ENABLE), reg::TORQUE_OFF);
+        run.release_also(gripper.joint.id);
+        run.release_all().unwrap();
+        assert_eq!(fake(&mut run, 1).get(reg::TORQUE_ENABLE), reg::TORQUE_OFF);
     }
 
     #[test]

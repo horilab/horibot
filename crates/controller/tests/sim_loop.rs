@@ -242,6 +242,13 @@ fn the_run_command_finishes_a_script_on_the_simulation() {
     let installation = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/installation.toml");
     std::fs::copy(installation, dir.join("installation.toml")).unwrap();
     std::fs::write(dir.join("script.toml"), RUN_SCRIPT).unwrap();
+    let unix_now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    let before = unix_now();
     let output = Command::new(env!("CARGO_BIN_EXE_horibot-controller"))
         .arg("run")
         .arg("--settings")
@@ -261,6 +268,7 @@ fn the_run_command_finishes_a_script_on_the_simulation() {
         .stdin(Stdio::null())
         .output()
         .expect("실행 명령을 띄우지 못했다");
+    let after = unix_now();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
@@ -290,6 +298,9 @@ fn the_run_command_finishes_a_script_on_the_simulation() {
         "시뮬레이션은 보통 스레드로 돈다: {meta}"
     );
     assert_eq!(meta["dropped_records"], 0, "{meta}");
+    // 기록의 시각 0(t_s = 0)인 때의 세계 시각: 카메라 사진과 단계 시각을 맞춘다 (0049)
+    let t0 = meta["t0_unix_s"].as_f64().expect("t0_unix_s");
+    assert!(before <= t0 && t0 <= after, "{t0}: {before} ~ {after}");
     assert!(meta["environment"]["host"].is_string());
     let ticks = meta["loop"]["ticks"].as_u64().unwrap();
     assert!(ticks > 50, "{ticks}박자");

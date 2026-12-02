@@ -16,8 +16,17 @@
 //! 쉬는 자세에서 떠나고 쉬는 자세로 오는 길은 늘 쉬는 자세 위를 거친다: 그 사이는 J2만 움직이는 곧은 길이다
 //! (docs/decisions/0037). 부딪힘 검사는 받침에 앉는 짝을 그 길 둘레(관절마다 2°)에서 보지 않아서, 그 둘레 안에서
 //! 옆으로 가는 길은 받침을 누르거나 긁을 수 있다. 그래서 그 밖의 길은 받침에 앉는 짝도 늘 보는 모형으로 찾는다.
+//!
+//! 계획 여유: 길은 로봇 자신·책상·벽에서 컨트롤러의 여유(로봇 설정의 margin_mm)에 [`EXTRA_MARGIN_MM`]을 더한 만큼
+//! 떨어지게 찾는다. 받는 쪽([`Planner::new`]에 주는 모형)이 [`Model::with_margin`]으로 더한다. 컨트롤러의 여유만큼만
+//! 떨어진 길은 실행에서 팔이 계획한 길을 조금만 벗어나도 그 여유 안으로 든다 (2026-12-02 캘리브레이션 길에서 남는
+//! 거리 0.5 mm인 길이 나왔다). 장면의 물체는 물체마다 여유(계획용, 정밀도 재기와 캘리브레이션은 5 mm)를 그대로 쓴다.
 
 use horibot_collision::{Clearance, Model, Scene};
+
+/// 계획 여유 [mm]: 길 찾기가 로봇 자신·책상·벽 짝의 여유(컨트롤러의 여유)에 더한다. 가정: 장면 물체의 여유(5 mm)와
+/// 같은 거리가 되게 잡았다. 실행 기록의 뒤처짐(관절마다 다르게 늦는 만큼 길에서 벗어난다)으로 다시 정한다
+pub const EXTRA_MARGIN_MM: f32 = 2.0;
 
 /// 나무를 한 번에 뻗는 걸음 [mm] (팔이 움직이는 거리)
 pub const STEP_MM: f64 = 60.0;
@@ -513,6 +522,60 @@ mod tests {
         assert_eq!(plan(rest, above), vec![rest, above]);
         assert_eq!(plan(above, rest), vec![above, rest]);
         assert_eq!(plan(above, far), vec![above, far]);
+    }
+
+    /// 곧은 길의 가운데에서 손이 받침(링크 0) 위 4 mm를 지나간다: 컨트롤러의 여유(3 mm)로는 곧게 가고, 계획 여유를
+    /// 더한 모형(5 mm)으로는 비켜 가며 길 전체가 5 mm 넘게 떨어진다.
+    #[test]
+    fn a_path_keeps_the_planning_margin_from_the_robot_itself() {
+        let kinematics = arm();
+        let part = |name: &str, link: usize, center: [f32; 3], half: f32| PartSpec {
+            name: name.to_owned(),
+            group: name.to_owned(),
+            frame: String::new(),
+            link,
+            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            translation_mm: [0.0; 3],
+            pieces: Arc::new(vec![cube(center, half)]),
+            sweep: None,
+        };
+        let from = [-0.6, 0.5, 1.2, 0.0, 0.0, 0.0];
+        let to = [0.6, 0.5, 1.2, 0.0, 0.0, 0.0];
+        let middle = kinematics.link_frames(&[0.0, 0.5, 1.2, 0.0, 0.0, 0.0])[5];
+        let [x, y, z] = middle.position.map(|v| (v * 1e3) as f32);
+        // 손(반 15 mm 상자)은 링크 6과 같이 기울어 있다: 가장 낮은 꼭짓점이 가운데에서 내려간 만큼. J1만 도는 길이라
+        // 손의 높이는 길 내내 같다. 그 4 mm 밑에 넓은 받침(반 40 mm)의 윗면을 두어 가운데에서 곧게 4 mm가 된다
+        let r = middle.rotation;
+        let drop = 15.0 * (r[2][0].abs() + r[2][1].abs() + r[2][2].abs()) as f32;
+        let base = part("받침", 0, [x, y, z - drop - 4.0 - 40.0], 40.0);
+        let settings = CollisionSettings {
+            margin_mm: 3.0,
+            planes: Vec::new(),
+            rest_contact: None,
+        };
+        let model = Model::new(
+            &kinematics,
+            vec![part("손", 6, [0.0; 3], 15.0), base],
+            &settings,
+            None,
+        )
+        .expect("모델");
+        let empty = Scene::default();
+        let direct = Planner::new(&model, &empty, limits(), 2)
+            .plan(from, to)
+            .expect("길");
+        assert!(direct.direct, "컨트롤러의 여유로는 곧게 간다");
+        assert!(
+            (direct.tightest.distance - 4.0).abs() < 0.5,
+            "{:?}",
+            direct.tightest
+        );
+        let planning = model.with_margin(model.margin() + EXTRA_MARGIN_MM);
+        let mut planner = Planner::new(&planning, &empty, limits(), 2);
+        let around = planner.plan(from, to).expect("길");
+        assert!(!around.direct, "계획 여유로는 비켜 간다");
+        assert!(around.tightest.distance >= 5.0, "{:?}", around.tightest);
+        assert!(around.tightest.slack >= 0.0);
     }
 
     #[test]

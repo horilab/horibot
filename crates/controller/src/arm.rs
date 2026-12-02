@@ -448,7 +448,8 @@ fn same_client(a: &Client, b: &Client) -> bool {
 /// 받지 않는 까닭: 답의 갈래와 글.
 type Refusal = (ReplyCode, String);
 
-/// 일어나서 홈 자세로 가는 길 후보 (차례대로 본다): 곧게, 쉬는 자세 위를 거쳐, J2만 세워 선반에서 뜬 뒤.
+/// 일어나서 홈 자세로 가는 길 후보 (차례대로 본다): 곧게, 쉬는 자세 위를 거쳐, J2만 세워 선반에서 뜬 뒤. 설치 설정에
+/// 준비 자세가 있으면 `home`은 그 자세다.
 pub fn wake_routes(q: &[f64; 6], above: &[f64; 6], home: &[f64; 6]) -> Vec<Vec<Leg>> {
     let leg = |goal: [f64; 6]| Leg::Joint {
         goal: Goal::Joints(goal),
@@ -537,6 +538,8 @@ pub struct Arm<B: ServoBus> {
     jog: Option<JogSession>,
     rest: [f64; 6],
     above: [f64; 6],
+    /// 일어날 때 가는 자세 (쉬러 갈 때는 곧은 길이 막히면 거친다): 로봇 설정의 홈 자세, 설치 설정에 준비 자세가
+    /// 있으면 그것
     home: [f64; 6],
     phase: Phase,
     safety: Safety,
@@ -586,13 +589,30 @@ impl<B: ServoBus> Arm<B> {
                 })
             };
         let (rest, above, home) = (pose("rest")?, pose("rest_above")?, pose("home")?);
+        let mut servos = Vec::new();
         for name in JOINT_NAMES {
             let joint = parts
                 .settings
                 .joint(name)
                 .ok_or_else(|| format!("로봇 설정에 {name}이 없다"))?;
-            Servo::from_joint(joint)?;
+            servos.push(Servo::from_joint(joint)?);
         }
+        // 일어날 때 가고 쉬러 갈 때 거치는 자세: 설치 설정의 준비 자세가 있으면 홈 자세 대신 그것 (책상의 물체가 홈
+        // 자세에 가까울 때). 소프트 한계 밖이면 뜨지 않는다
+        let home = match parts.installation.ready {
+            Some(ready) => {
+                for ((name, servo), angle) in JOINT_NAMES.iter().zip(&servos).zip(ready) {
+                    if !servo.reaches(angle) {
+                        return Err(format!(
+                            "설치 설정의 준비 자세에서 {name} {:.1}°가 소프트 한계 밖이다",
+                            angle.to_degrees()
+                        ));
+                    }
+                }
+                ready
+            }
+            None => home,
+        };
         let (jog_kit, planner) = match parts.jog {
             Some((kit, planner)) => (Some(kit), Some(planner)),
             None => (None, None),
@@ -2822,14 +2842,24 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
+    /// 일어날 때 가는 자세의 이름 (알림 글): 설치 설정에 준비 자세가 있으면 그것, 없으면 홈 자세.
+    fn wake_goal(&self) -> &'static str {
+        if self.installation.ready.is_some() {
+            "설치 설정의 준비 자세"
+        } else {
+            "홈 자세"
+        }
+    }
+
     /// 흐름의 길이 골라졌다.
     fn route_ready(&mut self, outcome: Outcome) {
         match self.procedure.take() {
             Some(Procedure::Wake { hold, waiting, .. }) => match outcome {
                 Ok(planned) => {
                     self.outputs.notes.push(format!(
-                        "일어나기: 길 {}로 홈 자세로 간다 ({})",
+                        "일어나기: 길 {}로 {}로 간다 ({})",
                         planned.route + 1,
+                        self.wake_goal(),
                         planned.nearest
                     ));
                     self.procedure = Some(Procedure::Wake {
@@ -2843,7 +2873,10 @@ impl<B: ServoBus> Arm<B> {
                         Refused::BadValue(why) => (ReasonKind::Other, why),
                         Refused::Blocked(why) => (ReasonKind::Blocked, why),
                     };
-                    let text = format!("홈 자세로 가는 길이 막혀 그 자리에서 버틴다: {why}");
+                    let text = format!(
+                        "{}로 가는 길이 막혀 그 자리에서 버틴다: {why}",
+                        self.wake_goal()
+                    );
                     self.set_reason(kind, text.clone(), None, None);
                     self.set_phase(Phase::Ready, Some(text));
                 }
@@ -2973,7 +3006,7 @@ impl<B: ServoBus> Arm<B> {
                                     });
                                 }
                                 Err(why) => {
-                                    let text = format!("홈 자세로 가지 못했다: {why}");
+                                    let text = format!("{}로 가지 못했다: {why}", self.wake_goal());
                                     self.set_reason(ReasonKind::Other, text.clone(), None, None);
                                     self.set_phase(Phase::Ready, Some(text));
                                 }
@@ -3406,11 +3439,16 @@ mod tests {
     }
 
     fn rig_with(fakes: Vec<FakeServo>, auto: bool) -> Rig {
+        rig_installed(fakes, auto, TEST_INSTALLATION)
+    }
+
+    /// 설치 설정의 글을 골라 띄운 시험대 (준비 자세 같은 설치 값을 볼 때)
+    fn rig_installed(fakes: Vec<FakeServo>, auto: bool, installation: &str) -> Rig {
         let settings = settings();
         let context = Context::from_settings(&settings, None, DT).unwrap();
         let parts = Parts {
             settings,
-            installation: Installation::parse(TEST_INSTALLATION).unwrap(),
+            installation: Installation::parse(installation).unwrap(),
             worker: Worker::inline(context),
             jog: None,
             auto,
@@ -3683,6 +3721,32 @@ mod tests {
             );
         }
         assert_eq!(rig.arm.control().map(|c| c.kind), Some(ClientKind::Tool));
+    }
+
+    /// 설치 설정에 준비 자세가 있으면 일어날 때 홈 자세 대신 거기로 간다 (책상의 물체가 홈 자세에 가까울 때,
+    /// 2026-12-02 다이얼 받침). 소프트 한계 밖의 준비 자세로는 뜨지 않는다.
+    #[test]
+    fn waking_goes_to_the_installation_ready_pose() {
+        let ready = [10.0, 5.0, 30.0, 0.0, 0.0, 0.0];
+        let text = format!("{TEST_INSTALLATION}\n[ready]\npose_deg = {ready:?}\n");
+        let mut rig = rig_installed(fakes(&settings(), Some(11)), false, &text);
+        rig.wake(&tool());
+        assert_eq!(rig.phases(), [Phase::Waking, Phase::Ready]);
+        assert_eq!(rig.targets_deg(), ready);
+        let far = format!("{TEST_INSTALLATION}\n[ready]\npose_deg = [170, 0, 30, 0, 0, 0]\n");
+        let settings = settings();
+        let parts = Parts {
+            installation: Installation::parse(&far).unwrap(),
+            worker: Worker::inline(Context::from_settings(&settings, None, DT).unwrap()),
+            settings,
+            jog: None,
+            auto: false,
+            sim: false,
+        };
+        let error = Arm::new(open_fake_bus(fakes(&parts.settings, Some(11))), parts, 0.0)
+            .err()
+            .unwrap();
+        assert!(error.contains("준비 자세에서 j1 170.0°"), "{error}");
     }
 
     #[test]

@@ -8,6 +8,8 @@
 //! - 사람이 서는 쪽 (0043): 직교 조그(베이스 기준)의 왼쪽·오른쪽·멀리·가까이가 이 기준이다.
 //! - 안전 평면 (0023의 1): 팔과 도구가 넘지 않을 면. 부딪힘 검사가 본다 (0041).
 //! - 화면이 볼 카메라 (0048의 5): 이름, 단 자리, 미리보기를 내는 카메라 파이. 인사의 답에 싣기만 한다.
+//! - 준비 자세 (적지 않아도 된다): 컨트롤러 서비스가 일어날 때 가는 자세 (쉬러 갈 때는 곧은 길이 막힐 때만 거친다).
+//!   없으면 로봇 설정의 홈 자세다. 책상에 놓은 물체가 홈 자세에 가까울 때 그 설치에서만 바꾼다.
 //!
 //! 레포의 `data/installation.toml`(로봇 설정 옆)이 처음 값이자 PC 시뮬레이션이 쓰는 값이다. 컨트롤러 파이에는 처음
 //! 설정이 [`PI_PATH`]로 한 번 깔고, 배포는 덮지 않는다 ([`default_path`]). 지문은 줄바꿈을 LF로 맞춘 내용의 SHA-256
@@ -53,6 +55,10 @@ pub struct Installation {
     pub planes: Vec<SafetyPlane>,
     /// 화면이 볼 카메라
     pub cameras: Vec<CameraInfo>,
+    /// 준비 자세 (J1 ~ J6) [rad]: 있으면 컨트롤러 서비스가 일어날 때 홈 자세 대신 여기로 간다. 쉬러 갈 때는 곧은 길이
+    /// 막힐 때만 홈 자세 대신 여기를 거친다. 책상의 물체가 홈 자세에 가까울 때 쓴다 (2026-12-02: 다이얼 받침이 홈
+    /// 자세에서 28 mm라 J1을 돌린 대기 자세로 일어나게 했다). 소프트 한계는 서비스가 로봇 설정과 맞춰 본다
+    pub ready: Option<[f64; 6]>,
     /// 지문: 줄바꿈을 LF로 맞춘 내용의 SHA-256 앞 8자리 (16진수)
     pub fingerprint: String,
     /// 읽은 글 그대로 (기록에 남긴다)
@@ -198,6 +204,14 @@ impl Installation {
                 ));
             }
         }
+        if let Some(ready) = &file.ready
+            && !ready.pose_deg.iter().all(|v| v.is_finite())
+        {
+            problems.push(format!(
+                "ready.pose_deg에 수가 아닌 값이 있다: {:?}",
+                ready.pose_deg
+            ));
+        }
         if !problems.is_empty() {
             return Err(format!(
                 "고칠 것 {}가지\n- {}",
@@ -214,6 +228,7 @@ impl Installation {
             facing: file.operator.facing_deg.to_radians(),
             planes,
             cameras: file.cameras,
+            ready: file.ready.map(|ready| ready.pose_deg.map(f64::to_radians)),
             fingerprint: fingerprint(text),
             text: text.to_owned(),
         })
@@ -243,9 +258,16 @@ impl Installation {
             })
             .collect();
         let [x, y, z] = self.base_xyz_mm.map(|v| v + 0.0);
+        let ready = match self.ready {
+            Some(q) => format!(
+                "{:?}° (일어날 때 간다)",
+                q.map(|v| (v.to_degrees() * 10.0).round() / 10.0 + 0.0)
+            ),
+            None => "홈 자세".to_owned(),
+        };
         format!(
             "로봇 이름 {} | 셀 안 베이스 ({x}, {y}, {z}) mm, 회전 {:?}\n도구 {}: 끝점 플랜지에서 ({}, {}, {}) mm | \
-             사람이 팔을 보는 방향 {}°\n안전 평면: {}\n카메라: {}\n",
+             사람이 팔을 보는 방향 {}°\n안전 평면: {}\n카메라: {}\n준비 자세: {ready}\n",
             self.robot,
             self.base_quat_xyzw.map(|v| v + 0.0),
             self.tool,
@@ -279,6 +301,14 @@ struct InstallationFile {
     planes: Vec<PlaneFile>,
     #[serde(default)]
     cameras: Vec<CameraInfo>,
+    #[serde(default)]
+    ready: Option<ReadyFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadyFile {
+    pose_deg: [f64; 6],
 }
 
 #[derive(Deserialize)]
@@ -388,6 +418,29 @@ mod tests {
         assert!(
             summary.contains("카메라: 손목 (hori2), 셀 (hori3)"),
             "{summary}"
+        );
+    }
+
+    /// 준비 자세는 적지 않으면 홈 자세이고, 적으면 도로 읽어 라디안으로 둔다. 수가 아닌 값은 받지 않는다.
+    #[test]
+    fn the_ready_pose_is_optional() {
+        let plain = Installation::parse(TEST_INSTALLATION).unwrap();
+        assert_eq!(plain.ready, None);
+        assert!(plain.summary().contains("준비 자세: 홈 자세"));
+        let text = format!("{TEST_INSTALLATION}\n[ready]\npose_deg = [-25, 15, 110, 145, 90, 0]\n");
+        let installation = Installation::parse(&text).unwrap();
+        let ready = installation.ready.unwrap();
+        assert!((ready[0] - (-25.0_f64).to_radians()).abs() < 1e-12);
+        assert!((ready[4] - 90.0_f64.to_radians()).abs() < 1e-12);
+        let summary = installation.summary();
+        assert!(
+            summary.contains("준비 자세: [-25.0, 15.0, 110.0, 145.0, 90.0, 0.0]°"),
+            "{summary}"
+        );
+        let message = error(&text.replace("pose_deg = [-25,", "pose_deg = [nan,"));
+        assert!(
+            message.contains("ready.pose_deg에 수가 아닌 값"),
+            "{message}"
         );
     }
 

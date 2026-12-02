@@ -523,6 +523,15 @@ impl<B: ServoBus> Joints<B> {
         self.write(id, reg::TORQUE_ENABLE, reg::TORQUE_OFF)
     }
 
+    /// 이 관절 층이 열지 않은 서보에 토크를 끄라고 쓴다 (앞 판이 켜 둔 채 남긴 그리퍼). 통신 실패 셈에 넣지 않는다:
+    /// 그 서보가 없거나 답하지 않아도 이 관절 층은 멈추지 않는다.
+    pub fn torque_off_unopened(&mut self, id: u8) -> Result<(), String> {
+        self.bus
+            .write(id, reg::TORQUE_ENABLE, reg::TORQUE_OFF)
+            .map(|_| ())
+            .map_err(|e| format!("서보 {id}: 토크를 끄지 못했다: {e}"))
+    }
+
     /// 서보 값으로 목표를 쓴다. 한계 밖이거나, 토크가 꺼져 있거나, 멈춰 있으면 쓰지 않는다.
     pub fn move_raw(&mut self, id: u8, raw: i32) -> Result<(), String> {
         self.require_running()?;
