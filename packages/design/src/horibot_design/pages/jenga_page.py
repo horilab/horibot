@@ -374,11 +374,11 @@ def _bar(y0: float, y1: float, z: float, x: float) -> Compound:
 
 def placement_scene(spot: jg.OldGaugeSpot, fixed: list[str]) -> tuple[dict, dict[str, dict]]:
     """게이지 받침과 기둥을 놓는 자리 (0012): 캘리퍼스로 잴 거리(studies/precision.py의 feet: 받침에 가까운 책상 옆
-    끝 → 받침 발 옆면, 받침 발 → 기둥 발), 받침 발 옆면이 들어야 할 띠(±PLACE_TOL), 렌즈 끝에서 눈금판까지. 두 발의
-    앞 끝은 책상 앞 가장자리에 맞춘다. 팔은 쉬는 자세에서 순서의 길(찾은 길의 경유 자세)로 처음 누르기 전 멈춤(밑)까지
-    간다."""
+    끝 → 받침 발 옆면, 기둥에 가까운 책상 옆 끝 → 기둥 발 바깥 옆면), 받침 발 옆면이 들어야 할 띠(±PLACE_TOL), 렌즈
+    끝에서 눈금판까지. 두 발의 앞 끝은 책상 앞 가장자리에 맞춘다. 팔은 쉬는 자세에서 순서의 길(찾은 길의 경유 자세)로
+    대기 자세를 거쳐 처음 누르기 전 멈춤(밑)까지 간다."""
     x, y = spot.axis_xy
-    edge, corner = jg.DESK_X[1], jg.DESK_Y[1]
+    edge, corner, far_end = jg.DESK_X[1], jg.DESK_Y[1], jg.DESK_Y[0]
     tol = pr.PLACE_TOL
     tip = pr.lens_tip()
     face_y = y - pr.DIAL_DEPTH / 2
@@ -400,6 +400,7 @@ def placement_scene(spot: jg.OldGaugeSpot, fixed: list[str]) -> tuple[dict, dict
             **_mesh(
                 solid(
                     _bar(bracket_hi, corner, -31.0, edge + 0.3)
+                    + _bar(far_end, tower_lo, -31.0, edge + 0.3)
                     + _bar(tower_hi, bracket_lo, -10.0, edge + 0.3)
                     + box(x - 0.5, x + 0.5, tip[1], face_y, pr.DIAL_Z - 0.5, pr.DIAL_Z + 0.5)
                 )
@@ -409,8 +410,8 @@ def placement_scene(spot: jg.OldGaugeSpot, fixed: list[str]) -> tuple[dict, dict
     }
     paths = pr.planned()["paths"]
     way = [
-        *paths["쉬는 자세 → 홈"],
-        *paths["① 홈 → 먼 자세"][1:],
+        *paths["쉬는 자세 → 대기"],
+        *paths["① 대기 → 먼 자세"][1:],
         *paths["① 먼 자세 → 들어옴"][1:],
         *paths["① 들어옴 → 밑"][1:],
     ]
@@ -432,8 +433,12 @@ def placement_scene(spot: jg.OldGaugeSpot, fixed: list[str]) -> tuple[dict, dict
             "t": f"책상 옆 끝 ↔ 받침 발 {to_bracket:.0f} mm",
         },
         {
+            "p": _r([edge + 2.0, (far_end + tower_lo) / 2, -31.0], 1),
+            "t": f"책상 옆 끝 ↔ 기둥 발 바깥 옆면 {feet.tower_to_edge:.0f} mm",
+        },
+        {
             "p": _r([edge + 2.0, (tower_hi + bracket_lo) / 2, -10.0], 1),
-            "t": f"받침 발 ↔ 기둥 발 {to_tower:.0f} mm",
+            "t": f"참고: 받침 발 ↔ 기둥 발 {to_tower:.0f} mm",
         },
         {
             "p": _r([edge + 1.0, bracket_hi, 14.0], 1),
@@ -454,11 +459,11 @@ def placement_scene(spot: jg.OldGaugeSpot, fixed: list[str]) -> tuple[dict, dict
         "text": "캘리퍼스로 잴 거리예요. 받침과 기둥은 둘 다 발의 앞 끝을 책상 앞 가장자리에 맞춰요. 받침은 받침에 "
         f"가까운 책상 옆 끝에서 받침 발 옆면까지 {to_bracket:.0f} mm예요. 초록 띠 안({to_bracket - tol:.0f} ~ "
         f"{to_bracket + tol:.0f} mm)이면 돼요: 띠 안 어디에 놓아도 바늘이 같은 높이의 평평한 면을 눌러요. 기둥은 "
-        f"받침 발에서 기둥 발까지 {to_tower:.0f} mm 떨어뜨려요: 렌즈 끝에서 눈금판까지 {face_y - tip[1]:.0f} mm가 "
-        "되고, 팔이 쉬는 자세에서 J2만 세워 일어날 때 손가락이 기둥을 비켜 가요. 초점은 렌즈를 돌려 맞춰요. 놓은 뒤 "
-        "두 거리를 재서 알려 주세요: 놓인 자리로 길을 다시 찾아, 팔이 받침·게이지·기둥·카메라·바늘과 "
-        f"{pr.MARGIN:g} mm 넘게 떨어져 지나가게 해요. 처음 누르기 전에 팔이 바늘 끝 3 mm 밑에 멈추면, 바늘이 그리퍼 "
-        "윗면 가운데 위에 오는지 봐요.",
+        f"반대쪽 책상 옆 끝에서 기둥 발 바깥 옆면까지 {feet.tower_to_edge:.0f} mm예요: 렌즈 끝에서 눈금판까지 "
+        f"{face_y - tip[1]:.0f} mm가 되고, 카메라가 눈금판을 곧게 봐요. 초점은 렌즈를 돌려 맞춰요. 놓은 뒤 두 거리를 "
+        "재서 알려 주세요: 놓인 자리로 길을 다시 찾아, 팔이 옮겨 갈 때는 받침·게이지·기둥·카메라와 "
+        f"{pr.TRANSIT_MARGIN:g} mm 넘게, 바늘에 다가갈 때는 {pr.MARGIN:g} mm 넘게 떨어져 지나가게 해요. 처음 누르기 "
+        "전에 팔이 바늘 끝 밑에 멈추면, 바늘이 그리퍼 윗면 가운데 위에 오는지 봐요.",
         "tower": [],
         "loose": [],
         "steps": steps,
@@ -493,7 +498,13 @@ def gauge_scenes(t: jg.Tower) -> tuple[list[dict], dict[str, dict]]:
         meshes[f"stand-{edge}"] = {**_mesh(spot.place(bracket)), "c": "white"}
         meshes[f"clamp-{edge}"] = {**_mesh(spot.place(pr.bracket_clamp())), "c": "clamp"}
         # 다이얼 게이지: 눈금판이 로봇 오른쪽(카메라 쪽)을 본다 (studies/precision)
-        colors = {"몸통": "gauge", "눈금 면": "white", "긴 바늘": "ink", "줄기": "metal"}
+        colors = {
+            "몸통": "gauge",
+            "눈금 면": "white",
+            "긴 바늘": "ink",
+            "줄기": "metal",
+            "귀": "gauge",
+        }
         for pressed, tag in ((0.0, "free"), (5.0, "pressed")):
             for k, v in pr.gauge(pressed).items():
                 if k != "바늘" and tag == "free":

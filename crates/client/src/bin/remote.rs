@@ -59,6 +59,7 @@ const USAGE: &str = "\
                    누른 채 보낸다 (시뮬레이션에서 펜던트의 규칙을 볼 때)
   --speed <값>     move-joint의 빠르기 [%] (기본 50), move-line의 끝점 빠르기 [mm/s] (기본은 로봇 설정)
   --tool           move-line의 거리를 도구 좌표계로 본다 (기본은 베이스 좌표계)
+  --json           state를 JSON 한 줄로 보인다 (관절 각을 자르지 않고: 다른 프로그램이 읽는다)
   --frame <base|tool>
                    직교 조그와 걸음의 기준 (기본 base: 사람이 선 자리에서 본 쪽)
   --level <단>     조그의 빠르기 slow|normal|fast (기본 slow), 걸음의 크기 small|medium|large (기본 small)
@@ -107,6 +108,8 @@ struct Args {
     /// 펜던트로 붙는다 (움직이는 명령마다 허용을 누른다)
     pendant: bool,
     speed: Option<f64>,
+    /// state를 JSON 한 줄로 보인다
+    json: bool,
     command: Command,
 }
 
@@ -167,6 +170,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut speed = None;
     let mut tool = false;
     let mut pendant = false;
+    let mut json = false;
     let mut frame = None;
     let mut level = None;
     let mut seconds = None;
@@ -182,6 +186,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             }
             "--tool" => tool = true,
             "--pendant" => pendant = true,
+            "--json" => json = true,
             "--frame" => {
                 frame = Some(match args.next().as_deref() {
                     Some("base") => JogFrame::Base,
@@ -320,11 +325,15 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     if seconds.is_some() && !matches!(command, Command::Jog(..)) {
         return Err("--for는 jog에서만 쓴다".to_owned());
     }
+    if json && command != Command::State {
+        return Err("--json은 state에서만 쓴다".to_owned());
+    }
     Ok(Args {
         url,
         name: name.unwrap_or_else(|| format!("remote@{}", host())),
         pendant,
         speed,
+        json,
         command,
     })
 }
@@ -393,7 +402,7 @@ async fn run(args: Args) -> Result<(), Failure> {
         tokio::time::sleep(ENABLE_PERIOD * 2).await;
     }
     let result = match args.command.clone() {
-        Command::State => show_state(&mut robot).await,
+        Command::State => show_state(&mut robot, args.json).await,
         Command::Watch => watch(&robot).await,
         Command::Wake => wake(&mut robot).await,
         Command::Rest => rest(&mut robot).await,
@@ -748,12 +757,19 @@ async fn shutdown(robot: &mut Robot) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn show_state(robot: &mut Robot) -> Result<(), Failure> {
+async fn show_state(robot: &mut Robot, json: bool) -> Result<(), Failure> {
     robot.subscribe(10.0).await?;
     let state = tokio::time::timeout(STATE_WAIT, robot.next_state())
         .await
         .map_err(|_| Failure("상태가 오지 않았다".to_owned()))??;
-    print!("{}", state_text(&state));
+    if json {
+        // 다른 프로그램이 읽는 줄 (tools/dial_teach.py): 관절 각을 자르지 않는다
+        let line = serde_json::to_string(&state.state)
+            .map_err(|e| Failure(format!("상태를 JSON으로 쓰지 못했다: {e}")))?;
+        println!("{line}");
+    } else {
+        print!("{}", state_text(&state));
+    }
     Ok(())
 }
 
@@ -1179,6 +1195,9 @@ mod tests {
     fn commands_parse() {
         assert_eq!(args("wake").unwrap().command, Command::Wake);
         assert_eq!(args("wake").unwrap().url, DEFAULT_URL);
+        assert!(args("state --json").unwrap().json);
+        assert!(!args("state").unwrap().json);
+        assert!(args("wake --json").is_err());
         let parsed = args("--url ws://hori1.local:5700/api --name 시험 state").unwrap();
         assert_eq!(parsed.url, "ws://hori1.local:5700/api");
         assert_eq!(parsed.name, "시험");

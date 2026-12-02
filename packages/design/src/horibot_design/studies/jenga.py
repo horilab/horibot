@@ -1083,6 +1083,13 @@ OLD_GAUGE_TIP = OLD_GAUGE_STEM_END - jt.GAUGE_TIP  # 안 눌린 바늘 끝
 OLD_GAUGE_DIAL_D = 57.0  # 다이얼 게이지 Mitutoyo 2046A의 눈금판 지름 (미츠토요 자료)
 # 바늘이 닿는 점의 도구 좌표 H (플랜지 면에서): 랙 집 윗면의 평평한 띠(바닥판 윗면 ~ 밑 모서리를 깎기 시작하는 곳)의 가운데
 OLD_GAUGE_TOUCH_H = (gp.H_FRONT + gp.H_BOTTOM - gp.TUB_CHAMFER) / 2
+# 겨누는 점을 띠 안에서 플랜지 쪽으로 이만큼 옮긴다 [mm]. 2026-12-02 옆 찾기: 띠 가운데를 겨눈 실물 팔은 바늘이 띠의
+# 깎은 모서리 쪽 끝에서 1 ~ 3 mm 안에 닿아, 누를 때마다 모서리에 걸치거나 띠 밖으로 빠졌다 (영점과 링크 길이를 맞추기
+# 전 팔의 옆 어긋남). 팔을 베이스 −y로 옮기며 닿는 높이를 재니 −3 ~ −9 mm는 평평했다. 4.5 mm 옮기면 두 팔 모양 모두
+# 띠 양 끝에서 5 mm 넘게 떨어진다 (5 mm면 모형에서 손목 몸통이 게이지 귀의 여유 10 mm를 0.1 mm 넘는다). 캘리브레이션
+# 뒤에는 0으로 되돌려 다시 본다
+OLD_GAUGE_AIM_SHIFT = 4.5
+OLD_GAUGE_AIM_H = OLD_GAUGE_TOUCH_H - OLD_GAUGE_AIM_SHIFT
 # 클램프를 물 수 있는 변은 앞 변과 로봇의 오른쪽 변이다. 로봇의 왼쪽 변(사람이 로봇을 볼 때 오른쪽)은 옆판이 상판 끝까지
 # 올라와 물 자리가 없다 (2026-11-29 사진).
 # 받침은 앞 변 한 자리에 한 번만 물고, 같은 재는 점을 팔꿈치를 꺾는 쪽이 다른 두 팔 모양으로 누른다 (2026-11-29).
@@ -1154,7 +1161,7 @@ def old_gauge_spot(t: Tower, edge: str, s: float, elbow: int) -> OldGaugeSpot | 
     for xs in (1, -1):
         x_t = xs * np.cross(Z, d)
         zup = 1.0 if (-np.cross(d, x_t))[2] > 0 else -1.0
-        tool = (0.0, OLD_GAUGE_TOUCH_H, zup * gp.HOUSE_HW)
+        tool = (0.0, OLD_GAUGE_AIM_H, zup * gp.HOUSE_HW)
         targets = [flange_pose(touch + sh, x_t, d, tool) for sh in shifts]
         measure = [q for q in free(h, scene, targets[-1]) if q[2] * elbow > 0]
         if not measure:
