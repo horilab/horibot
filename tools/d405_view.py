@@ -5,13 +5,16 @@
 (pi/camera/serve.py, 유닛 horilab-camera)가 늘 돌고, 이 프로그램이 붙으면 카메라를 켠다.
 
 uv run tools/d405_view.py [--host hori2.local] [--port 5555] [--every 1.0] [--seconds 0] [--no-window]
+                          [--quality 90]
 
 - 창: 왼쪽 컬러, 오른쪽 뎁스(가까울수록 붉다, 0 ~ 0.5 m. 값이 없는 곳은 검정). 위 줄은 초당 장 수, 찍은 때부터
   받기까지의 늦음, 빠진 장(파이 → PC, 카메라 → 파이의 뎁스·컬러), 저장한 장 수다. q나 Esc, 창 닫기로 끝내고,
   s는 지금 장을 하나 더 저장한다.
 - 저장: records/camera/<날짜>_<시각>_d405-view-<host>/에 <찍은 때 ms>_color.jpg와 _depth.png(16비트, 한 칸이
-  depth_scale m), frames.csv(장마다 찍은 때와 장 번호), meta.json(받은 장, 빠진 장, 시계 오차 한도).
-  찍은 때는 파이 시계의 유닉스 시각이라 컨트롤러 기록(events.csv)과 바로 견준다 (두 파이 모두 시각 서버에 맞춘다).
+  depth_scale m), frames.csv(장마다 찍은 때와 장 번호), meta.json(받은 장, 빠진 장, 시계 오차 한도, 카메라가 낸
+  렌즈 값).
+  찍은 때는 파이 시계의 유닉스 시각이라 컨트롤러의 실행 기록(meta.json의 t0_unix_s에 samples.csv의 t_s를 더한
+  시각)과 바로 견준다 (두 파이 모두 시각 서버에 맞춘다).
 """
 
 from __future__ import annotations
@@ -70,8 +73,9 @@ def snapshot_stem(frame: Frame) -> str:
 class Snapshots:
     """기록 폴더에 장을 저장한다."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, quality: int = 90) -> None:
         self.folder = folder
+        self.quality = quality
         folder.mkdir(parents=True, exist_ok=True)
         self._csv = (folder / "frames.csv").open("w", newline="", encoding="utf-8")
         self._rows = csv.writer(self._csv)
@@ -81,7 +85,9 @@ class Snapshots:
     def save(self, frame: Frame, color_bgr: np.ndarray) -> None:
         stem = snapshot_stem(frame)
         color_file, depth_file = f"{stem}_color.jpg", f"{stem}_depth.png"
-        cv2.imwrite(str(self.folder / color_file), color_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        cv2.imwrite(
+            str(self.folder / color_file), color_bgr, [cv2.IMWRITE_JPEG_QUALITY, self.quality]
+        )
         cv2.imwrite(str(self.folder / depth_file), frame.depth)
         h = frame.header
         self._rows.writerow(
@@ -90,11 +96,14 @@ class Snapshots:
         self._csv.flush()
         self.saved += 1
 
-    def close(self, meta: dict[str, Any]) -> None:
-        self._csv.close()
+    def write_meta(self, meta: dict[str, Any]) -> None:
         (self.folder / "meta.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8"
         )
+
+    def close(self, meta: dict[str, Any]) -> None:
+        self._csv.close()
+        self.write_meta(meta)
 
 
 def overlay(image: np.ndarray, text: str) -> None:
@@ -126,11 +135,17 @@ def main(argv: list[str] | None = None) -> int:
         "--seconds", type=float, default=0.0, help="이만큼 받고 끝낸다, 0이면 끝내기 전까지"
     )
     parser.add_argument("--no-window", action="store_true", help="창 없이 받고 저장만 한다")
+    parser.add_argument(
+        "--quality",
+        type=int,
+        default=90,
+        help="컬러 JPEG 품질 (캘리브레이션 날은 95: 칸 모서리를 찾는 화소가 덜 뭉개진다)",
+    )
     args = parser.parse_args(argv)
 
     started = datetime.now()
     folder = view_folder(started, args.host)
-    snapshots = Snapshots(folder) if args.every > 0 else None
+    snapshots = Snapshots(folder, args.quality) if args.every > 0 else None
     print(
         f"받는다: {args.host}:{args.port}" + (f", 저장: {folder}" if snapshots else ""), flush=True
     )
@@ -163,6 +178,20 @@ def main(argv: list[str] | None = None) -> int:
                         break
                 continue
             frame = got.frame
+            if first is None and snapshots is not None:
+                # 첫 장의 크기와 렌즈 값을 바로 남긴다: 도는 중에도 기록을 풀 수 있다 (끝나면 다시 쓴다)
+                snapshots.write_meta(
+                    {
+                        "host": args.host,
+                        "started": started.isoformat(timespec="seconds"),
+                        "width": frame.header.width,
+                        "height": frame.header.height,
+                        "depth_scale": frame.header.depth_scale,
+                        "intrinsics": frame.header.intrinsics,
+                        "save_every_s": args.every,
+                        "jpeg_quality": args.quality,
+                    }
+                )
             first = first or frame
             last_frame = now
             rate_frames += 1
@@ -204,7 +233,10 @@ def main(argv: list[str] | None = None) -> int:
         "width": first.header.width if first else None,
         "height": first.header.height if first else None,
         "depth_scale": first.header.depth_scale if first else None,
+        # 카메라가 낸 공장 렌즈 값 (이 모드의 컬러와 뎁스): 캘리브레이션 풀이가 읽는다 (0049)
+        "intrinsics": first.header.intrinsics if first else None,
         "save_every_s": args.every,
+        "jpeg_quality": args.quality,
         "counts": counts,
         "saved": snapshots.saved if snapshots else 0,
         "last_latency_ms": None if latency_ms is None else round(latency_ms, 1),

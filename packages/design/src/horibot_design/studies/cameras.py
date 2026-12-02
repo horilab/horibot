@@ -50,7 +50,10 @@ DESK_X = (-0.06, 0.28)  # 책상 앞뒤 끝 (베이스 중심 기준, 어림) [m
 DESK_Y = (-0.275, 0.275)
 BOX = skeleton.BOX
 WORK = (0.14, 0.0, 0.04)  # 기둥 카메라가 겨누는 점: 집는 곳과 팔레트 사이, 박스 1층 높이
-CAL_BOARD = (0.20, 0.0)  # 손목 카메라 캘리브레이션 보드 가운데 (0014: 앞쪽 가운데)
+# 손목 카메라 캘리브레이션 보드 가운데: 앞쪽 왼쪽 (2026-12-02). 앞쪽 가운데(0.20, 0)는 쉬는 자세의 그리퍼 바로 밑이라
+# (그리퍼와 1.3 cm, 늘어진 D405 선 고리가 보드에 얹힌다) 쉬는 손(y −6 ~ +7 cm)에서 4 cm 넘게 왼쪽으로 옮겼다.
+# 칸 7개 방향(긴 변)이 앞뒤(x)다
+CAL_BOARD = (0.18, 0.185)
 CAL_GRID = (7, 5, 0.025)  # 칸 수, 칸 크기
 VISIBLE = 0.999  # 광선이 목표점 앞에서 막히지 않았다고 보는 비율
 
@@ -430,6 +433,63 @@ def aim(robot: Robot, cam: pk.Camera, eye: Mat, target: Mat, seeds: list[Mat]) -
             continue
         if all(np.abs(q - o).max() > 1e-3 for o in out):
             out.append(q)
+    return out
+
+
+def aim_ray(
+    robot: Robot, X: Mat, eye: Mat, target: Mat, ray: Mat, seeds: list[Mat], steps: int = 40
+) -> list[Mat]:
+    """링크 5에 붙은 카메라(X: 링크 5에서 본 카메라 좌표, 4 × 4)의 원점을 eye에 두고, 카메라 좌표의 광선 ray가 target을
+    지나게 하는 J1 ~ J5 (J6는 seed 값 그대로). 관절 한계 안의 해만. 광선 둘레로 도는 각은 풀이가 정한다.
+
+    aim과 같은 풀이(뉴턴 걸음, 한 걸음 0.3 rad까지)를 모든 시작 각에서 한꺼번에 셈한다. 야코비안은 링크 자리에서 바로
+    낸다 (관절 j가 돌면 점 p는 축 × (p − 원점), 방향 d는 축 × d로 움직인다). 광축이 아닌 광선을 겨눌 수 있어, 화면에서
+    그리퍼가 가리지 않는 쪽에 보드를 둔다 (studies/calibration.py). aim은 시작 각마다 유한차분으로 풀어 방향 51개에
+    4분이 걸렸다 (2026-12-02)."""
+    want = (target - eye) / np.linalg.norm(target - eye)
+    ray = np.asarray(ray, dtype=float) / np.linalg.norm(ray)
+    offset, direction = X[:3, 3], X[:3, :3] @ ray
+    origins = [np.array(j.origin, dtype=float) for j in robot.joints[:5]]
+    axes = [np.array(j.axis, dtype=float) for j in robot.joints[:5]]
+    skews = [np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]]) for a in axes]
+    q = np.array(seeds, dtype=float)
+    n = len(q)
+
+    def camera(q: Mat) -> tuple[Mat, Mat, list[Mat], list[Mat]]:
+        """시작 각마다 카메라 원점 (n, 3), 광선 방향 (n, 3), 관절 1 ~ 5의 원점과 축 (베이스 좌표)."""
+        R = np.broadcast_to(np.eye(3), (n, 3, 3))
+        p = np.zeros((n, 3))
+        at, around = [], []
+        for j in range(5):
+            p = p + R @ origins[j]
+            at.append(p)
+            around.append(R @ axes[j])
+            s, c = np.sin(q[:, j])[:, None, None], np.cos(q[:, j])[:, None, None]
+            R = R @ (np.eye(3) + s * skews[j] + (1.0 - c) * (skews[j] @ skews[j]))
+        return p + R @ offset, R @ direction, at, around
+
+    for _ in range(steps):
+        p, d, at, around = camera(q)
+        r = np.concatenate([p - eye, 0.1 * np.cross(d, want)], axis=1)
+        J = np.zeros((n, 6, 5))
+        for j in range(5):
+            J[:, :3, j] = np.cross(around[j], p - at[j])
+            J[:, 3:, j] = 0.1 * np.cross(np.cross(around[j], d), want)
+        Jt = J.transpose(0, 2, 1)
+        step = np.linalg.solve(Jt @ J + 1e-10 * np.eye(5), -(Jt @ r[:, :, None]))[:, :, 0]
+        size = np.linalg.norm(step, axis=1, keepdims=True)
+        q[:, :5] += step * np.minimum(1.0, 0.3 / np.maximum(size, 1e-12))
+    p, d, _, _ = camera(q)
+    good = (np.linalg.norm(p - eye, axis=1) <= 1e-4) & (d @ want >= math.cos(0.2 * DEG))
+    out: list[Mat] = []
+    for one in q[good]:
+        one = (one + math.pi) % (2 * math.pi) - math.pi
+        if one[3] < robot.lower[3]:
+            one[3] += 2 * math.pi
+        if np.any(one < robot.lower) or np.any(one > robot.upper):
+            continue
+        if all(np.abs(one - o).max() > 1e-3 for o in out):
+            out.append(one)
     return out
 
 

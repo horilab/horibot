@@ -124,6 +124,21 @@ class Raw:
 # --- D405 ---------------------------------------------------------------------------------------------
 
 
+def lens_values(stream: Any) -> dict[str, Any]:
+    """흐름(pyrealsense2 stream_profile)의 공장 렌즈 값: 원본 머리에 실어 기록이 렌즈 값을 같이 남긴다 (0049)."""
+    i = stream.as_video_stream_profile().get_intrinsics()
+    return {
+        "fx": i.fx,
+        "fy": i.fy,
+        "cx": i.ppx,
+        "cy": i.ppy,
+        "width": i.width,
+        "height": i.height,
+        "model": str(i.model),
+        "coeffs": [float(c) for c in i.coeffs],
+    }
+
+
 class D405:
     """D405: 뎁스와 컬러(YUYV)를 같이 받아 원본은 PC로, 컬러는 미리보기로 넘긴다."""
 
@@ -148,7 +163,7 @@ class D405:
         if self._thread is not None:
             self._thread.join(5)
 
-    def _open(self) -> tuple[Any, float]:
+    def _open(self) -> tuple[Any, float, dict[str, Any]]:
         import pyrealsense2 as rs
 
         for attempt in range(1, OPEN_TRIES + 1):
@@ -160,7 +175,11 @@ class D405:
             ok, _ = pipe.try_wait_for_frames(FIRST_FRAME_MS)
             if ok:
                 scale = profile.get_device().first_depth_sensor().get_depth_scale()
-                return pipe, scale
+                lens = {
+                    name: lens_values(profile.get_stream(stream))
+                    for name, stream in (("color", rs.stream.color), ("depth", rs.stream.depth))
+                }
+                return pipe, scale, lens
             pipe.stop()
             print(
                 f"D405를 열었지만 {FIRST_FRAME_MS} ms 안에 장이 오지 않았다 ({attempt}번째)",
@@ -178,7 +197,7 @@ class D405:
 
         while not self._stop.is_set():
             try:
-                pipe, scale = self._open()
+                pipe, scale, lens = self._open()
             except RuntimeError as error:
                 sink.status(False, str(error))
                 self._stop.wait(RETRY_S)
@@ -227,6 +246,7 @@ class D405:
                             captured=captured,
                             received=received,
                             sent=time.time(),
+                            intrinsics=lens,
                         )
                         self.raw.send(encode(header, bytes(depth.get_data()), color_bytes))
                         self.seq += 1

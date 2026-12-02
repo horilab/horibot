@@ -6,7 +6,18 @@
   사진으로 가를 수 없다. J6 앞에 붙은 카메라라 J6은 사진에 나오지 않는다.
 - 렌즈 값은 기본으로 고정한다 (카메라가 낸 공장 값). fit_intrinsics면 fx, fy, cx, cy도 푼다. 왜곡은 0으로 둔다.
 - 처음 값: 사진마다 PnP로 보드 자리를 구해 OpenCV의 calibrateRobotWorldHandEye로 X, Z를 낸다. δ는 0에서 시작한다.
-- 풀이는 scipy의 최소 제곱(화소 어긋남)이다. 값마다 표준 편차는 풀이 자리의 야코비안에서 낸다.
+- 풀이는 scipy의 최소 제곱(화소 어긋남)이다. 값마다 표준 편차는 풀이 자리의 야코비안에서 낸다. 어긋남이 큰 모서리
+  (가림 끝에서 잘못 찾은 것)가 풀이를 끌지 않게 soft_l1 손실을 쓴다 (LOSS_SCALE_PX).
+- 보드가 놓인 면 (desk): 보드는 책상에 누워 있고 책상은 베이스의 xy 평면이다. 그래서 보드 윗면의 높이(잰 보드 두께)와
+  기울기 0을 조건으로 더한다 (Desk: 높이와 기울기의 어긋남을 그 표준 편차로 나눠 화소 어긋남과 같이 줄인다). 이 조건이
+  없으면 J2·J3·J4의 영점 어긋남이 보드의 높이·기울기와 서로 바꿔치기가 되어, 읽은 각이 사진마다 0.1°쯤 흔들릴 때
+  영점이 0.2° 틀리게 풀린다 (가짜 사진, 자세 23개). 조건을 넣으면 그 몫이 준다 (simulate).
+- 값의 흩어짐 (resampled): 야코비안에서 낸 표준 편차는 칸 모서리마다 어긋남이 따로 논다고 본 값이라, 사진 한 장의
+  모서리가 같이 어긋날 때(그 사진에서 관절이 읽은 각과 조금 다르게 서 있을 때) 실제보다 2 ~ 3배 작게 나온다 (가짜
+  사진). 그래서 사진을 다시 뽑아(같은 장수, 겹쳐 뽑기) 여러 번 풀어 영점 어긋남이 흩어진 폭도 낸다.
+- 쓰는 사진: 칸 모서리가 MIN_CORNERS개 이상이고 두 방향으로 퍼져 있는 것만 (usable). 모서리가 한 줄로만 보이면 보드의
+  자세가 정해지지 않아 PnP가 실패한다: 2026-12-02 첫 판에서 그리퍼가 화면의 왼쪽 절반을 가려 한 줄만 보인 사진 둘에서
+  OpenCV가 오류를 내고 풀이가 멈췄다.
 """
 
 from __future__ import annotations
@@ -27,6 +38,11 @@ from horibot_camera_calibration.robot import Mat, RobotModel
 FIT_JOINTS = (1, 2, 3)
 # 한 사진에 칸 모서리가 이보다 적게 보이면 쓰지 않는다
 MIN_CORNERS = 6
+# 보인 칸 모서리가 좁은 쪽으로 퍼진 정도(가운데에서 그 쪽으로의 거리의 제곱 평균 제곱근)가 칸 크기의 이 몫보다 작으면
+# 한 줄로 보고 쓰지 않는다. 한 줄이면 0, 고르게 두 줄이면 0.5, 한 줄에 여섯과 옆 줄에 하나면 0.35다
+MIN_SPREAD = 0.3
+# soft_l1 손실의 눈금 [화소]: 이보다 큰 어긋남은 덜 센다
+LOSS_SCALE_PX = 2.0
 
 
 @dataclass(frozen=True)
@@ -40,6 +56,18 @@ class Intrinsics:
 
     def matrix(self) -> Mat:
         return np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]])
+
+
+@dataclass(frozen=True)
+class Desk:
+    """보드가 누운 면의 조건: 베이스 좌표에서 보드 윗면(칸 무늬 면)의 높이 [m]와 그 표준 편차, 기울기의 표준 편차 [rad].
+    보드 좌표의 z는 보드 속(아래)을 본다."""
+
+    top: float
+    top_std: float = 0.0005  # 보드 두께를 잰 오차, 책상과 베이스 바닥의 높이 차
+    tilt_std: float = (
+        0.002  # 책상 면과 J1 축의 직각에서 벗어난 각 (0012의 오차 예산: 0.09°), 보드의 휨
+    )
 
 
 @dataclass(frozen=True)
@@ -60,6 +88,7 @@ class Solution:
     rms_px: float
     views: int
     points: int
+    skipped: int = 0  # 쓰지 않은 사진 (모서리가 적거나 한 줄로만 보인다)
     # 값마다 표준 편차: "X t [mm]", "X r [°]", "Z t [mm]", "Z r [°]", "J2 [°]" …
     std: dict[str, float] = field(default_factory=dict)
 
@@ -73,6 +102,34 @@ def _pose(params: Mat) -> Mat:
 
 def _params(T: Mat) -> Mat:
     return np.concatenate([Rotation.from_matrix(T[:3, :3]).as_rotvec(), T[:3, 3]])
+
+
+def spread(board: Board, ids: NDArray[np.int64]) -> float:
+    """보인 칸 모서리가 좁은 쪽으로 퍼진 정도: 가운데에서 그 쪽으로의 거리의 제곱 평균 제곱근 / 칸 크기."""
+    if len(ids) < 2:
+        return 0.0
+    points = board.corners()[ids][:, :2]
+    values = np.linalg.svd(points - points.mean(axis=0), compute_uv=False)
+    return float(values[-1] / np.sqrt(len(ids)) / board.square)
+
+
+def usable(board: Board, view: View) -> bool:
+    """풀이에 쓸 수 있는 사진인지: 칸 모서리가 MIN_CORNERS개 이상이고 한 줄이 아니다."""
+    return len(view.ids) >= MIN_CORNERS and spread(board, view.ids) >= MIN_SPREAD
+
+
+def board_pnp(board: Board, view: View, K: Mat) -> tuple[Mat, Mat] | None:
+    """사진 한 장의 PnP: 카메라에서 본 보드의 (회전 행렬, 옮김 (3,)). 쓸 수 없는 사진이거나 OpenCV가 못 풀면 None."""
+    if not usable(board, view):
+        return None
+    try:
+        ok, rvec, tvec = cv2.solvePnP(board.corners()[view.ids], view.pixels, K, None)
+    except cv2.error:
+        return None
+    if not ok:
+        return None
+    rotation = np.asarray(cv2.Rodrigues(rvec)[0], dtype=np.float64)
+    return rotation, np.asarray(tvec, dtype=np.float64).ravel()
 
 
 def project(
@@ -93,14 +150,13 @@ def initial(
 ) -> tuple[Mat, Mat]:
     """처음 값 (X, Z): 사진마다 PnP, 그다음 로봇·보드·손-눈을 한 번에 (OpenCV, Shah)."""
     K = intrinsics.matrix()
-    corners = board.corners()
     r_w2c, t_w2c, r_b2g, t_b2g = [], [], [], []
     for v in views:
-        ok, rvec, tvec = cv2.solvePnP(corners[v.ids], v.pixels, K, None)
-        if not ok:
+        pose = board_pnp(board, v, K)
+        if pose is None:
             continue
-        r_w2c.append(cv2.Rodrigues(rvec)[0])
-        t_w2c.append(tvec.reshape(3, 1))
+        r_w2c.append(pose[0])
+        t_w2c.append(pose[1].reshape(3, 1))
         T5 = model.link5(v.q)
         R = T5[:3, :3].T
         r_b2g.append(R)
@@ -115,6 +171,30 @@ def initial(
     return np.linalg.inv(link5_to_camera), np.linalg.inv(base_to_board)
 
 
+def resampled(
+    model: RobotModel,
+    board: Board,
+    views: Sequence[View],
+    intrinsics: Intrinsics,
+    solution: Solution,
+    desk: Desk | None = None,
+    fit_joints: Sequence[int] = FIT_JOINTS,
+    rounds: int = 20,
+    seed: int = 0,
+) -> Mat:
+    """사진을 다시 뽑아(겹쳐 뽑기) rounds번 푼 영점 어긋남의 표준 편차 (6,) [rad]. 처음 값은 solution이다."""
+    used = [v for v in views if usable(board, v)]
+    rng = np.random.default_rng(seed)
+    start = (solution.camera_in_link5, solution.board_in_base)
+    found = []
+    for _ in range(rounds):
+        pick = [used[i] for i in rng.integers(0, len(used), len(used))]
+        found.append(
+            solve(model, board, pick, intrinsics, fit_joints, start=start, desk=desk).delta
+        )
+    return np.std(np.array(found), axis=0)
+
+
 def solve(
     model: RobotModel,
     board: Board,
@@ -123,9 +203,10 @@ def solve(
     fit_joints: Sequence[int] = FIT_JOINTS,
     fit_intrinsics: bool = False,
     start: tuple[Mat, Mat] | None = None,
+    desk: Desk | None = None,
 ) -> Solution:
-    """사진을 한꺼번에 푼다. start는 처음 값 (X, Z)이고, 없으면 OpenCV로 낸다."""
-    used = [v for v in views if len(v.ids) >= MIN_CORNERS]
+    """사진을 한꺼번에 푼다. start는 처음 값 (X, Z)이고, 없으면 OpenCV로 낸다. desk는 보드가 누운 면의 조건이다."""
+    used = [v for v in views if usable(board, v)]
     X0, Z0 = start if start is not None else initial(model, board, used, intrinsics)
     fit_joints = tuple(fit_joints)
     corners = board.corners()
@@ -149,16 +230,30 @@ def solve(
             uv = p[:, :2] / p[:, 2:3]
             pixels = uv * np.array([K[0, 0], K[1, 1]]) + np.array([K[0, 2], K[1, 2]])
             out.append((pixels - v.pixels).ravel())
+        if desk is not None:
+            # 보드 윗면의 높이, 보드 면의 법선(보드 z, 아래를 본다)이 베이스 z에서 기운 두 성분
+            out.append(
+                np.array(
+                    [
+                        (Z[2, 3] - desk.top) / desk.top_std,
+                        Z[0, 2] / desk.tilt_std,
+                        Z[1, 2] / desk.tilt_std,
+                    ]
+                )
+            )
         return np.concatenate(out)
 
     x0 = np.concatenate(
         [_params(X0), _params(Z0), np.zeros(len(fit_joints)), k0 if fit_intrinsics else []]
     )
-    result = least_squares(residual, x0, method="trf", x_scale="jac")
+    result = least_squares(
+        residual, x0, method="trf", x_scale="jac", loss="soft_l1", f_scale=LOSS_SCALE_PX
+    )
     X, Z, delta, K = unpack(result.x)
     r = result.fun
     m, n = len(r), len(result.x)
-    rms = float(np.sqrt(np.mean(r**2)))
+    pixel_terms = r[:-3] if desk is not None else r
+    rms = float(np.sqrt(np.mean(pixel_terms**2)))
     std: dict[str, float] = {}
     if m > n:
         s2 = float(r @ r) / (m - n)
@@ -185,6 +280,7 @@ def solve(
         intrinsics=fitted,
         rms_px=rms,
         views=len(used),
-        points=m // 2,
+        points=len(pixel_terms) // 2,
+        skipped=len(views) - len(used),
         std=std,
     )

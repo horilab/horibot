@@ -1,8 +1,9 @@
 //! 순서 파일(data/scripts/)을 실물 전에 본다: 레포의 로봇 설정과 부딪힘 검사의 형상(0041)으로 순서를 읽어 쉬는 자세에서
 //! 모든 이동을 거르고, 시뮬레이션 서버에서 실행 루프로 끝까지 돌린다. 처음 전원 순서(docs/decisions/0034의 처음 전원
-//! 순서), 쉬는 자세로 가는 순서, 떨림·처짐 재기 순서(0042의 재는 법), 정밀도 재기 순서(0012)다. 정밀도 재기의
-//! 게이지·받침·기둥·카메라는 컨트롤러가 모르는 장면이라, 그 틈은 로봇 모듈의 길 찾기가 순서의 길을 찾으며 본다
-//! (studies/precision.py의 paths, 답은 data/scripts/precision/paths.json). 영점을
+//! 순서), 쉬는 자세로 가는 순서, 떨림·처짐 재기 순서(0042의 재는 법), 정밀도 재기 순서(0012), 손목 D405
+//! 캘리브레이션 순서(0049)다. 정밀도 재기의 게이지·받침·기둥·카메라와 캘리브레이션의 보드는 컨트롤러가 모르는
+//! 장면이라, 그 틈은 로봇 모듈의 길 찾기가 순서의 길을 찾으며 본다 (studies/precision.py와 studies/calibration.py의
+//! paths, 답은 data/scripts/<순서>/paths.json). 영점을
 //! 아직 재지 않은 관절은 시뮬레이션처럼 범위 가운데가 서보 값 2048로 읽히는 영점을 준다.
 
 mod common;
@@ -78,6 +79,15 @@ fn scripts_in(folder: &str) -> Vec<(String, String)> {
     found
 }
 
+/// 환경 변수 `HORIBOT_SCRIPT`가 있으면 파일 이름에 그 글자가 든 순서만 돌린다. 순서 하나를 고친 뒤 그것만 빨리 볼 때 쓴다:
+/// `HORIBOT_SCRIPT=wrist-d405 cargo test -p horibot-controller --test scripts`. 없으면 모두 돌린다 (커밋 전에는 모두).
+fn wanted(name: &str) -> bool {
+    match std::env::var("HORIBOT_SCRIPT") {
+        Ok(part) => name.contains(&part),
+        Err(_) => true,
+    }
+}
+
 /// 처음 전원의 순서 셋
 fn first_power() -> Vec<(String, String)> {
     scripts_in("first-power")
@@ -92,6 +102,11 @@ fn tuning() -> Vec<(String, String)> {
 /// 정밀도 재기의 순서: 높이 반복 정밀도 (0012, studies/precision.py가 만든다)
 fn precision() -> Vec<(String, String)> {
     scripts_in("precision")
+}
+
+/// 손목 D405 캘리브레이션의 순서 (0049, studies/calibration.py가 만든다)
+fn calibration() -> Vec<(String, String)> {
+    scripts_in("calibration")
 }
 
 fn parse(name: &str, text: &str, settings: &Settings) -> Script {
@@ -118,18 +133,19 @@ fn poses_of(script: &Script, start: &[f64]) -> Vec<Vec<f64>> {
 }
 
 #[test]
-fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
-    let settings = settings();
-    let model = collision::load(&data().join("collision"), &settings, Fingers::Swept)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let rest = *settings.pose("rest").unwrap();
-    let above = *settings.pose("rest_above").unwrap();
-    let (first, tuning, precision) = (first_power(), tuning(), precision());
+fn the_script_folders_hold_the_known_scripts() {
+    let (first, tuning, precision, calibration) =
+        (first_power(), tuning(), precision(), calibration());
     let names = |scripts: &[(String, String)]| -> Vec<String> {
         scripts.iter().map(|(name, _)| name.clone()).collect()
     };
     assert_eq!(first.len(), 3, "{:?}", names(&first));
     assert_eq!(names(&precision), ["height.toml"], "정밀도 재기 순서");
+    assert_eq!(
+        names(&calibration),
+        ["wrist-d405.toml"],
+        "캘리브레이션 순서"
+    );
     assert_eq!(
         names(&tuning),
         [
@@ -144,7 +160,22 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
         ],
         "떨림·처짐 재기 순서"
     );
-    for (name, text) in first.iter().chain(&tuning).chain(&precision) {
+}
+
+/// 순서마다 여섯 관절을 켜고, 쉬는 자세에서 쉬는 자세 위를 거쳐 떠나고 앉아 토크를 끄며, 모든 이동이 부딪힘 검사를
+/// 지나는지. 폴더마다 시험을 나눠 같이 돌게 한다: 디버그 빌드의 부딪힘 계산이 느려 한 시험에서 차례로 보면 4분이
+/// 넘었다 (2026-12-02).
+fn leave_and_return_by_the_rest_pose_and_pass_the_collision_check(scripts: &[(String, String)]) {
+    let settings = settings();
+    let model = collision::load(&data().join("collision"), &settings, Fingers::Swept)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rest = *settings.pose("rest").unwrap();
+    let above = *settings.pose("rest_above").unwrap();
+    for (name, text) in scripts {
+        if !wanted(name) {
+            continue;
+        }
+        let started = std::time::Instant::now();
         let script = parse(name, text, &settings);
         // 여섯 관절을 다 켠다 (켜지 않은 관절은 힘없이 늘어진다)
         assert_eq!(
@@ -173,7 +204,10 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
         let summary = script
             .check_collisions(&model, &rest)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        println!("{name}: {summary}");
+        println!(
+            "{name}: {summary} ({:.1} s)",
+            started.elapsed().as_secs_f64()
+        );
         // 짐을 드는 순서는 뜨거우면 홈 자세로 돌아가 짐을 빼고, 그 길도 검사했다
         if name.contains("shoulder") || name.contains("sag") {
             let target = script
@@ -186,6 +220,26 @@ fn scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
             assert!(summary.contains("뜨거울 때 돌아가는 길"), "{summary}");
         }
     }
+}
+
+#[test]
+fn the_first_power_scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
+    leave_and_return_by_the_rest_pose_and_pass_the_collision_check(&first_power());
+}
+
+#[test]
+fn the_tuning_scripts_leave_and_return_by_the_rest_pose_and_pass_the_collision_check() {
+    leave_and_return_by_the_rest_pose_and_pass_the_collision_check(&tuning());
+}
+
+#[test]
+fn the_precision_script_leaves_and_returns_by_the_rest_pose_and_passes_the_collision_check() {
+    leave_and_return_by_the_rest_pose_and_pass_the_collision_check(&precision());
+}
+
+#[test]
+fn the_calibration_script_leaves_and_returns_by_the_rest_pose_and_passes_the_collision_check() {
+    leave_and_return_by_the_rest_pose_and_pass_the_collision_check(&calibration());
 }
 
 /// 어깨 버티기를 중간에 세운 자리(짐을 뺀 뒤)와 떨림·처짐 재기를 세운 자리에서 쉬는 자세로 돌아가는 순서가 지난다:
@@ -558,17 +612,26 @@ fn run_on_simulation(
     (status, run.targets()[..6].to_vec(), operator.said)
 }
 
-#[test]
-fn scripts_run_to_the_end_on_the_simulation() {
+/// 순서들을 시뮬레이션 서버 하나에서 차례로 끝까지 돌린다. 폴더마다 시험을 나눠 같이 돌게 한다: 한 시험에서 모든
+/// 순서를 차례로 돌리면 280초쯤이었다 (2026-12-02). 순서마다 걸린 시간을 찍는다 (`-- --nocapture`로 본다).
+fn run_to_the_end(scripts: Vec<(String, String)>, fast: bool) {
+    let scripts: Vec<(String, String)> = scripts
+        .into_iter()
+        .filter(|(name, _)| wanted(name))
+        .collect();
+    if scripts.is_empty() {
+        return;
+    }
     let (_server, address) = start_server();
     let settings = settings();
     let rest = *settings.pose("rest").unwrap();
     let none = Trials::default();
-    for (name, text) in first_power().into_iter().chain(tuning()).chain(precision()) {
+    for (name, text) in scripts {
+        let started = std::time::Instant::now();
         let mut script = parse(&name, &text, &settings);
-        // 떨림·처짐 재기와 정밀도 재기는 길어서(느린 움직임 재기는 45분) 움직이기를 10배 빠르게 돌린다: 길과 단계,
-        // 시험 값의 쓰고 되돌리기, 끝자리는 그대로 본다
-        if !first_power().iter().any(|(first, _)| *first == name) {
+        // 떨림·처짐 재기, 정밀도 재기, 캘리브레이션은 길어서(느린 움직임 재기는 45분) 움직이기를 10배 빠르게 돌린다:
+        // 길과 단계, 시험 값의 쓰고 되돌리기, 끝자리는 그대로 본다
+        if fast {
             script.speed_up(10.0);
         }
         let pauses = script
@@ -597,7 +660,28 @@ fn scripts_run_to_the_end_on_the_simulation() {
                 "{name}: 그리퍼를 두 번 열고 닫았다: {said:?}"
             );
         }
+        eprintln!("{name}: {:.1} s", started.elapsed().as_secs_f64());
     }
+}
+
+#[test]
+fn the_first_power_scripts_run_to_the_end_on_the_simulation() {
+    run_to_the_end(first_power(), false);
+}
+
+#[test]
+fn the_tuning_scripts_run_to_the_end_on_the_simulation() {
+    run_to_the_end(tuning(), true);
+}
+
+#[test]
+fn the_precision_script_runs_to_the_end_on_the_simulation() {
+    run_to_the_end(precision(), true);
+}
+
+#[test]
+fn the_calibration_script_runs_to_the_end_on_the_simulation() {
+    run_to_the_end(calibration(), true);
 }
 
 /// 어깨 버티기 도중 J2가 온도 알림 기준에 닿으면, 더 힘든 자세로 가지 않고 홈 자세로 돌아가 짐을 빼고 쉬는 자세에서

@@ -440,6 +440,13 @@ def camera_frame(c: Concept) -> tuple[np.ndarray, np.ndarray]:
     return origin + rot @ (np.array(cmt.LENS) * MM), rot @ local
 
 
+def color_frame(c: Concept) -> tuple[np.ndarray, np.ndarray]:
+    """링크 5 좌표에서 본 D405 컬러 그림의 원점(왼쪽 센서, parts/camera_mount.py의 COLOR_ORIGIN)과 카메라 좌표의 방향
+    (camera_frame과 같다). 사진에 무엇이 어디 보이는지는 이 원점으로 따진다: 렌즈 면 가운데는 몸통의 자리일 뿐이다."""
+    origin, rot = camera_frame(c)
+    return origin + rot @ (np.array(cmt.COLOR_ORIGIN) * MM), rot
+
+
 def camera(c: Concept) -> pk.Camera:
     """링크 5 좌표에서 본 D405의 렌즈 면 가운데와 광축 (parts/camera_mount.py의 자리)."""
     origin, rot = camera_frame(c)

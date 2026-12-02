@@ -7,6 +7,8 @@
                                                     컨트롤러 파이가 이 파이를 끄게 한다
     uv run tools/deploy.py camera-deploy <카메라 파이> [--yes]
                                                     카메라 파이 서비스(pi/camera)를 새 판으로 올리고 다시 띄운다
+    uv run tools/deploy.py camera-mode <카메라 파이> <1280x720@5|default> [--yes]
+                                                    D405 모드를 그날만 바꾼다 (파이를 다시 켜면 기본 모드)
     uv run tools/deploy.py deploy <파이> [--yes]    컨트롤러를 빌드해 새 판으로 올린다
     uv run tools/deploy.py rollback <파이> [--yes]  바로 앞 판으로 되돌린다
     uv run tools/deploy.py status <파이>            지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기
@@ -89,6 +91,9 @@ CAMERA_RELEASES = f"{CAMERA_DIR}/releases"
 CAMERA_CURRENT = f"{CAMERA_DIR}/current"
 CAMERA_SERVICE = "horilab-camera.service"
 CAMERA_KEEP = 3
+# 카메라 모드를 그날만 바꾸는 유닛 덮개 (camera-mode): /run은 파이를 다시 켜면 비워진다
+CAMERA_MODE_DROPIN = f"/run/systemd/system/{CAMERA_SERVICE}.d/mode.conf"
+CAMERA_MODE = re.compile(r"^(\d+)x(\d+)@(\d+)$")
 # 판에 넣는 레포 폴더: 카메라 파이 프로그램과 그것이 경로로 쓰는 꾸러미 (pi/camera/pyproject.toml)
 CAMERA_TREES = ("pi/camera", "packages/camera", "packages/bus")
 CAMERA_SKIP = {"__pycache__", ".venv", ".pytest_cache", ".ruff_cache", "tests"}
@@ -472,6 +477,68 @@ def camera_deploy(remote: Remote, yes: bool) -> int:
     return 0 if state == "active" else 1
 
 
+def camera_exec(extra: Sequence[str]) -> str:
+    """카메라 유닛(레포의 pi/camera/horilab-camera.service)의 ExecStart 줄에 인자를 더한 것."""
+    for line in CAMERA_UNIT.read_text(encoding="utf-8").splitlines():
+        if line.startswith("ExecStart="):
+            return line + "".join(f" {shlex.quote(a)}" for a in extra)
+    raise SystemExit(f"{CAMERA_UNIT.name}에 ExecStart 줄이 없다")
+
+
+def camera_mode_body(mode: str) -> str | None:
+    """camera-mode의 덮개 내용: 1280x720@5처럼 준 모드로 serve.py를 띄우는 ExecStart. default면 None(덮개를 지운다)."""
+    if mode == "default":
+        return None
+    found = CAMERA_MODE.match(mode)
+    if found is None:
+        raise SystemExit(f"모드는 1280x720@5처럼 쓰거나 default다: {mode}")
+    width, height, fps = found.groups()
+    line = camera_exec(["--width", width, "--height", height, "--fps", fps])
+    return f"[Service]\nExecStart=\n{line}\n"
+
+
+def camera_mode(remote: Remote, mode: str, yes: bool) -> int:
+    """카메라 파이 서비스의 D405 모드를 그날만 바꾼다 (0049: 캘리브레이션 날은 1280x720@5). 덮개는 /run에 두어 파이를
+    다시 켜면 지워진다: 끄기 때 컨트롤러가 카메라 파이를 끄므로, 다음 날은 늘 기본 모드(0039, 640×480 30장)로 뜬다."""
+    body = camera_mode_body(mode)
+    now = remote.run(f"cat {CAMERA_MODE_DROPIN} 2>/dev/null || true", check=False).stdout
+    current = next((ln for ln in now.splitlines() if ln.startswith("ExecStart=/")), "")
+    print(
+        f"{remote.host}: 지금 "
+        + (current.split("serve.py", 1)[-1].strip() if current else "기본 모드 (덮개 없음)")
+    )
+    print(
+        "바꿀 것: "
+        + ("덮개를 지워 기본 모드로" if body is None else f"{mode} (파이를 다시 켜면 지워진다)")
+    )
+    if not yes:
+        print("--yes를 붙이면 바꾸고 카메라 서비스를 다시 띄운다 (보던 화면은 다시 붙는다)")
+        return 0
+    folder = CAMERA_MODE_DROPIN.rsplit("/", 1)[0]
+    if body is None:
+        remote.run(f"sudo -n rm -f {CAMERA_MODE_DROPIN}")
+    else:
+        remote.run(
+            "sudo -n sh -c " + shlex.quote(f"mkdir -p {folder} && cat > {CAMERA_MODE_DROPIN}"),
+            input_text=body,
+        )
+    since = remote.run("date '+%F %T'").stdout.strip()
+    remote.run(f"sudo -n systemctl daemon-reload && sudo -n systemctl restart {CAMERA_SERVICE}")
+    log = ""
+    for _ in range(30):
+        time.sleep(1)
+        log = remote.run(
+            f"journalctl -u {CAMERA_SERVICE} --since {shlex.quote(since)} -o cat --no-pager || true",
+            check=False,
+        ).stdout
+        if "미리보기:" in log or "인증서를 기다린다" in log:
+            break
+    state = remote.run(f"systemctl is-active {CAMERA_SERVICE} || true", check=False).stdout.strip()
+    print(f"카메라 서비스: {state}")
+    print("".join(f"  {line}\n" for line in log.strip().splitlines()[-4:]), end="")
+    return 0 if state == "active" else 1
+
+
 # --- 배포 ------------------------------------------------------------------------------------------
 
 
@@ -804,6 +871,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("login", "업로드 사용자의 NAS 연결 (파이마다 한 번)", False),
         ("camera", "카메라 파이의 처음 설정 (카메라 서비스, 인증서, 끄기)", True),
         ("camera-deploy", "카메라 파이 서비스를 새 판으로 올린다", True),
+        ("camera-mode", "카메라 파이의 D405 모드를 그날만 바꾼다 (1280x720@5, default)", True),
         ("deploy", "컨트롤러를 빌드해 새 판으로 올린다", True),
         ("rollback", "바로 앞 판으로 되돌린다", True),
         ("status", "지금 판, 남은 판, 컨트롤러 서비스, 자가 점검, 기록 올리기", False),
@@ -811,11 +879,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("start", "컨트롤러 서비스를 띄운다", False),
     ):
         command = commands.add_parser(name, help=text)
-        if name in ("camera", "camera-deploy"):
+        if name in ("camera", "camera-deploy", "camera-mode"):
             command.add_argument("host", metavar="카메라 파이", help="ssh에 주는 이름 (예: hori2)")
         if name == "camera":
             command.add_argument(
                 "--controller", required=True, metavar="파이", help="컨트롤러 파이 (예: hori1)"
+            )
+        elif name == "camera-mode":
+            command.add_argument(
+                "mode", metavar="모드", help="<폭>x<높이>@<초당 장> (예: 1280x720@5) 또는 default"
             )
         elif name != "camera-deploy":
             command.add_argument("host", metavar="파이", help="ssh에 주는 이름 (예: hori1)")
@@ -837,6 +909,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return camera(remote, Remote(args.controller), args.yes)
     if args.command == "camera-deploy":
         return camera_deploy(remote, args.yes)
+    if args.command == "camera-mode":
+        return camera_mode(remote, args.mode, args.yes)
     if args.command == "deploy":
         return deploy(remote, args.yes)
     if args.command == "rollback":

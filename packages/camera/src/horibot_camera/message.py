@@ -30,6 +30,9 @@ class Header:
     captured: float | None  # 찍은 때: 뎁스 장 노출 가운데 (메타데이터가 없으면 None)
     received: float  # 파이가 장을 받은 때
     sent: float  # 보낸 때
+    # 카메라가 낸 렌즈 값 (공장 캘리브레이션, 이 모드의 것): {"color": …, "depth": …}마다 fx, fy, cx, cy [화소],
+    # model(왜곡 모형 이름), coeffs. 렌즈 값을 싣기 전의 파이가 보낸 장은 None이다
+    intrinsics: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
