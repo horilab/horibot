@@ -398,6 +398,15 @@ def test_print_guide_has_a_step_per_plate_and_numbers_reprints_after_them(tmp_pa
 
 
 REPO = Path(__file__).resolve().parents[3]
+# 사이트 만들기를 보는 안내: 팔 조립이 끝나 목록(ALL)에서 뺀 안내들이다 (2026-12-03). 목록이 비어도 같은 것을 본다
+SITE_GUIDES = (
+    d405_tie.GUIDE,
+    base_pi.GUIDE,
+    forearm.GUIDE,
+    wrist_join.GUIDE,
+    prints.ARM,
+    j1_base.GUIDE,
+)
 # 사이트를 만드는 데 드는 입력 (설계 코드와 사이트 틀, 값, 판 계획, 라이브러리 판)
 SITE_INPUTS = ("packages/design/src", "params", "data", "uv.lock")
 
@@ -433,7 +442,7 @@ def _site_in(dest: Path) -> int:
     if not done.exists():
         tmp = cache / f"{out.name}.tmp-{os.getpid()}"
         shutil.rmtree(tmp, ignore_errors=True)
-        summary = write_site(tmp)
+        summary = write_site(tmp, guides=SITE_GUIDES)
         (tmp / "done.json").write_text(json.dumps({"files": summary.files}), encoding="utf-8")
         for old in cache.glob("guide-site-*"):
             if old.name != out.name and ".tmp-" not in old.name:
@@ -453,14 +462,7 @@ def test_built_site_has_every_file_its_guides_need(tmp_path: Path) -> None:
     page = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert "/*@CSS@*/" not in page and "/*@JS@*/" not in page and "<title>작업 안내</title>" in page
     catalog = json.loads((tmp_path / "data" / "catalog.json").read_text(encoding="utf-8"))
-    assert [g["id"] for g in catalog["guides"]] == [
-        d405_tie.GUIDE.id,
-        base_pi.GUIDE.id,
-        forearm.GUIDE.id,
-        wrist_join.GUIDE.id,
-        prints.ARM.id,
-        j1_base.GUIDE.id,
-    ]
+    assert [g["id"] for g in catalog["guides"]] == [g.id for g in SITE_GUIDES]
     for row in catalog["guides"]:
         guide = json.loads((tmp_path / row["file"]).read_text(encoding="utf-8"))
         # 처음 화면의 진행은 확인 칸(판은 Claude의 기록)으로 셈한다: 작업 단계와 판은 모두 track에 든다
