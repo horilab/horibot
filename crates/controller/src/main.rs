@@ -797,19 +797,7 @@ fn time_servos<B: ServoBus + Send + 'static>(
     let samples = folder.join("samples.csv");
     fs::write(&samples, run.samples_csv())
         .map_err(|e| format!("{}를 쓰지 못했다: {e}", samples.display()))?;
-    let stats: serde_json::Map<String, Value> = bus
-        .stats()
-        .iter()
-        .map(|(id, s)| {
-            let stat = json!({
-                "ok": s.ok,
-                "no_reply": s.no_reply,
-                "bad_reply": s.bad_reply,
-                "consecutive_failures": s.consecutive_failures,
-            });
-            (id.to_string(), stat)
-        })
-        .collect();
+    let stats = record::link_stats_json(bus.stats());
     let mut meta = json!({
         "kind": "servo-timing",
         "started": record::time_text(&started),
@@ -823,6 +811,7 @@ fn time_servos<B: ServoBus + Send + 'static>(
         },
         "loop_thread": thread.as_ref().map_or(Value::Null, LoopThread::to_json),
         "link_stats": stats,
+        "garbled": record::garbled_json(bus.garbled()),
     });
     if let (Some(meta), Value::Object(result)) = (meta.as_object_mut(), run.to_json()) {
         meta.extend(result);
@@ -2298,6 +2287,38 @@ struct LoopEnd {
     stats: LoopStats,
     /// 시험 값을 되돌린 결과 (쓴 것이 없으면 없다)
     restored: Option<Result<(), String>>,
+    /// 서보마다 통신 성적과 최근의 깨진 응답 ([`ServoLink`])
+    link: ServoLink,
+}
+
+/// 실행 루프 스레드가 준비하지 못하고 끝낸 까닭과 그때까지의 서보 통신.
+struct LoopFailed {
+    error: String,
+    link: Option<ServoLink>,
+}
+
+/// 서보 버스의 통신 기록: 서보마다 성적과 최근의 깨진 응답(받은 바이트). 실행 기록의 meta.json에 남긴다
+/// (`link_stats`, `garbled`). 시작 점검은 한 번 깨진 응답을 다시 읽고 넘어가서, 판이 서지 않아도 여기에 남는다.
+struct ServoLink {
+    stats: Value,
+    garbled: Value,
+    /// 실패한 서보만 한 줄로 (없으면 없다)
+    failures: Option<String>,
+}
+
+impl ServoLink {
+    fn of<B: ServoBus>(bus: &B) -> Self {
+        Self {
+            stats: record::link_stats_json(bus.stats()),
+            garbled: record::garbled_json(bus.garbled()),
+            failures: record::link_failures_text(bus.stats()),
+        }
+    }
+
+    fn write_to(&self, meta: &mut Value) {
+        meta["link_stats"] = self.stats.clone();
+        meta["garbled"] = self.garbled.clone();
+    }
 }
 
 fn micros_i32(us: u64) -> i32 {
@@ -2499,10 +2520,13 @@ fn drive_script<B: ServoBus + Send + 'static>(
         .map_err(|e| format!("실행 루프 스레드를 띄우지 못했다: {e}"))?;
     let ready = match ready_rx.recv() {
         Ok(Ok(ready)) => ready,
-        Ok(Err(error)) => {
+        Ok(Err(failed)) => {
             let _ = runner.join();
             let _ = writer.join();
-            return finish_failed(&meta_path, &mut meta, error);
+            if let Some(link) = &failed.link {
+                link.write_to(&mut meta);
+            }
+            return finish_failed(&meta_path, &mut meta, failed.error);
         }
         Err(_) => {
             let error = match runner.join() {
@@ -2593,6 +2617,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
     meta["mode_at_end"] = json!(end.mode);
     meta["loop"] = end.stats.to_json();
     meta["dropped_records"] = json!(dropped);
+    end.link.write_to(&mut meta);
     if let Err(error) = &written {
         meta["records_error"] = json!(error);
     }
@@ -2611,6 +2636,11 @@ fn drive_script<B: ServoBus + Send + 'static>(
     );
     if let Err(error) = written {
         println!("알림: 기록을 끝까지 쓰지 못했다: {error}");
+    }
+    if let Some(failures) = &end.link.failures {
+        println!(
+            "서보 통신 실패 (다시 해서 넘어간 것 포함, 받은 바이트는 meta.json의 garbled): {failures}"
+        );
     }
     match &end.restored {
         Some(Ok(())) => println!("시험 값을 처음 값으로 되돌렸다"),
@@ -2663,17 +2693,23 @@ fn write_records(rx: Receiver<Record>, mut log: Log) -> Result<(), String> {
 fn drive_loop<B: ServoBus>(
     job: LoopJob,
     joints: Joints<B>,
-    ready: &Sender<Result<Ready, String>>,
+    ready: &Sender<Result<Ready, LoopFailed>>,
     records: &SyncSender<Record>,
     mut console: LoopConsole,
     dropped: &AtomicU64,
 ) -> Result<LoopEnd, String> {
-    let fail = |error: String| {
-        let _ = ready.send(Err(error.clone()));
+    let fail = |error: String, link: Option<ServoLink>| {
+        let _ = ready.send(Err(LoopFailed {
+            error: error.clone(),
+            link,
+        }));
         error
     };
     let thread = if job.realtime {
-        Some(system::make_loop_thread().map_err(fail)?)
+        match system::make_loop_thread() {
+            Ok(thread) => Some(thread),
+            Err(error) => return Err(fail(error, Some(ServoLink::of(joints.bus())))),
+        }
     } else {
         None
     };
@@ -2683,7 +2719,17 @@ fn drive_loop<B: ServoBus>(
         .gripper
         .as_ref()
         .filter(|_| runner.script().uses_gripper());
-    let mut run = RunLoop::start(joints, job.settings.run_loop, gripper).map_err(fail)?;
+    // 세우지 못하면 몇 서보는 켜진 채다: 버티던 팔이 떨어지지 않게 끄지 않는다
+    let mut run = match RunLoop::try_start(joints, job.settings.run_loop, gripper) {
+        Ok(run) => run,
+        Err((joints, error)) => return Err(fail(error, Some(ServoLink::of(joints.bus())))),
+    };
+    // 시작 점검에서 다시 읽고 넘어간 통신 실패는 알리고 기록에 남긴다 (서보와 받은 바이트는 meta.json)
+    if let Some(failures) = ServoLink::of(run.joints().bus()).failures {
+        let text = format!("시작 점검에서 서보 통신이 실패해 다시 했다: {failures}");
+        console.say(&format!("알림: {text}"));
+        push_event(records, dropped, 0.0, "start", text);
+    }
     // 그리퍼를 쓰지 않고 끝에 토크를 끄는 순서는 그리퍼에도 끄라고 보낸다: 앞 판을 세우면 그리퍼가 켜진 채 남아
     // 닫은 손가락을 밀었다 (2026-12-02). 실행 루프에는 넣지 않는다 (그리퍼의 보호, 온도, 답이 순서를 막지 않게)
     if gripper.is_none()
@@ -2693,9 +2739,10 @@ fn drive_loop<B: ServoBus>(
         run.release_also(installed.joint.id);
     }
     // 직교 조그는 실행 루프가 도구 끝점을 단 기구학으로 박자마다 관절 속도를 낸다 (0043). 조그는 여섯 관절을 다 켠다
-    if runner.has_jog() {
-        run.set_kinematics(job.settings.kinematics.clone())
-            .map_err(fail)?;
+    if runner.has_jog()
+        && let Err(error) = run.set_kinematics(job.settings.kinematics.clone())
+    {
+        return Err(fail(error, Some(ServoLink::of(run.joints().bus()))));
     }
     let mut names = runner.script().joints.clone();
     if gripper.is_some() {
@@ -2708,7 +2755,10 @@ fn drive_loop<B: ServoBus>(
         .zip(run.states().iter().map(|(id, _)| *id))
         .collect();
     let servo_values = trial::servo_values(&mut run, &servos);
-    let applied = job.trials.apply(&mut run).map_err(fail)?;
+    let applied = match job.trials.apply(&mut run) {
+        Ok(applied) => applied,
+        Err(error) => return Err(fail(error, Some(ServoLink::of(run.joints().bus())))),
+    };
     job.trials.set_loop(&mut run);
     if !applied.is_empty() || job.trials.changes_the_loop() {
         let text = format!("{}를 썼다", job.trials.describe());
@@ -2822,6 +2872,7 @@ fn drive_loop<B: ServoBus>(
         mode: format!("{:?}", run.mode()),
         stats,
         restored,
+        link: ServoLink::of(run.joints().bus()),
     })
 }
 

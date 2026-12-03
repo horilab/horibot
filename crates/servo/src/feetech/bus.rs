@@ -10,11 +10,12 @@
 //!   다음 통신이 막히지 않는다.
 //! - 응답은 정한 여유(latency)까지 기다리고, 기다리는 동안 CPU를 쓰지 않는다 (포트의 읽기 제한 시간).
 //!   잠금을 푼 채 쓸 때는 서보가 값을 저장한 뒤에 답해서 [`EEPROM_LATENCY`]까지 기다린다.
+//! - 깨진 응답은 받은 바이트를 최근 [`GARBLED_KEPT`]개까지 남긴다 ([`Garbled`]). 다시 하기는 위의 층이 정한다.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::feetech::packet;
 use crate::feetech::registers::{self as reg, Area, Fault, OutOfRange, Register};
@@ -177,6 +178,23 @@ impl LinkStats {
     }
 }
 
+/// 깨진 응답 하나. 받은 바이트를 그대로 남겨, 기다리는 시간이 모자라 잘렸는지 선이나 잡음으로 바이트가
+/// 바뀌었는지 가린다 (2026-11-29 ~ 12-03, 실물 판 56번 가운데 4번이 시작할 때 한 번 깨지거나 없는 응답으로 섰다).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Garbled {
+    /// 받은 때 [유닉스 s]
+    pub at_unix_s: f64,
+    /// 주고받은 것 (예: "서보 2: 0번부터 71바이트 읽기")
+    pub what: String,
+    /// 기다린 바이트 수
+    pub expected: usize,
+    /// 받은 바이트
+    pub bytes: Vec<u8>,
+}
+
+/// 버스가 남겨 두는 깨진 응답의 수. 넘으면 오래된 것부터 버린다.
+pub const GARBLED_KEPT: usize = 32;
+
 /// 찾기 결과.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanResult {
@@ -197,6 +215,7 @@ pub struct Bus<P: Port> {
     byte_time: Duration,
     latency: Duration,
     stats: BTreeMap<u8, LinkStats>,
+    garbled: Vec<Garbled>,
 }
 
 impl Bus<SerialLink> {
@@ -222,6 +241,7 @@ impl<P: Port> Bus<P> {
             byte_time,
             latency,
             stats: BTreeMap::new(),
+            garbled: Vec::new(),
         }
     }
 
@@ -232,6 +252,26 @@ impl<P: Port> Bus<P> {
 
     pub fn stats(&self) -> &BTreeMap<u8, LinkStats> {
         &self.stats
+    }
+
+    /// 최근의 깨진 응답 (오래된 것부터, [`GARBLED_KEPT`]개까지).
+    pub fn garbled(&self) -> &[Garbled] {
+        &self.garbled
+    }
+
+    fn keep_garbled(&mut self, what: String, expected: usize, bytes: &[u8]) {
+        if self.garbled.len() >= GARBLED_KEPT {
+            self.garbled.remove(0);
+        }
+        let at_unix_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(f64::NAN, |since| since.as_secs_f64());
+        self.garbled.push(Garbled {
+            at_unix_s,
+            what,
+            expected,
+            bytes: bytes.to_vec(),
+        });
     }
 
     // 찾기와 읽기
@@ -306,6 +346,9 @@ impl<P: Port> Bus<P> {
         let request = packet::instruction(packet::BROADCAST_ID, packet::SYNC_READ, &params);
         let bytes = self.exchange(&request, expected, None)?;
         let (mut good, broken) = packet::split_replies(&bytes, data_len);
+        if ids.iter().any(|id| broken.contains(id)) {
+            self.keep_garbled(format!("동기 읽기 {ids:?}"), expected, &bytes);
+        }
         let mut results = BTreeMap::new();
         for &id in ids {
             let result = match good.remove(&id) {
@@ -494,8 +537,10 @@ impl<P: Port> Bus<P> {
     ) -> Result<(Fault, Vec<u8>), Error> {
         check_id(id)?;
         let request = packet::instruction(id, instruction, params);
-        let bytes = self.exchange(&request, data_len + packet::STATUS_OVERHEAD, Some(id))?;
+        let expected = data_len + packet::STATUS_OVERHEAD;
+        let bytes = self.exchange(&request, expected, Some(id))?;
         let (mut good, broken) = packet::split_replies(&bytes, data_len);
+        let received = bytes.len();
         let outcome = match good.remove(&id) {
             Some((error, data)) => Ok((Fault(error), data)),
             None if bytes.is_empty() => Err(Error::NoReply {
@@ -504,13 +549,18 @@ impl<P: Port> Bus<P> {
             }),
             None if broken.contains(&id) => Err(Error::BadReply {
                 id,
-                what: format!("{what}: 길이나 체크섬이 맞지 않는다"),
+                what: format!(
+                    "{what}: 길이나 체크섬이 맞지 않는다, {received}/{expected}바이트 받음"
+                ),
             }),
             None => Err(Error::BadReply {
                 id,
-                what: format!("{what}: 다른 응답이 왔다"),
+                what: format!("{what}: 다른 응답이 왔다, {received}/{expected}바이트 받음"),
             }),
         };
+        if matches!(outcome, Err(Error::BadReply { .. })) {
+            self.keep_garbled(format!("서보 {id}: {what}"), expected, &bytes);
+        }
         self.stats
             .entry(id)
             .or_default()
@@ -716,6 +766,10 @@ pub trait ServoBus {
     fn dump(&mut self, id: u8) -> Result<Vec<u8>, Error>;
     /// 서보마다 통신 성적. 안전 검사는 연속 실패를 본다.
     fn stats(&self) -> &BTreeMap<u8, LinkStats>;
+    /// 최근의 깨진 응답과 받은 바이트. 바이트를 주고받지 않는 버스(시뮬레이션)는 없다.
+    fn garbled(&self) -> &[Garbled] {
+        &[]
+    }
     /// 기다린다.
     fn pause(&mut self, duration: Duration);
     /// 시뮬레이션 시간 [s]. 실물 버스는 없다. 컨트롤러는 시뮬레이션에서 API 메시지의 시각을 이 시계로 낸다
@@ -756,6 +810,10 @@ impl<P: Port> ServoBus for Bus<P> {
 
     fn stats(&self) -> &BTreeMap<u8, LinkStats> {
         Bus::stats(self)
+    }
+
+    fn garbled(&self) -> &[Garbled] {
+        Bus::garbled(self)
     }
 
     fn pause(&mut self, duration: Duration) {

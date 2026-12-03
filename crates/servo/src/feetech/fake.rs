@@ -393,6 +393,8 @@ pub struct FakeWire {
     pub servos: Vec<FakeServo>,
     /// 다음 보내기에서 포트 오류를 낸다 (USB가 빠진 것처럼)
     pub fail_next_send: bool,
+    /// 이만큼의 다음 응답에서 끝 바이트(체크섬)를 바꾼다 (선 위의 잡음처럼 한 번씩 깨지는 응답)
+    pub garble_next: u32,
 }
 
 impl FakeWire {
@@ -519,7 +521,13 @@ impl Port for FakePort {
                 "가짜 포트 오류 (USB가 빠진 것처럼)",
             ));
         }
-        let (reply, delay) = self.wire.handle(bytes);
+        let (mut reply, delay) = self.wire.handle(bytes);
+        if self.wire.garble_next > 0
+            && let Some(last) = reply.last_mut()
+        {
+            *last ^= 0xFF;
+            self.wire.garble_next -= 1;
+        }
         self.received.extend(reply);
         self.arrives = (!delay.is_zero()).then(|| Instant::now() + delay);
         Ok(())
@@ -552,6 +560,7 @@ pub fn open_fake_bus(servos: impl IntoIterator<Item = FakeServo>) -> Bus<FakePor
         wire: FakeWire {
             servos: servos.into_iter().collect(),
             fail_next_send: false,
+            garble_next: 0,
         },
         received: Vec::new(),
         arrives: None,

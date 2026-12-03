@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horibot_servo::feetech::bus::EEPROM_LATENCY;
+use horibot_servo::feetech::bus::{EEPROM_LATENCY, GARBLED_KEPT};
 use horibot_servo::feetech::fake::{FakeServo, open_fake_bus};
 use horibot_servo::feetech::registers as reg;
 use horibot_servo::feetech::{Error, Fault};
@@ -369,6 +369,34 @@ fn sync_read_reports_broken_reply() {
             assert!(results[&3].is_ok(), "{case}");
         }
     }
+}
+
+#[test]
+fn garbled_replies_are_kept_with_the_bytes_received() {
+    let mut bus = open_fake_bus([FakeServo::new(3)]);
+    bus.wire().garble_next = 1;
+    let error = bus.read(3, &[reg::PRESENT_POSITION]).unwrap_err();
+    assert!(matches!(error, Error::BadReply { id: 3, .. }), "{error}");
+    assert!(error.to_string().contains("8/8바이트 받음"), "{error}");
+    bus.read(3, &[reg::PRESENT_POSITION]).unwrap();
+    let kept = bus.garbled();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].what, "서보 3: 56번부터 2바이트 읽기");
+    assert_eq!((kept[0].expected, kept[0].bytes.len()), (8, 8));
+    // 동기 읽기는 깨진 응답이 든 한 번을 남긴다
+    let mut bus = open_fake_bus([FakeServo::new(1), FakeServo::new(3)]);
+    bus.wire().garble_next = 1;
+    let results = bus.sync_read(&[1, 3], &[reg::PRESENT_POSITION]).unwrap();
+    assert!(results[&1].is_ok() && results[&3].is_err());
+    assert_eq!(bus.garbled().len(), 1);
+    assert_eq!(bus.garbled()[0].what, "동기 읽기 [1, 3]");
+    // 오래된 것부터 버려 정한 개수만 남긴다
+    let mut bus = open_fake_bus([FakeServo::new(3)]);
+    bus.wire().garble_next = u32::try_from(GARBLED_KEPT + 5).unwrap();
+    for _ in 0..GARBLED_KEPT + 5 {
+        assert!(bus.ping(3).is_err());
+    }
+    assert_eq!(bus.garbled().len(), GARBLED_KEPT);
 }
 
 #[test]

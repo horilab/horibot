@@ -576,7 +576,15 @@ pub struct Arm<B: ServoBus> {
     next_read: f64,
     states: Vec<(u8, Snapshot)>,
     warned: BTreeSet<String>,
+    /// 기록에 남긴 마지막 깨진 서보 응답의 때 [유닉스 s]
+    garbled_seen: f64,
+    /// 깨진 응답을 마지막으로 글로 남긴 때 [s]와, 그 뒤 [`GARBLED_NOTE_GAP`] 안이라 글로 남기지 않은 수
+    garbled_noted: f64,
+    garbled_skipped: usize,
 }
+
+/// 깨진 서보 응답을 기록의 글로 남기는 가장 짧은 사이 [s]: 선이 나빠 박자마다 깨져도 기록이 넘치지 않게 한다
+const GARBLED_NOTE_GAP: f64 = 1.0;
 
 impl<B: ServoBus> Arm<B> {
     /// 버스를 쥐고 시작한다. 팔 서보를 열어 토크가 켜진 서보가 있으면 지금 자세를 이어받아 버티고 멈춤으로 둔다
@@ -661,14 +669,98 @@ impl<B: ServoBus> Arm<B> {
             next_read: now,
             states: Vec::new(),
             warned: BTreeSet::new(),
+            garbled_seen: f64::NEG_INFINITY,
+            garbled_noted: f64::NEG_INFINITY,
+            garbled_skipped: 0,
         };
         arm.power = arm.reopen(bus);
         arm.read_off();
         let torque_on = arm.states.iter().any(|(_, state)| state.torque_on());
         if torque_on {
+            // 어느 서보가 켜져 있었는지 남긴다: 2026-12-03 ±5° 판 뒤에 보호 정지로 떴는데 알 수 없었다
+            let states = arm.servo_states_text();
+            arm.outputs.notes.push(format!(
+                "뜰 때 토크가 켜진 서보가 있어 이어받는다: {states}"
+            ));
             arm.take_over();
         }
         Ok(arm)
+    }
+
+    /// 꺼짐에서 읽은 팔 서보마다 토크, 온도, 부하, 서보 보호.
+    fn servo_states_text(&self) -> String {
+        let parts: Vec<String> = self
+            .states
+            .iter()
+            .map(|(id, state)| {
+                let name = JOINT_NAMES
+                    .iter()
+                    .copied()
+                    .find(|name| self.settings.joint(name).is_some_and(|j| j.id == *id))
+                    .unwrap_or("?");
+                let torque = if state.torque_on() {
+                    "켜짐"
+                } else {
+                    "꺼짐"
+                };
+                format!(
+                    "{name}(ID {id}) 토크 {torque} {}°C 부하 {} 보호 {}",
+                    state.temperature, state.load, state.status
+                )
+            })
+            .collect();
+        parts.join(", ")
+    }
+
+    /// 서보 버스 (옮기는 중이면 없다).
+    fn bus(&self) -> Option<&B> {
+        match &self.power {
+            Power::On(run) => Some(run.joints().bus()),
+            Power::Off(joints) => Some(joints.bus()),
+            Power::Bus(bus) => Some(bus),
+            Power::Taken => None,
+        }
+    }
+
+    /// 새로 깨진 서보 응답을 받은 바이트와 같이 기록의 글로 남긴다 ([`GARBLED_NOTE_GAP`]에 하나까지, 그 사이 것은
+    /// 세어 다음 글에 붙인다). 시작 점검과 꺼짐의 읽기는 한 번 깨진 응답을 다시 읽고 넘어가서, 원인(잘렸는지,
+    /// 바이트가 바뀌었는지)은 여기에만 남는다.
+    fn watch_link(&mut self) {
+        let Some(bus) = self.bus() else {
+            return;
+        };
+        let fresh: Vec<_> = bus
+            .garbled()
+            .iter()
+            .filter(|g| g.at_unix_s > self.garbled_seen)
+            .collect();
+        let Some(last) = fresh.last() else {
+            return;
+        };
+        let (newest, count, text) = (last.at_unix_s, fresh.len(), record::garbled_text(last));
+        self.garbled_seen = newest;
+        if self.now - self.garbled_noted < GARBLED_NOTE_GAP {
+            self.garbled_skipped += count;
+            return;
+        }
+        let more = std::mem::take(&mut self.garbled_skipped) + count - 1;
+        self.outputs.notes.push(if more > 0 {
+            format!("{text} (앞의 글 뒤로 깨진 응답 {more}번 더)")
+        } else {
+            text
+        });
+        self.garbled_noted = self.now;
+    }
+
+    /// 서비스가 뜬 뒤 서보마다 통신 성적을 기록의 글로 남긴다 (끝날 때).
+    fn note_link_stats(&mut self) {
+        if let Some(bus) = self.bus() {
+            let text = format!(
+                "서보 통신 (서비스가 뜬 뒤): {}",
+                record::link_stats_text(bus.stats())
+            );
+            self.outputs.notes.push(text);
+        }
     }
 
     // ===== 밖에서 부르는 것 =====
@@ -808,6 +900,7 @@ impl<B: ServoBus> Arm<B> {
             Power::Off(_) | Power::Bus(_) => self.watch_off(),
             Power::Taken => {}
         }
+        self.watch_link();
         self.watch_safety();
         self.handle_pad(pad);
         self.watch_enable();
@@ -854,12 +947,7 @@ impl<B: ServoBus> Arm<B> {
 
     /// 서보 버스가 시뮬레이션이면 그 시간 [s] (API 메시지의 시각, `horibot-api`의 봉투). 실물이면 없다.
     pub fn sim_time(&self) -> Option<f64> {
-        match &self.power {
-            Power::On(run) => run.joints().bus().sim_time(),
-            Power::Off(joints) => joints.bus().sim_time(),
-            Power::Bus(bus) => bus.sim_time(),
-            Power::Taken => None,
-        }
+        self.bus().and_then(|bus| bus.sim_time())
     }
 
     /// 서비스를 멈춘다 (SIGTERM, Ctrl+C): 하던 움직임을 감속해 세우고, 줄과 흐름을 버리고, 조종권을 푼다. 토크는 켠
@@ -867,6 +955,7 @@ impl<B: ServoBus> Arm<B> {
     pub fn stop_for_exit(&mut self) {
         self.halt("서비스를 멈춘다");
         self.set_control(None);
+        self.note_link_stats();
     }
 
     /// 지금 하는 일 (기록의 구간). 흐름(일어나기, 쉬러 가기)이 먼저이고, 조그 한 판, 도는 명령 차례다.
@@ -2825,6 +2914,7 @@ impl<B: ServoBus> Arm<B> {
     /// 파이를 끈다고 알린다: 서비스가 기록을 닫고 남은 기록을 올린 뒤 파이를 끈다.
     fn begin_shutdown(&mut self) {
         self.set_phase(Phase::ShuttingDown, None);
+        self.note_link_stats();
         self.outputs.shutdown = true;
     }
 
@@ -3435,6 +3525,7 @@ mod tests {
         /// 지금까지 나온 것
         replies: Vec<(u64, u64, Reply)>,
         events: Vec<Event>,
+        notes: Vec<String>,
         shutdown: bool,
     }
 
@@ -3460,6 +3551,7 @@ mod tests {
             t: 0.0,
             replies: Vec::new(),
             events: Vec::new(),
+            notes: Vec::new(),
             shutdown: false,
         };
         rig.collect();
@@ -3509,6 +3601,7 @@ mod tests {
             let outputs = self.arm.take_outputs();
             self.replies.extend(outputs.replies);
             self.events.extend(outputs.events);
+            self.notes.extend(outputs.notes);
             self.shutdown |= outputs.shutdown;
         }
 
@@ -3606,14 +3699,21 @@ mod tests {
             self.events.iter().any(test)
         }
 
-        fn fake(&mut self, id: u8) -> &mut FakeServo {
-            let wire = match &mut self.arm.power {
+        fn wire(&mut self) -> &mut horibot_servo::feetech::fake::FakeWire {
+            match &mut self.arm.power {
                 Power::On(run) => run.joints_for_test().wire(),
                 Power::Off(joints) => joints.wire(),
                 Power::Bus(bus) => bus.wire(),
                 Power::Taken => panic!("버스가 없다"),
-            };
-            wire.servos.iter_mut().find(|f| f.id() == id).unwrap()
+            }
+        }
+
+        fn fake(&mut self, id: u8) -> &mut FakeServo {
+            self.wire()
+                .servos
+                .iter_mut()
+                .find(|f| f.id() == id)
+                .unwrap()
         }
 
         fn torque(&mut self, id: u8) -> bool {
@@ -4050,6 +4150,14 @@ mod tests {
         let mut rig = rig_with(fakes, true);
         assert_eq!(rig.arm.phase(), Phase::Ready);
         assert_eq!(rig.arm.safety(), Safety::Stopped);
+        // 어느 서보가 켜져 있었는지 기록에 남는다
+        assert!(
+            rig.notes.iter().any(|n| n.contains("이어받는다")
+                && n.contains("j1(ID 1) 토크 켜짐")
+                && n.contains("j6(ID 6) 토크 켜짐")),
+            "{:?}",
+            rig.notes
+        );
         assert!(rig.has(|e| matches!(
             e,
             Event::ProtectiveStop {
@@ -4072,6 +4180,46 @@ mod tests {
         assert_eq!(rig.code(1, 3), ReplyCode::Ok);
         assert_eq!(rig.arm.safety(), Safety::Normal);
         assert!(rig.has(|e| matches!(e, Event::Recovered { .. })));
+    }
+
+    #[test]
+    fn garbled_servo_replies_are_noted_with_their_bytes_but_not_every_tick() {
+        let mut rig = rig();
+        rig.ticks(5);
+        rig.notes.clear();
+        // 꺼짐의 읽기(동기 읽기)에서 깨진 응답: 받은 바이트와 같이 글로 남는다
+        rig.wire().garble_next = 1;
+        rig.ticks(12);
+        let garbled: Vec<&String> = rig
+            .notes
+            .iter()
+            .filter(|n| n.starts_with("서보 응답이 깨졌다"))
+            .collect();
+        assert_eq!(garbled.len(), 1, "{:?}", rig.notes);
+        assert!(garbled[0].contains("동기 읽기") && garbled[0].contains("ff ff"));
+        // 1초 안에 또 깨지면 세어 두었다가 다음 글에 붙인다
+        rig.wire().garble_next = 2;
+        rig.ticks(30);
+        rig.ticks(80);
+        rig.wire().garble_next = 1;
+        rig.ticks(12);
+        let garbled: Vec<&String> = rig
+            .notes
+            .iter()
+            .filter(|n| n.starts_with("서보 응답이 깨졌다"))
+            .collect();
+        assert_eq!(garbled.len(), 2, "{:?}", rig.notes);
+        assert!(garbled[1].contains("깨진 응답 2번 더"), "{}", garbled[1]);
+        // 서비스를 멈출 때 서보마다 성적을 남긴다
+        rig.arm.stop_for_exit();
+        rig.collect();
+        assert!(
+            rig.notes
+                .iter()
+                .any(|n| n.starts_with("서보 통신 (서비스가 뜬 뒤): 서보 1 성공")),
+            "{:?}",
+            rig.notes
+        );
     }
 
     #[test]

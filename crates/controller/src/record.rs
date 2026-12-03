@@ -1,12 +1,14 @@
 //! 기록: `records/<종류>/<날짜시각>_<명령>-<컴퓨터>/meta.json` (docs/decisions/0022-records-and-sync.md,
 //! 0024의 기록 형식). 서보 기록은 Python 기준 구현의 기록과 같은 꼴로 남겨 두 구현의 결과를 견줄 수 있게 한다.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, SecondsFormat};
 use horibot_servo::feetech::registers as reg;
+use horibot_servo::feetech::{Garbled, LinkStats};
 use serde_json::{Map, Value, json};
 
 use crate::joints::Snapshot;
@@ -135,6 +137,90 @@ pub fn run_info(port: &str, baud: u32) -> Value {
         "port": port,
         "baud": baud,
     })
+}
+
+/// 바이트를 빈칸으로 띄운 16진수로 (덤프, 깨진 응답).
+pub fn hex_bytes(bytes: &[u8]) -> String {
+    let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    hex.join(" ")
+}
+
+/// 서보마다 통신 성적: ID → 성공, 응답 없음, 깨진 응답, 끝날 때의 잇단 실패 (통신 시간 기록과 실행 기록).
+pub fn link_stats_json(stats: &BTreeMap<u8, LinkStats>) -> Value {
+    let stats: Map<String, Value> = stats
+        .iter()
+        .map(|(id, s)| {
+            let stat = json!({
+                "ok": s.ok,
+                "no_reply": s.no_reply,
+                "bad_reply": s.bad_reply,
+                "consecutive_failures": s.consecutive_failures,
+            });
+            (id.to_string(), stat)
+        })
+        .collect();
+    Value::Object(stats)
+}
+
+/// 최근의 깨진 응답: 받은 때 [유닉스 s], 주고받은 것, 기다린 바이트 수, 받은 바이트(16진수).
+pub fn garbled_json(garbled: &[Garbled]) -> Value {
+    garbled
+        .iter()
+        .map(|g| {
+            json!({
+                "at_unix_s": g.at_unix_s,
+                "what": g.what,
+                "expected": g.expected,
+                "received": g.bytes.len(),
+                "bytes": hex_bytes(&g.bytes),
+            })
+        })
+        .collect()
+}
+
+/// 깨진 응답 하나를 한 줄로 (서비스 기록의 글).
+pub fn garbled_text(g: &Garbled) -> String {
+    format!(
+        "서보 응답이 깨졌다: {}, {}/{}바이트 받음: {}",
+        g.what,
+        g.bytes.len(),
+        g.expected,
+        hex_bytes(&g.bytes)
+    )
+}
+
+/// 통신이 실패한 서보만 한 줄로 ("서보 2 깨짐 1, 서보 5 답 없음 2"). 실패가 없으면 없다.
+pub fn link_failures_text(stats: &BTreeMap<u8, LinkStats>) -> Option<String> {
+    let parts: Vec<String> = stats
+        .iter()
+        .filter(|(_, s)| s.ok > 0 && s.no_reply + s.bad_reply > 0)
+        .map(|(id, s)| {
+            let mut kinds = Vec::new();
+            if s.bad_reply > 0 {
+                kinds.push(format!("깨짐 {}", s.bad_reply));
+            }
+            if s.no_reply > 0 {
+                kinds.push(format!("답 없음 {}", s.no_reply));
+            }
+            format!("서보 {id} {}", kinds.join(" "))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// 답한 적 있는 서보마다 통신 성적을 한 줄로 ("서보 1 성공 1200 깨짐 0 답 없음 0, ...").
+pub fn link_stats_text(stats: &BTreeMap<u8, LinkStats>) -> String {
+    let parts: Vec<String> = stats
+        .iter()
+        .filter(|(_, s)| s.ok > 0)
+        .map(|(id, s)| {
+            format!(
+                "서보 {id} 성공 {} 깨짐 {} 답 없음 {}",
+                s.ok, s.bad_reply, s.no_reply
+            )
+        })
+        .collect();
+    parts.join(", ")
 }
 
 /// 서보 하나의 덤프: memory는 16진수, values는 레지스터 이름 → 값 (Python 덤프 기록과 같은 꼴).

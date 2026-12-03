@@ -11,12 +11,14 @@
 //! - 서보 보호 비트가 켜져 있거나 로봇 관절의 위치 오프셋이 로봇 설정과 다르면 토크를 켜지도 이어받지도
 //!   않는다 (0024의 서보 보호와 영점).
 //! - 한 서보와의 통신이 정한 횟수만큼 잇달아 실패하면 멈춤이 되고, 사람이 풀기 전에는 목표를 쓰지 않는다.
+//! - 서보 하나와 주고받는 읽기와 같은 값 쓰기(점검, 덤프, 토크 켜기·끄기, 시험 값)는 응답이 없거나 깨지면 그
+//!   횟수에 닿을 때까지 다시 한다. 실행 루프의 박자(동기 읽기·쓰기)는 다시 하지 않고 다음 박자에 본다.
 
 use std::time::Duration;
 
-use horibot_servo::feetech::ServoBus;
 use horibot_servo::feetech::bus::Reply;
 use horibot_servo::feetech::registers::{self as reg, Fault, Register};
+use horibot_servo::feetech::{Error as BusError, ServoBus};
 
 use crate::prepare::{model_name, plan};
 use crate::settings::{Calibration, Joint, LoopSettings, RAD_PER_STEP, angle_limits};
@@ -299,7 +301,7 @@ impl<B: ServoBus> Joints<B> {
     /// 버스로 다시 열어 본다 (0047의 2).
     pub fn try_open(mut bus: B, servos: Vec<Servo>, caps: Caps) -> Result<Self, (B, String)> {
         for servo in &servos {
-            let model = match bus.ping(servo.id) {
+            let model = match ping_again_if_garbled(&mut bus, servo.id) {
                 Ok(model) => model,
                 Err(e) => return Err((bus, format!("{}가 응답하지 않는다: {e}", servo.name))),
             };
@@ -345,9 +347,9 @@ impl<B: ServoBus> Joints<B> {
     /// 상태를 읽는다. 멈춰 있어도 읽는다.
     pub fn snapshot(&mut self, id: u8) -> Result<Snapshot, String> {
         let name = self.servo(id)?.name.clone();
-        let result = self.bus.read(id, &SNAPSHOT);
-        self.watch(id);
-        let reply = result.map_err(|e| format!("{name}: 상태를 읽지 못했다: {e}"))?;
+        let reply = self
+            .exchange(id, |bus| bus.read(id, &SNAPSHOT))
+            .map_err(|e| format!("{name}: 상태를 읽지 못했다: {e}"))?;
         Ok(snapshot_of(&reply))
     }
 
@@ -400,6 +402,23 @@ impl<B: ServoBus> Joints<B> {
     }
 }
 
+/// 다시 해 볼 통신 실패: 응답이 없거나 깨졌다.
+fn is_link_failure(error: &BusError) -> bool {
+    matches!(error, BusError::NoReply { .. } | BusError::BadReply { .. })
+}
+
+/// 열 때의 핑. 깨진 응답만 [`MAX_FAILURES`]번까지 다시 한다: 답이 없으면 서보 전원이 없는 것일 수 있고,
+/// 컨트롤러 서비스는 전원이 들어올 때까지 정한 간격으로 다시 열어 본다.
+fn ping_again_if_garbled<B: ServoBus>(bus: &mut B, id: u8) -> Result<u16, BusError> {
+    let mut attempt = 1;
+    loop {
+        match bus.ping(id) {
+            Err(BusError::BadReply { .. }) if attempt < MAX_FAILURES => attempt += 1,
+            other => return other,
+        }
+    }
+}
+
 /// 상태 읽기의 응답을 [`Snapshot`]으로 푼다.
 fn snapshot_of(reply: &Reply) -> Snapshot {
     let get = |register: Register| reply.get(register).unwrap_or_default();
@@ -425,9 +444,9 @@ impl<B: ServoBus> Joints<B> {
     /// EEPROM이나 RAM 레지스터를 읽는다 (서보를 움직이지 않는다).
     pub fn read(&mut self, id: u8, registers: &[Register]) -> Result<Vec<(Register, i32)>, String> {
         let name = self.servo(id)?.name.clone();
-        let result = self.bus.read(id, registers);
-        self.watch(id);
-        let reply = result.map_err(|e| format!("{name}: 읽지 못했다: {e}"))?;
+        let reply = self
+            .exchange(id, |bus| bus.read(id, registers))
+            .map_err(|e| format!("{name}: 읽지 못했다: {e}"))?;
         registers
             .iter()
             .map(|&register| {
@@ -586,9 +605,8 @@ impl<B: ServoBus> Joints<B> {
     /// 메모리 전체를 읽는다 (서보를 움직이지 않는다).
     pub fn dump(&mut self, id: u8) -> Result<Vec<u8>, String> {
         let name = self.servo(id)?.name.clone();
-        let result = self.bus.dump(id);
-        self.watch(id);
-        result.map_err(|e| format!("{name}: 덤프를 뜨지 못했다: {e}"))
+        self.exchange(id, |bus| bus.dump(id))
+            .map_err(|e| format!("{name}: 덤프를 뜨지 못했다: {e}"))
     }
 
     /// 잠근 채 바꿔 보기 (EEPROM, 전원을 끄면 사라진다). 서보를 움직이지 않는다. 로봇 관절은 게인과 응답
@@ -604,18 +622,47 @@ impl<B: ServoBus> Joints<B> {
                 register.name
             ));
         }
-        let result = self.bus.write_trial(id, values);
-        self.watch(id);
-        result.map_err(|e| format!("{name}: 잠근 채 쓰지 못했다: {e}"))
+        self.exchange(id, |bus| bus.write_trial(id, values))
+            .map_err(|e| format!("{name}: 잠근 채 쓰지 못했다: {e}"))
     }
 
     fn write(&mut self, id: u8, register: Register, value: i32) -> Result<(), String> {
         let name = self.servo(id)?.name.clone();
-        let result = self.bus.write(id, register, value);
-        self.watch(id);
-        result
+        self.exchange(id, |bus| bus.write(id, register, value))
             .map(|_| ())
             .map_err(|e| format!("{name}: {}을 쓰지 못했다: {e}", register.name))
+    }
+
+    /// 서보 하나와 주고받는다. 응답이 없거나 깨지면 다시 하되, 그 서보와의 통신이 잇달아 [`MAX_FAILURES`]번
+    /// 실패하면 멈춘다 (실행 루프와 같은 규칙). 읽기와 같은 값 쓰기만 이것으로 한다: 다시 해도 결과가 같다.
+    /// 2026-11-29 ~ 12-03에 실물 판 56번 가운데 4번이 시작 점검에서 한 번 깨지거나 없는 응답으로 섰다.
+    fn exchange<T>(
+        &mut self,
+        id: u8,
+        mut op: impl FnMut(&mut B) -> Result<T, BusError>,
+    ) -> Result<T, BusError> {
+        let mut attempt = 1;
+        loop {
+            let result = op(&mut self.bus);
+            self.watch(id);
+            match result {
+                Err(error)
+                    if is_link_failure(&error)
+                        && attempt < MAX_FAILURES
+                        && self.consecutive_failures(id) < MAX_FAILURES =>
+                {
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn consecutive_failures(&self, id: u8) -> u64 {
+        self.bus
+            .stats()
+            .get(&id)
+            .map_or(0, |stats| stats.consecutive_failures)
     }
 
     fn require_running(&self) -> Result<(), String> {
@@ -898,6 +945,80 @@ mod tests {
         assert!(joints.move_raw(20, 2100).unwrap_err().contains("멈춰"));
         joints.resume();
         joints.move_raw(20, 2100).unwrap();
+    }
+
+    /// 영점과 EEPROM 목표가 있는 로봇 관절 (덤프로 견주는 시작 점검을 지난다).
+    fn robot_j3() -> Joints<Bus<FakePort>> {
+        let mut joint = Settings::parse(TEST_J3)
+            .unwrap()
+            .joint("j3")
+            .unwrap()
+            .clone();
+        joint.calibration = Some(Calibration {
+            pin: 0.0,
+            zero_raw: 2048,
+            direction: Direction::Same,
+            position_offset: 0,
+        });
+        let servo = Servo::from_joint(&joint).unwrap();
+        let fake = programmed(FakeServo::with(3, 2825, 2048), &servo);
+        Joints::open(open_fake_bus([fake]), vec![servo], BENCH_CAPS).unwrap()
+    }
+
+    #[test]
+    fn a_garbled_reply_in_the_start_check_is_read_again() {
+        // 2026-12-03 J6 돌리기 판: 시작 점검의 덤프 응답이 한 번 깨져 판이 섰다
+        let mut joints = robot_j3();
+        joints.wire().garble_next = 1;
+        assert_eq!(joints.dump(3).unwrap().len(), reg::MEMORY_SIZE);
+        // 토크를 켜는 점검(상태, 위치 오프셋, 덤프)의 첫 응답이 깨져도 켠다
+        joints.wire().garble_next = 1;
+        assert_eq!(joints.enable(3).unwrap(), Enabled::TurnedOn);
+        assert!(joints.stopped().is_none());
+        let stats = joints.bus().stats()[&3];
+        assert_eq!((stats.bad_reply, stats.consecutive_failures), (2, 0));
+        // 깨진 응답은 받은 바이트와 같이 남는다
+        let garbled = joints.bus().garbled();
+        assert_eq!(garbled.len(), 2);
+        assert!(
+            garbled[0].what.starts_with("서보 3: 0번부터"),
+            "{garbled:?}"
+        );
+        assert_eq!(garbled[0].bytes.len(), garbled[0].expected);
+    }
+
+    #[test]
+    fn start_checks_stop_after_failures_in_a_row() {
+        let mut joints = robot_j3();
+        joints.wire().garble_next = u32::try_from(MAX_FAILURES).unwrap();
+        let message = joints.enable(3).unwrap_err();
+        assert!(message.contains("응답이 깨졌다"), "{message}");
+        assert!(joints.stopped().is_some());
+        assert_ne!(
+            joints.wire().servos[0].get(reg::TORQUE_ENABLE),
+            reg::TORQUE_ON
+        );
+        // 답이 없는 서보도 한 번 부를 때 정한 횟수만큼만 다시 하고 멈춘다
+        let mut joints = robot_j3();
+        joints.wire().servos[0].faults.silent = true;
+        assert!(joints.snapshot(3).is_err());
+        assert_eq!(joints.bus().stats()[&3].no_reply, MAX_FAILURES);
+        assert!(joints.stopped().is_some());
+    }
+
+    #[test]
+    fn a_garbled_ping_at_open_is_tried_again() {
+        let mut bus = open_fake_bus([FakeServo::new(20)]);
+        bus.wire().garble_next = 1;
+        let joints = Joints::open(bus, vec![Servo::bench(20, 2825, 0, 4095)], BENCH_CAPS).unwrap();
+        assert_eq!(joints.bus().stats()[&20].bad_reply, 1);
+        // 답이 없는 서보는 다시 하지 않고 바로 알린다 (전원이 없을 때 서비스가 정한 간격으로 다시 연다)
+        let mut bus = open_fake_bus([FakeServo::new(20)]);
+        bus.wire().servos[0].faults.silent = true;
+        let error = Joints::try_open(bus, vec![Servo::bench(20, 2825, 0, 4095)], BENCH_CAPS)
+            .err()
+            .unwrap();
+        assert_eq!(error.0.stats()[&20].no_reply, 1);
     }
 
     #[test]
