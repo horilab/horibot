@@ -32,6 +32,7 @@
   --warn-line: #f0cf8e;
   --bad-soft: #fdecec;
   --bad-line: #f0b4b4;
+  --logo-contour: #23262b; /* 로고(tools/logo.py)의 팔 둘레 테 */
   color-scheme: light;
 }
 
@@ -62,6 +63,7 @@
   --warn-line: #6b4d17;
   --bad-soft: #321a1a;
   --bad-line: #7a2e2e;
+  --logo-contour: #e9edf2;
   color-scheme: dark;
 }
 
@@ -92,6 +94,7 @@
     --warn-line: #6b4d17;
     --bad-soft: #321a1a;
     --bad-line: #7a2e2e;
+    --logo-contour: #e9edf2;
     color-scheme: dark;
   }
 }

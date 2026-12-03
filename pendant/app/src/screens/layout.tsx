@@ -28,6 +28,8 @@ import { usePendant } from "../store/store";
 import { ViewerSlot } from "../view/ViewerSlot";
 import { ViewPanel } from "../view/ViewPanel";
 
+import logo from "./logo.svg?raw";
+
 interface LayoutProps {
   commander: Commander;
   signal: EnableSignal;
@@ -51,8 +53,25 @@ function Band({ commander, wide }: { commander: Commander; wide: boolean }) {
       welcome={welcome}
       connection={connection}
       rttMs={rttMs}
+      lead={<Logo />}
       details={<ThemePicker />}
       aside={wide ? <StopButton commander={commander} wide /> : undefined}
+    />
+  );
+}
+
+/**
+ * 호리봇 로고: 홈 자세 그림 (탭 아이콘과 같은 그림, `uv run tools/logo.py`가 쓴다). 팔 둘레 테의 색을 화면 모드의
+ * 색 변수(`--logo-contour`)가 정하도록 SVG를 화면에 바로 넣는다 (img로 넣으면 기기 설정만 따른다).
+ */
+function Logo() {
+  return (
+    <span
+      role="img"
+      aria-label="horibot"
+      data-testid="logo"
+      className="block size-9 flex-none [&>svg]:block [&>svg]:size-full"
+      dangerouslySetInnerHTML={{ __html: logo }}
     />
   );
 }

@@ -76,6 +76,20 @@ describe("상태 띠", () => {
     expect(screen.getByTestId("link-chip").dataset.warn).toBe("true");
   });
 
+  test("앱이 준 로고를 왼쪽 끝에 둔다", () => {
+    const [, state] = states()[0]!;
+    render(
+      <StatusBand
+        state={state}
+        welcome={welcome()}
+        connection="open"
+        lead={<img data-testid="logo" alt="horibot" />}
+      />,
+    );
+    const band = screen.getByTestId("status-band");
+    expect(band.querySelector("div")?.firstElementChild).toBe(screen.getByTestId("logo"));
+  });
+
   test("이 연결이 조종하면 이 기기라고 쓴다", () => {
     const [, state] = states().find(([, s]) => s.control?.session != null) ?? [];
     if (!state?.control?.session) throw new Error("조종하는 연결이 있는 상태 예가 없다");

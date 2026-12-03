@@ -1,6 +1,6 @@
 // 상태 띠 (0048의 4): 흐름과 안전(색 알약 하나), 모드, 살필 것 수, 연결과 왕복 시간(늦으면 주황), 누가 조종하나
 // (허용을 쥐었으면 점), 실물과 시뮬레이션(시뮬레이션이면 띠 색이 다르다), 도구. 눌러 펴면 판과 커밋, 설치 설정 지문,
-// 연결 번호.
+// 연결 번호. 왼쪽 끝에는 앱이 준 것(로고)을 둔다.
 
 import { useState, type ReactNode } from "react";
 
@@ -27,13 +27,23 @@ export interface StatusBandProps {
   connection: Connection;
   /** 마지막으로 잰 왕복 시간 [ms] (화면의 핑). 아직 모르면 없다 */
   rttMs?: number;
+  /** 띠 왼쪽 끝에 둘 것 (앱의 로고) */
+  lead?: ReactNode;
   /** 띠 오른쪽 끝에 둘 것 (넓은 배치의 정지 버튼) */
   aside?: ReactNode;
   /** 펴면 더 보일 것 (화면 모드 고르기처럼 앱이 준다) */
   details?: ReactNode;
 }
 
-export function StatusBand({ state, welcome, connection, rttMs, aside, details }: StatusBandProps) {
+export function StatusBand({
+  state,
+  welcome,
+  connection,
+  rttMs,
+  lead,
+  aside,
+  details,
+}: StatusBandProps) {
   const [open, setOpen] = useState(false);
   const sim = welcome?.backend === "sim";
   const pill = state ? statusPill(state.phase, state.safety) : undefined;
@@ -48,6 +58,7 @@ export function StatusBand({ state, welcome, connection, rttMs, aside, details }
       className={`border-b border-line px-3 py-2 ${sim ? "bg-sim" : "bg-band"}`}
     >
       <div className="flex items-center gap-2">
+        {lead}
         <button
           type="button"
           className="flex min-w-0 flex-1 flex-col gap-1 text-left"

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+  <img src="docs/logo.png" alt="horibot 로고: 홈 자세의 호리봇" width="128">
+</picture>
+
 # horibot
 
 3D 프린터로 출력한 부품과 Feetech 서보로 만드는 6축 로봇팔 호리봇(horibot). GitHub 조직 horilab의 로봇 레포다 ([0040](docs/decisions/0040-github-organization.md)). 응용은 따로 된 레포에 있고(첫 응용은 [jenga](https://github.com/horilab/jenga)), horibot과 응용의 구조와 경계는 [0046](docs/decisions/0046-software-foundation.md)이다.
