@@ -7,9 +7,10 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
 1. [docs/status.md](docs/status.md)를 읽고 지금 단계와 다음 할 일을 확인한다.
 2. [docs/bom.md](docs/bom.md)의 "지금 주문할 것"과 "배송 중"을 보고, 아직 주문하지 않은 것과 도착했을 때가 지난 것을 사용자에게 먼저 짧게 알린다.
 3. 아티팩트 "작업 안내"(주소는 status.md)의 db에서 `notes`(사용자가 페이지에 남긴 메모)를 읽는다. 판을 뽑았다, 부품을 못 쓴다 같은 말은 `records`에 적고, 헷갈린 단계는 사용자에게 알린다. 대화창으로 들은 것과 페이지에 남긴 것이 어긋나지 않게 하려는 것이다.
-4. 작업에 필요한 주제 문서만 읽는다. 문서 목록은 [README.md](README.md)에 있다.
-5. `docs-local/`이 있으면 개인 참고 자료다. 이 폴더가 없는 PC도 있으니, 작업에 꼭 필요한 정보는 여기에 두지 않는다.
-6. 처음 쓰는 PC면 [docs/setup.md](docs/setup.md)대로 준비한다.
+4. status.md의 용량 정리에 적힌 마지막 정리에서 일주일쯤 지났으면 `uv run tools/storage.py report`로 PC·파이·NAS를 보고, 분석이 끝난 카메라 기록을 줄이고 다시 안 쓸 것을 지운 뒤 알린다 ([0022](docs/decisions/0022-records-and-sync.md)의 줄이고 지우기).
+5. 작업에 필요한 주제 문서만 읽는다. 문서 목록은 [README.md](README.md)에 있다.
+6. `docs-local/`이 있으면 개인 참고 자료다. 이 폴더가 없는 PC도 있으니, 작업에 꼭 필요한 정보는 여기에 두지 않는다.
+7. 처음 쓰는 PC면 [docs/setup.md](docs/setup.md)대로 준비한다.
 
 ## 작업 방식
 
@@ -106,6 +107,7 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
 - 시험 기록 올리고 받기 ([0022](docs/decisions/0022-records-and-sync.md)). 집 NAS에 SFTP로, PC마다 자기 SSH 키로 붙는다 (처음 한 번 `uv run tools/sync.py login --host <NAS 주소>`). 실물 시험이 끝나면 올리고, 분석을 시작할 때 받는다:
   - `uv run tools/sync.py push`
   - `uv run tools/sync.py pull` (경로를 주거나 `--max-age 3d`로 골라 받는다)
+- 용량 보기와 카메라 기록 줄이기 ([0022](docs/decisions/0022-records-and-sync.md)의 줄이고 지우기): `uv run tools/storage.py report`(PC·파이·NAS가 쓰는 자리와 아직 줄이지 않은 카메라 기록), `uv run tools/storage.py thin <폴더 이름> ... [--yes]` 또는 `thin --older <날수> [--yes]`(버티기 밖에 찍힌 장을 지우고 PC의 사본을 지운다. 겹치는 실행 기록이 PC에 없으면 받으라고 멈춘다. `--yes` 없이 먼저 본다). 지운 것은 NAS 관리자가 휴지통을 비워야 자리가 난다
 
 ## 문서 쓰는 법
 
