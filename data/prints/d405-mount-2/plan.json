@@ -1,0 +1,30 @@
+{
+ "name": "d405-mount-2",
+ "made": "2026-12-02T21:26:51",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-87bd4b.3mf",
+   "image": "01-white-87bd4b.png",
+   "color": "white",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 40,
+   "grams": 15.7,
+   "parts": [
+    {
+     "file": "d405_mount.stl",
+     "label": "D405 받침",
+     "module": "camera_mount",
+     "count": 1,
+     "sha": "bf8dfe8943c7",
+     "height_mm": 71.5,
+     "base_mm2": 527,
+     "overhang_mm2": 86,
+     "slender": true
+    }
+   ]
+  }
+ ]
+}

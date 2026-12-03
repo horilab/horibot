@@ -121,8 +121,9 @@ LINK_TUBE: dict[
 LETTER_MASS = {"upper_arm": 0.58 * G, "forearm": 0.51 * G}
 SEAT_MASS = 0.26 * G
 TIE_MASS = lp.TIE_G * G
-# D405 받침 9.8과 선을 무는 클립 0.3 (parts/camera_mount.py), 나사 넷과 너트 둘 3.6
-D405_PLATE_MASS = 13.7 * G
+# D405 받침 14.2 (parts/camera_mount.py의 mass_g, 선 받이 1.2 포함, 흰색 "strength"), 나사 넷(M3 × 6 둘, M3 × 12 둘)과
+# 너트 둘 4.9
+D405_PLATE_MASS = 19.1 * G
 SHELF_MASS = 40.0 * G  # 쉬는 자세의 선반 (parts/rest_shelf.py, 나사 둘 포함. J1과 같이 돈다)
 # J6의 자식 쪽 (uv run python -m horibot_design.parts.flange): 플랜지 원판 12.6, 허브 판 1.3, 혼 2.0, 혼 볼트 넷 5.4,
 # 너트 둘 0.7, 멈춤 나사와 너트 1.2, 도구 핀 둘 2.2. 손나사 둘과 손잡이는 도구의 무게에 들어 있다
@@ -1010,22 +1011,43 @@ def build(c: Concept, tool: Tool) -> tuple[Robot, list[Prim]]:
         wrist=True,
     )
 
-    # D405와 받침 (parts/camera_mount.py): 손목 2 몸통의 돋움에 달고, 광축을 도구 축 쪽으로 기울인다
+    # D405와 받침 (parts/camera_mount.py): 손목 2 몸통의 돋움에 발을 대고, 팔을 뻗어 카메라를 받친다
     f6, fcam = _j6_frame(c), camera_frame(c)
-    half = cmt.MOUNT_W / 2 * MM
-    pr = [(y * MM, z * MM) for y, z in cmt.profile()]
-    root = (pr[5][0] + cmt.FILLET * MM, pr[5][1])  # 판 뒷면이 발의 바깥 면과 만나는 곳
-    b.prism(
-        5, "d405_seat", [pr[0], pr[1], root, pr[6]], "x", -half, half, group="D405 받침", frame=f6
-    )
+    for k, (pts, half) in enumerate(
+        cmt.pieces()
+    ):  # 발의 뒤, 발의 앞, 팔, 카메라 뒤 판 (볼록한 조각)
+        b.prism(
+            5,
+            ("d405_seat", "d405_foot", "d405_arm", "d405_plate")[k],
+            [(y * MM, z * MM) for y, z in pts],
+            "x",
+            -half * MM,
+            half * MM,
+            mass=D405_PLATE_MASS if k == 3 else 0.0,
+            group="D405 받침",
+            frame=f6,
+        )
+    # 선 받이 (cmt.rest_parts: 얇은 벽 셋과 홈 덩어리)를 감싸는 볼록한 조각 하나 (손목 2의 서보 좌표 y, z와 x 범위).
+    # 받침 팔에 묻힌 벽의 시작(y 5 아래, x −5 위)은 팔 조각이 덮는다. 둘째 벽의 테(y 23.4, 26.9)와 홈 덩어리의 J5 쪽
+    # 끝(x −33.7)까지 감싼다 (rest_parts의 꼭짓점으로 본 값). 무게는 받침의 무게에 들어 있다
+    rest_yz = [
+        (5.0, -27.6),
+        (23.4, -27.5),
+        (26.8, -32.3),
+        (26.9, -33.5),
+        (29.1, -51.7),
+        (29.1, -55.7),
+        (23.0, -55.7),
+        (5.0, -40.0),
+    ]
     b.prism(
         5,
-        "d405_plate",
-        [pr[1], pr[2], pr[3], root],
+        "d405_rest",
+        [(y * MM, z * MM) for y, z in rest_yz],
         "x",
-        -half,
-        half,
-        mass=D405_PLATE_MASS,
+        -33.8 * MM,
+        -5.0 * MM,
+        mass=0.0,
         group="D405 받침",
         frame=f6,
     )

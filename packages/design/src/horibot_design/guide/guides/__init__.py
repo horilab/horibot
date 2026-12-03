@@ -9,9 +9,10 @@
 
 from __future__ import annotations
 
+from horibot_design.guide.guides import d405_mount
 from horibot_design.guide.model import Guide, PrintGuide
 
-ALL: tuple[Guide | PrintGuide, ...] = ()
+ALL: tuple[Guide | PrintGuide, ...] = (d405_mount.GUIDE,)
 
 # 목록에 있는 안내에 남은, 알고 있는 검사 결과: (안내 id, 단계 id) → 까닭. guide check가 알리기만 하고 막지 않는다.
 # 안내를 실제로 한 대로 고치거나 목록에서 빼면 지운다.

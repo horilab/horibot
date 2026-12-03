@@ -719,19 +719,19 @@ def wrist_end_data(model: ServoModel = "STS3215") -> dict:
         ),
     ]
     dims = [
-        ["렌즈 면 가운데 (플랜지 면에서 뒤로)", f"{camera_mount.LENS_BACK:.1f} mm"],
+        ["렌즈 면 가운데 (플랜지 면보다 앞으로)", f"{camera_mount.LENS_AHEAD:.1f} mm"],
         ["렌즈 면 가운데 (J6 축에서)", f"{-camera_mount.LENS[2]:.1f} mm"],
         ["광축 기울기 (도구 축 쪽으로)", f"{camera_mount.TILT:.0f}°"],
-        ["카메라와 원통 옆면 사이", f"{camera_mount.DRUM_GAP:.1f} mm"],
-        ["플러그와 손목 몸통 사이", "1.3 mm"],
-        ["도는 부품과 카메라 사이 (가장 좁은 곳)", "4.3 mm"],
-        ["받침의 판", f"두께 {camera_mount.PLATE_T:.1f}, 폭 {camera_mount.MOUNT_W:.0f} mm"],
+        # 아래 둘은 parts.camera_mount의 보고 값 (2026-12-03, 선 받이를 더한 받침)
+        ["플러그와 가까운 것 사이 (받침)", "1.1 mm"],
+        ["J6와 같이 도는 부품과 받침 사이 (가장 좁은 곳)", "2.4 mm"],
+        ["받침의 판", f"두께 {camera_mount.PLATE_T:.1f}, 폭 {camera_mount.PLATE_W:.0f} mm"],
         [
             "카메라 무게에 기우는 각",
             f"{camera_mount.tilt_under_weight(2.75):.3f} ~ {camera_mount.tilt_under_weight(2.0):.3f}°",
         ],
         ["카메라 나사", "M3 × 6 둘 (카메라에 3.0 mm)"],
-        ["받침 나사", "M3 × 8 둘 (돋움 속 너트)"],
+        ["받침 나사", "M3 × 12 둘 (돋움 속 너트)"],
         [
             "도구 핀",
             f"축에서 ±{flange.TOOL_PIN_R:.1f} mm (멈춤 귀와 직각 방향), 위로 {flange.TOOL_PIN_UP:.0f} mm",

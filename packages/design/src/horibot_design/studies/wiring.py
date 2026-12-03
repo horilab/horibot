@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import itertools
 import math
+import tomllib
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,9 +38,10 @@ from horibot_design.parts import gripper as gp
 from horibot_design.parts import joint as j
 from horibot_design.parts import links as lp
 from horibot_design.parts import pi_mount as pm
+from horibot_design.parts import shapes
 from horibot_design.parts import shoulder as sp
 from horibot_design.parts import wrist as wp
-from horibot_design.values import load_measured
+from horibot_design.values import REPO_ROOT, load_measured
 
 Point = tuple[float, float, float]
 
@@ -780,7 +782,8 @@ def _box_lump(name: str, shape: Compound) -> Lump:
 def wrist_lumps(post_front: bool, d405: bool) -> tuple[Lump, ...]:
     """손목 몸통이 자식일 때 같이 도는 것들. post_front면 앞 관절 원판의 멈춤 귀가 이 몸통의 앞쪽에 있다 (손목 2).
 
-    d405면 손목 2에 단 D405 받침(클립 포함), 카메라, 플러그와 클립까지의 선, 받침을 다는 돋움도 넣는다.
+    d405면 손목 2에 단 D405 받침(조각마다, 선 받이는 높이 REST_SLICE씩 썬 상자로), 카메라, 플러그와 선 받이까지의 선,
+    받침을 다는 돋움도 넣는다.
     """
     top = j.EAR_T
     heads = MultiPoint([(dy, z) for dy, z in j.RIM]).buffer(2.85)
@@ -795,9 +798,10 @@ def wrist_lumps(post_front: bool, d405: bool) -> tuple[Lump, ...]:
         Lump("앞 관절의 멈춤 귀", post, j.POST_TIP - j.NUT_T - j.ATOP, 0.0),
     ]
     if d405:
-        section = Polygon([(y - wp.AX_Y, z) for y, z in cmt.profile()])
-        half = cmt.MOUNT_W / 2
-        out.append(Lump("D405 받침", section, -half - wp.X_FOOT, half - wp.X_FOOT))
+        for pts, half in cmt.pieces():  # 발의 뒤, 발의 앞, 팔, 카메라 뒤 판
+            section = Polygon([(y - wp.AX_Y, z) for y, z in pts])
+            out.append(Lump("D405 받침", section, -half - wp.X_FOOT, half - wp.X_FOOT))
+        out += _rest_lumps()
         y0, y1 = wp.MOUNT_Y
         ramp = 1.1 * (wp.MOUNT_Z - 15.0)  # 돋움 밑의 비탈까지 (parts/wrist.py의 _mount_bosses)
         for x, _y in wp.mount_xy():
@@ -805,8 +809,6 @@ def wrist_lumps(post_front: bool, d405: bool) -> tuple[Lump, ...]:
             out.append(
                 Lump("받침 돋움", boss, x - wp.MOUNT_HW - wp.X_FOOT, x + wp.MOUNT_HW - wp.X_FOOT)
             )
-        if cmt.clip_rooted():
-            out.append(_box_lump("D405 선 클립", cmt.clip()))
         out += [
             _box_lump("D405", cmt.camera()),
             _box_lump("D405 플러그", cmt.plug()),
@@ -1005,6 +1007,25 @@ def over_wrist1() -> OverBody:
 def forearm_strand() -> list[tuple[float, float]]:
     """아래팔 끝 집의 선 창에서 J4 쪽으로 곧게 올라오는 선이 J4 축에 가장 가까이 놓인 자리 (창의 축 쪽 끝)."""
     return strand_points(j.WIN_X[1], -j.WIN_Z)
+
+
+REST_SLICE = 1.0  # 선 받이를 써는 높이 (손목 2의 발 바닥에서 재는 쪽, 서보 좌표의 x)
+
+
+def _rest_lumps() -> list[Lump]:
+    """받침의 선 받이 (parts/camera_mount.py의 rest_parts). 벽의 밑 가장자리가 45°로 솟아서, 통째로 감싸는 상자는 손목 2
+    겉으로 도는 서보 선의 높이에서 실제보다 J6 축 쪽으로 크게 잡힌다. 그래서 높이 REST_SLICE마다 썰어 감싼다."""
+    out: list[Lump] = []
+    for name, shape in cmt.rest_parts().items():
+        bb = shape.bounding_box()
+        x = bb.min.X
+        while x < bb.max.X - 1e-6:
+            x1 = min(x + REST_SLICE, bb.max.X)
+            cut = shape & shapes.box(x, x1, bb.min.Y - 1, bb.max.Y + 1, bb.min.Z - 1, bb.max.Z + 1)
+            if cut is not None and shapes.solid(cut).volume > 1e-3:
+                out.append(_box_lump(f"D405 선 받이 ({name})", shapes.solid(cut)))
+            x = x1
+    return out
 
 
 WRAP_OVER = (
@@ -1219,9 +1240,8 @@ def link_crossings() -> dict[str, tuple[Crossing, OverBody]]:
 # 타이의 자리(관 끝에서 14 mm와 19 mm)는 멈춤 귀 끝과 선 창을 비킨 자리다 (parts/links.py의 TIE_IN, tie_x)
 LOOP_R = j.R_DRUM + D405_D / 2 + 2.0  # 고리가 돌아가는 STS 관절 몸통 (원통 23.6에 선 반지름과 2 mm)
 BASE_LOOP_R = 50.0  # J1 몸통과 어깨 집을 돌아가는 반지름 (목 모서리가 축에서 47.5 mm)
-# 카메라 쪽에서 선을 잡는 자리 (앞선 가정: 실제로는 밑면에 테이프로 붙이고, 그 자리의 고리는 작업 안내가 다시 센다,
-# guide/guides/d405_tie.py). 손목 2의 발 바닥에서 위로
-# CAM_HOLD_H, J5 축에서 CAM_HOLD_R인 곳에서 선이 J5 축에서 멀어지는 쪽으로 나간다고 본다 (카메라 바닥면 밑).
+# 카메라 쪽에서 선을 잡는 자리: 받침의 선 받이 끝이다 (parts/camera_mount.py의 hold_point). 손목 2의 발 바닥에서 위로
+# CAM_HOLD_H, J5 축에서 CAM_HOLD_R인 곳에서 선이 J5 축과 나란히 손목 1 쪽으로 나간다.
 # J5의 멈춤 기둥과 영점 핀 귀는 이음매 둘레 반지름 SEAM_SWEEP_R 안을 쓸고 가므로(2026-11-22에 선이 낀 자리),
 # 팽팽한 선이 이음매 높이를 그 밖에서 지나야 한다 (d405_hold_check)
 CAM_HOLD_R = cmt.HOLD_R
@@ -1377,7 +1397,9 @@ SEAM_ABOVE = (
 # 손목 2에서 선이 떠나는 자리의 후보 (손목 2의 서보 좌표: x가 J5 축 쪽, 발 바닥이 x = X_FOOT, 카메라는 -z 쪽).
 # 카메라를 광축 둘레로 반 바퀴 돌려 달면 플러그가 바깥에 오고, 되돈 선은 J6 축에서 88 mm쯤에서 받침을 떠난다
 D405_EXITS: dict[str, Point] = {
-    "카메라 바닥면 밑 (앞선 가정, J5 축에서 62)": (wp.X_FOOT + cmt.HOLD_H, 2.8, -cmt.HOLD_R),
+    "받침의 선 받이 끝 (J5 축에서 59, 발 위 4)": cmt.hold_point(),
+    # 옛 받침에서 가정한 자리 (견줄 값). studies/home_view.py가 이 이름으로 읽는다
+    "카메라 바닥면 밑 (앞선 가정, J5 축에서 62)": (wp.X_FOOT + 15.2, 2.8, -62.0),
     "받침 바깥 뒤, 발 위 21 (J5 축에서 88)": (wp.X_FOOT + 20.7, -1.6, -88.0),
     "받침 바깥에서 발 높이까지 내린 팔 (88, 발 위 3)": (wp.X_FOOT + 3.0, -1.6, -88.0),
     "받침 바깥에서 발 밑까지 내린 팔 (88, 발 밑 5)": (wp.X_FOOT - 5.0, -1.6, -88.0),
@@ -1476,6 +1498,106 @@ def d405_taut_scan(exit_j6: Point, joint: str = "J5", step: float = 10.0) -> dic
         "J5 양 끝에서 어기는 칸": float(ends),
         "가장 긴 길": longest,
         "작업 자세 둘레에서 가장 긴 길": work_longest,
+    }
+
+
+def j5_soft_limits() -> tuple[float, float]:
+    """J5의 프로그램 한계 [°] (data/robot.toml: 구운 값)."""
+    with (REPO_ROOT / "data" / "robot.toml").open("rb") as f:
+        lo, hi = tomllib.load(f)["joints"]["j5"]["soft_limits_deg"]
+    return (float(lo), float(hi))
+
+
+def _d405_on_wrist2() -> list[pl.ArmPart]:
+    """손목 2에 붙어 J5와 같이 도는 D405 쪽: 받침(선 받이 포함), 카메라, 플러그, 선 받이 끝까지의 선."""
+    return [
+        pl.ArmPart("D405/받침", "j6", cmt.mount()),
+        pl.ArmPart("D405/카메라", "j6", cmt.camera()),
+        pl.ArmPart("D405/플러그", "j6", cmt.plug()),
+        pl.ArmPart("D405/잡힌 선", "j6", cmt.wire_stub()),
+    ]
+
+
+def d405_j5_sweep(step: float = 5.0, limit: float = 25.0) -> dict[str, tuple[float, float]]:
+    """J5를 프로그램 한계 끝에서 끝까지 돌릴 때, D405 쪽(받침과 선 받이, 카메라, 플러그, 잡힌 선)과 손목 1 쪽 사이의 가장
+    좁은 틈 [mm]과 그 J5 각 [°]. limit보다 먼 것은 limit으로 적는다.
+
+    손목 1 쪽은 손목 1에 붙어 서 있는 것(몸통, 서보, 덮개, 나사)과, J5 출력 원판에 붙어 손목 2와 같이 도는 것(멈춤 귀와
+    기둥, 그 나사와 너트: 각과 상관없이 틈이 같다)을 나눠 적는다. 실제 부품 형상으로 잰다 (placement)."""
+    lo, hi = j5_soft_limits()
+    mine = _d405_on_wrist2()
+    wrist1 = [p for p in pl.group("wrist1") if "핀" not in p.name]
+    out: dict[str, tuple[float, float]] = {}
+    angles = [float(q) for q in np.arange(lo, hi + 1e-6, step)]
+    for q in angles:
+        placed = dict(
+            (p.name, s) for p, s in pl.place([*mine, *wrist1], np.radians([0, 0, 0, 180, q, 0]))
+        )
+        for a in mine:
+            for b in wrist1:
+                if b.link == 5 and q != angles[0]:
+                    continue  # 손목 2와 같이 도는 것은 한 번만 잰다
+                kind = "J5 원판 쪽" if b.link == 5 else "손목 1"
+                key = f"{a.name.split('/')[1]} ↔ {kind}의 {b.name.split('/')[1].rstrip('0123456789 ')}"
+                best = out.get(key, (limit, q))[0]
+                sa, sb = placed[a.name], placed[b.name]
+                if shapes.far_apart(sa, sb, best):
+                    continue
+                d = sa.distance_to(sb)
+                if d < best:
+                    out[key] = (d, q)
+    return out
+
+
+def d405_fold_sweep(
+    step4: float = 20.0, step5: float = 15.0, limit: float = 30.0
+) -> dict[str, float]:
+    """J4와 J5를 같이 돌릴 때(J4 20° ~ 340°, J5 프로그램 한계), 아래팔과 D405 쪽 사이의 틈 [mm].
+
+    손목이 아래팔 쪽으로 접히면 카메라나 받침이 아래팔 관에 닿는다 (팔 전체의 부딪힘 검사가 막는 자세다). 여기서 보는
+    것은 선 받이와 잡힌 선이 그보다 먼저 닿는 자세가 있는지다: 카메라·플러그·받침 몸통(발, 팔, 판)이 margin 넘게 떨어진
+    칸 가운데 선 받이 쪽이 가장 가까운 틈을 적는다."""
+    margin = 5.0  # 팔 전체의 부딪힘 검사가 지키는 틈 (컨트롤러 3 mm + 계획 2 mm)
+    lo, hi = j5_soft_limits()
+    rest = Compound(children=list(cmt.rest_parts().values()))
+    mine = {
+        "앞": [
+            pl.ArmPart("D405/카메라", "j6", cmt.camera()),
+            pl.ArmPart("D405/플러그", "j6", cmt.plug()),
+            pl.ArmPart("D405/받침 몸통", "j6", cmt.body()),
+        ],
+        "선 받이": [
+            pl.ArmPart("D405/선 받이", "j6", rest),
+            pl.ArmPart("D405/잡힌 선", "j6", cmt.wire_stub()),
+        ],
+    }
+    fore = [p for p in pl.group("forearm") if not p.hardware and "핀" not in p.name]
+    every = [p for parts in mine.values() for p in parts]
+    cells = free = only = 0
+    rest_when_free = limit
+    for q4 in np.arange(20.0, 340.0 + 1e-6, step4):
+        for q5 in np.arange(lo, hi + 1e-6, step5):
+            placed = {
+                p.name: s for p, s in pl.place([*every, *fore], np.radians([0, 0, 0, q4, q5, 0]))
+            }
+            gap = dict.fromkeys(mine, limit)
+            for kind, parts in mine.items():
+                for a in parts:
+                    for b in fore:
+                        sa, sb = placed[a.name], placed[b.name]
+                        if shapes.far_apart(sa, sb, gap[kind]):
+                            continue
+                        gap[kind] = min(gap[kind], sa.distance_to(sb))
+            cells += 1
+            if gap["앞"] > margin:
+                free += 1
+                rest_when_free = min(rest_when_free, gap["선 받이"])
+                only += gap["선 받이"] <= margin
+    return {
+        "본 칸": float(cells),
+        "카메라·플러그·받침 몸통이 5 mm 넘게 떨어진 칸": float(free),
+        "그 가운데 선 받이나 잡힌 선이 5 mm 안에 든 칸": float(only),
+        "그 칸들에서 선 받이·잡힌 선과 아래팔 사이의 가장 좁은 틈": rest_when_free,
     }
 
 
@@ -1702,7 +1824,7 @@ def report_outer() -> None:
     check = d405_hold_check()
     print(
         f"- J5 이음매 둘레 (멈춤 기둥과 귀가 쓸고 가는 반지름 {SEAM_SWEEP_R} mm): 카메라 쪽에서 J5 축에서 "
-        f"{CAM_HOLD_R:.0f} mm, 이음매 위 {CAM_HOLD_H:.1f} mm에 잡는다고 볼 때 (가정), J5가 가장 많이 감긴 끝의 팽팽한 선은 "
+        f"{CAM_HOLD_R:.0f} mm, 이음매 위 {CAM_HOLD_H:.1f} mm에 잡을 때 (받침의 선 받이 끝), J5가 가장 많이 감긴 끝의 팽팽한 선은 "
         f"이음매 아래 {SEAM_KEEP[1]:.0f} mm에서 축에서 {check['지킬 깊이에서 선의 반지름']:.1f} mm다 "
         f"(지킬 반지름 {check['지킬 반지름']:.1f}, 여유 {check['여유']:.1f}). 같은 기울기로 비키려면 잡는 자리가 "
         f"{check['잡는 자리에 필요한 반지름 (같은 기울기로 어림)']:.0f} mm는 되어야 한다"
@@ -1720,6 +1842,21 @@ def report_outer() -> None:
             f"{r4['작업 자세 둘레에서 어기는 칸']:.0f}). 팽팽한 길은 가장 길 때 {r5['가장 긴 길']:.0f}, 작업 자세 둘레에서 "
             f"{r5['작업 자세 둘레에서 가장 긴 길']:.0f} mm"
         )
+    lo, hi = j5_soft_limits()
+    print(
+        f"- J5를 {lo:.0f}° ~ {hi:.0f}°로 돌릴 때 D405 쪽(받침과 선 받이, 카메라, 플러그, 잡힌 선)과 손목 1 쪽 사이 "
+        "(25 mm 아래만, 실제 형상)"
+    )
+    sweep = d405_j5_sweep()
+    for key, (d, q) in sorted(sweep.items(), key=lambda kv: kv[1][0])[:8]:
+        print(f"    {key}: {d:.1f} mm (J5 {q:+.0f}°)")
+    if not sweep:
+        print("    25 mm 안에 든 것이 없다")
+    fold = d405_fold_sweep()
+    print(
+        "- J4와 J5를 같이 돌릴 때 아래팔과 D405 쪽: "
+        + ", ".join(f"{k} {v:.1f}" for k, v in fold.items())
+    )
     m = wire_masses()
     print(
         f"- 팔에 실리는 선의 무게 (J2 위쪽): {sum(m.values()) * 1000:.1f} g ("

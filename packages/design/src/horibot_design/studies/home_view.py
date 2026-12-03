@@ -32,6 +32,7 @@ import shapely
 from build123d import Compound
 
 from horibot_design import placement as pl
+from horibot_design.parts import camera_mount as cmt
 from horibot_design.parts import joint as j
 from horibot_design.parts import links as lp
 from horibot_design.parts import rest_shelf as rs
@@ -267,7 +268,7 @@ def free_loops(q_deg: Sequence[float] = HOME_DEG) -> list[FreeLoop]:
     half = lp.TIE_W / 2
     (uf, uh), (ff, fh) = lp.tie_x("upper_arm"), lp.tie_x("forearm")
     (uy, uz), (fy, fz) = lp.cable_yz("upper_arm"), lp.cable_yz("forearm")
-    hold = wr.D405_EXITS["카메라 바닥면 밑 (앞선 가정, J5 축에서 62)"]
+    hold = cmt.hold_point()  # 받침의 선 받이 끝 (J4·J5 고리가 시작하는 자리)
     out = [
         FreeLoop(
             "D405 J4·J5 고리",

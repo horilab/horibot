@@ -24,6 +24,7 @@ from horibot_design.guide.build import (
 )
 from horibot_design.guide.guides import (
     base_pi,
+    d405_mount,
     d405_tie,
     first_joint,
     forearm,
@@ -507,9 +508,11 @@ def test_site_passes_its_selftest_in_a_headless_browser(tmp_path: Path) -> None:
 
 
 def test_d405_tie_lengths_and_spots() -> None:
-    # 테이프의 바깥 끝은 설계에서 가정한 잡는 자리와 같은 반지름이고, 높이는 카메라 밑면이다
-    assert d405_tie.hold_radius() == pytest.approx(cmt.HOLD_R, abs=2.0)
+    # 테이프 자리는 옛 받침의 카메라 밑면이다 (2026-11-28). 새 받침(2026-12-03)은 선 받이가 선을 잡고, 그 고리는
+    # D405 받침 바꾸기 안내(d405_mount)가 다시 맞춘다
     assert d405_tie.HOLD_H == pytest.approx(-cmt.CAM_H / 2 - cmt.WIRE_D / 2 - wrist.X_FOOT)
+    assert d405_mount.L45 % 5 == 0
+    assert d405_mount.L45 >= wr.d405_wrist_loop(cmt.HOLD_R, cmt.HOLD_H).length
     # 테이프는 밑면 안에 든다 (렌즈 면으로 넘어가지 않는다)
     assert -cmt.CAM_W / 2 <= d405_tie.TAPE_Y[0] < d405_tie.TAPE_Y[1] <= cmt.CAM_W / 2
     assert -cmt.CAM_D <= d405_tie.TAPE_Z[0] < d405_tie.TAPE_Z[1] <= 0.0

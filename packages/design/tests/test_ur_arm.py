@@ -101,8 +101,10 @@ def test_model_includes_what_sticks_out_of_the_joints() -> None:
 def test_camera_sits_where_the_mount_puts_it() -> None:
     c = ur_arm.Concept()
     cam = ur_arm.camera(c)
-    # 렌즈 면 가운데: J6 축에서 옆으로(링크 5의 +x), 플랜지 면보다 LENS_BACK 뒤, J6의 높이
-    assert cam.lens == pytest.approx([-cmt.LENS[2] * MM, c.d6 - cmt.LENS_BACK * MM, c.d5], abs=1e-9)
+    # 렌즈 면 가운데: J6 축에서 옆으로(링크 5의 +x), 플랜지 면보다 LENS_AHEAD 앞, J6의 높이
+    assert cam.lens == pytest.approx(
+        [-cmt.LENS[2] * MM, c.d6 + cmt.LENS_AHEAD * MM, c.d5], abs=1e-9
+    )
     t = math.radians(cmt.TILT)
     assert cam.axis == pytest.approx([-math.sin(t), math.cos(t), 0.0], abs=1e-9)
     # 기본은 얇은 USB 2 선의 ㄱ자 플러그다: 카메라와 J6 원통 사이에 있고(카메라보다 축에 가깝다), 몸통이 J6 서보의
@@ -114,9 +116,10 @@ def test_camera_sits_where_the_mount_puts_it() -> None:
     assert 0.0235 < plug.pos[0] < cam_box.pos[0] - 0.021
     assert 2 * plug.size[0] == pytest.approx(cmt.PLUG_LEN * MM)
     assert 2 * plug.size[1] == pytest.approx(cmt.PLUG_OUT * MM)
-    # 선은 플러그의 J5 쪽 끝에서 나와 손목 2 몸통의 발 바닥까지 간다
+    # 선은 플러그의 J5 쪽 끝에서 나와 받침의 선 받이 끝(손목 2의 발 바닥 위 4.6 mm)까지 곧게 간다: 그 구간의 가운데가
+    # 발 바닥 위 15 mm보다 낮다
     wire = [p for p in prims if p.group == "D405 선"]
-    assert min(p.pos[2] for p in wire) < c.d5 + (wrist.X_FOOT + 10.0) * MM
+    assert min(p.pos[2] for p in wire) < c.d5 + (wrist.X_FOOT + 15.0) * MM
     _robot, bare = ur_arm.build(ur_arm.Concept(plug="none"), ur_arm.GRIPPER)
     assert not [p for p in bare if p.name == "d405_plug" or p.group == "D405 선"]
 
@@ -188,14 +191,15 @@ def test_fit_ranges_moves_angles_into_the_joint_ranges() -> None:
 def test_camera_sees_past_the_gripper_in_the_arm_model() -> None:
     c = ur_arm.Concept()
     wide, grasp = ur_arm.views(c, ur_arm.gripper(gp.OPEN_MAX)), ur_arm.views(c)
-    # 손가락이 벌어지는 방향이 카메라 쪽과 직각일 때(J6 0°) 잡기 전 높이에서 도구 끝점 둘레의 3/4 넘게 본다 (0017).
-    # 손가락을 벌리면 더 보인다
-    assert wide[0][0] >= 0.80
-    assert 0.75 <= grasp[0][0] <= wide[0][0]
-    # J6를 90° 돌리면 랙 집의 긴 쪽이 카메라를 가린다
-    assert wide[90][0] < 0.2
-    # 끝점은 화면 가운데 가까이 있다 (좁은 쪽 시야 절반 29°)
-    assert wide[0][2] < 10 * DEG
+    # 손가락이 벌어지는 방향이 카메라 쪽과 직각일 때(J6 0°) 잡기 전 높이에서 도구 끝점 둘레를 다 본다 (카메라를
+    # 앞·바깥으로 옮긴 자리, parts/camera_mount.py). 손가락을 벌리면 끝점 높이에서도 9할 넘게 본다
+    assert wide[0][0] >= 0.95 and wide[0][1] >= 0.9
+    assert 0.95 <= grasp[0][0] <= wide[0][0]
+    assert grasp[0][1] < wide[0][1]
+    # J6를 90° 돌리면 랙 집의 긴 쪽이 카메라 쪽으로 와서 덜 보인다: 끝점 높이에서는 1/4도 안 된다
+    assert wide[90][0] < wide[0][0] - 0.2 and wide[90][1] < 0.25
+    # 끝점은 화면의 넓은 쪽(시야 절반 43°) 안에 있다: 카메라가 바깥으로 나가 광축에서 24°쯤 벗어난다
+    assert 20 * DEG < wide[0][2] < 30 * DEG
 
 
 @pytest.mark.slow

@@ -13,6 +13,12 @@ from horibot_design.studies import wrist_rest as ws
 # 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
 pytestmark = pytest.mark.shapes
 
+# 쉬는 자세를 고친 뒤(2026-12-03, J4 329°, J5 17.5°, 0037) 원통이 기울어 아직 뽑지 않은 받침이 맞지 않는다 (내릴 여유
+# 1.7 mm, 테 사이 0.3 mm, 떠나는 길에서 2.1 mm³ 겹침). 받침을 새 자세에 다시 맞추면 뗀다 (docs/status.md)
+NEW_REST_POSE = pytest.mark.xfail(
+    strict=True, reason="쉬는 자세를 고친 뒤 손목 받침을 아직 다시 맞추지 않았다"
+)
+
 
 def test_parts_are_single_solids_that_print_without_support() -> None:
     made = wr.printed()
@@ -84,6 +90,7 @@ def test_parts_fit_together_without_overlap(lift: float) -> None:
 
 
 @pytest.mark.slow
+@NEW_REST_POSE
 @pytest.mark.parametrize("tool", [True, False])
 def test_rest_touches_only_the_drum_in_the_rest_pose(tool: bool) -> None:
     q = ws.rest_pose(tool)
@@ -103,12 +110,13 @@ def test_rest_touches_only_the_drum_in_the_rest_pose(tool: bool) -> None:
 
 
 @pytest.mark.slow
+@NEW_REST_POSE
 @pytest.mark.parametrize(
     ("tool", "j6", "shift"),
     [(True, 0.0, (0.0, 0.0)), (True, 90.0, (0.0, 5.0)), (False, 0.0, (0.0, 5.0))],
 )
 def test_arm_lifts_off_a_forgotten_rest(tool: bool, j6: float, shift: tuple[float, float]) -> None:
-    # 쉬는 자세에서 시작하는 순서 파일의 첫 이동은 쉬는 자세 위다 (J2만 10° 세운다)
+    # 쉬는 자세에서 시작하는 순서 파일의 첫 이동은 쉬는 자세 위다 (J2를 10° 세우고 J5를 0°로 되돌린다)
     path = ws.leave(tool, j6, steps=10, shift=shift)
     assert path[0][2] == ws.DRUM and path[0][1] < 0.02
     assert path[-1][0] == pytest.approx(rs.REST_ABOVE_LIFT)

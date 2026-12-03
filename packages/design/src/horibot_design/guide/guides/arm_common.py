@@ -24,13 +24,14 @@ from horibot_design import placement as pl
 from horibot_design.guide.model import ScenePart, Vec, View
 from horibot_design.parts import joint as j
 from horibot_design.parts import links
+from horibot_design.parts import rest_shelf as rs
 from horibot_design.parts.shapes import box, cyl_y, rod, solid
 from horibot_design.robot import Mat
 from horibot_design.studies import wiring as w
 
 POSE: tuple[float, ...] = tuple(float(v) for v in pl.RANGE_MID_DEG)
 # 쉬는 자세 (0037): J1은 장면의 첫째 관절로 돌리고, J2 ~ J6만 여기서 놓는다
-REST: tuple[float, ...] = (0.0, 52.0, 154.0, 325.0, 0.0, 0.0)
+REST: tuple[float, ...] = (0.0, *rs.REST_DEG[1:])
 REST_J1 = -pl.DESIGN_SIGN[0] * 55.0  # 운동학 J1 -55°를 장면의 첫째 관절 각(설계 각)으로: +55
 _J1_FROM_BASE: Mat = np.linalg.inv(pl.T_BASE_J1)
 WIRE_R = 1.1  # 그림의 서보 선 굵기 (반지름). 실제는 4.75 × 1.5 mm 납작한 선이다

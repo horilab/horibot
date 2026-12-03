@@ -1,11 +1,12 @@
 """손목 받침을 쉬는 자세의 팔 밑에 놓고 보는 검토 (0037, parts/wrist_rest.py).
 
-- 놓는 자리: 쉬는 자세의 손목 2 원통(J6 집) 밑. 받침의 x를 원통 축에 맞추고, 받침 면을 원통 밑 높이로 올린다.
+- 놓는 자리: 쉬는 자세의 손목 2 원통(J6 집) 밑. 받침의 x를 원통 축에 맞추고, 받침 면을 원통에 닿을 때까지 올린다.
+  쉬는 자세의 J5(17.5°) 때문에 원통 축이 수평에서 조금 기울어, 받침 면의 한쪽 끝에 닿는다.
   늘어진 손목의 J4는 도구에 따라 다르므로(studies/rest_pose.py의 hang_j4) 평행 그리퍼를 단 때와 도구가 없을 때를
   다 본다.
 - 틈: 받침이 원통에만 닿는지. 토크 없는 J6가 돌 몫으로 J6를 한 바퀴 돌리고, 손으로 놓는 자리가 어긋날 몫으로
   받침을 축 방향 ±2 mm, 옆으로 ±5 mm 옮겨 본다.
-- 깜빡 두고 켰을 때: 쉬는 자세에서 시작하는 순서 파일은 모두 쉬는 자세 위(J2만 10° 세운 자세)로 먼저 간다
+- 깜빡 두고 켰을 때: 쉬는 자세에서 시작하는 순서 파일은 모두 쉬는 자세 위(J2를 10° 세우고 J5를 0°로 되돌린 자세)로 먼저 간다
   (data/scripts/). 받침을 둔 채 그 길을 가면 팔이 받침에 걸리는지 본다.
 - 받침이 받는 무게: J4가 헛돌 때(토크도 마찰도 없이 매달린 손목) 받침을 올린 높이마다 받침이 받는 힘. 닿기만
   해서는 받는 힘이 0이고, 올린 만큼 받는다. J4의 마찰이 손목을 붙들면(2026-11-28에 본 것) 손목이 돌지 않아 더
@@ -40,6 +41,10 @@ SHIFTS = ((0.0, 0.0), (2.0, 0.0), (-2.0, 0.0), (0.0, 5.0), (0.0, -5.0))
 WRIST = ("손목 1", "손목 2", "D405", "그리퍼")  # 받침 가까이 오는 묶음 (placement의 이름)
 LEAVE_LIMIT = 12.0  # 떠나는 길에서 틈을 재는 한도 [mm]
 DRUM = "손목 2/손목 몸통"  # 받침이 닿는 것
+# 원통의 밑줄이 받침 면 위를 지나는 범위 (받침의 x): 뒷덮개 쪽 끝 홈(기둥 자리)부터 낮춘 면 앞까지
+PAD_SPAN = (-wr.NOTCH[0], wr.PAD_END)
+# 받침 면으로 받는 원통 축의 기울기 한도 (sin): 쉬는 자세에서 그리퍼를 달면 0.028, 도구 없이 0.082다
+TILT_MAX = 0.1
 
 
 def rest_pose(tool: bool = True) -> Pose:
@@ -48,21 +53,33 @@ def rest_pose(tool: bool = True) -> Pose:
     return (rs.REST_J1, rs.REST_J2, rs.REST_J3, hang, rs.REST_J5, rs.REST_J6)
 
 
-def drum_bottom(q_deg: Sequence[float]) -> float:
-    """자세 q에서 손목 2 원통의 밑 높이 (책상에서) [mm]. 쉬는 자세에서는 원통 축이 수평이다."""
-    T = pl.frames_mm(np.radians(q_deg))["j6"]
-    return float(T[2, 3]) - j.R_DRUM
+def drum_bottom(q_deg: Sequence[float], shift: tuple[float, float] = (0.0, 0.0)) -> float:
+    """자세 q에서 받침 면이 닿는 원통의 가장 낮은 곳의 높이 (책상에서) [mm].
+
+    쉬는 자세의 원통 축은 수평에서 조금 기운다 (J5를 17.5° 돌려 둔다: 그리퍼를 달면 1.6°, 도구 없이 4.7°). 그래서
+    원통의 밑줄(축에 수직인 아래 방향으로 반지름만큼)이 받침 면 위를 지나는 범위(PAD_SPAN)의 낮은 끝에서 닿는다.
+    shift는 놓는 자리가 어긋난 몫이다 (받침의 x, y).
+    """
+    T6 = pl.frames_mm(np.radians(q_deg))["j6"]
+    a = T6[:3, 1]
+    flat = float(np.hypot(a[0], a[1]))  # 축의 수평 몫 (기운 각의 cos)
+    # 축 방향 s의 밑줄은 수평으로 s·flat + R·a_z, 높이 z6 + s·a_z - R·flat에 있다
+    ends = (wr.A0 + shift[0] + PAD_SPAN[0], wr.A0 + shift[0] + PAD_SPAN[1])
+    return (
+        float(T6[2, 3]) - j.R_DRUM * flat + min((h - j.R_DRUM * a[2]) * a[2] / flat for h in ends)
+    )
 
 
 def seat_frame(q_deg: Sequence[float], shift: tuple[float, float] = (0.0, 0.0)) -> Mat:
-    """받침의 좌표를 베이스 좌표로 옮기는 변환 T_base_받침: 원통 축 바로 밑 책상 위, x가 원통 축(플랜지 쪽)이다.
+    """받침의 좌표를 베이스 좌표로 옮기는 변환 T_base_받침: 원통 축 바로 밑 책상 위, x가 원통 축(플랜지 쪽)을
+    수평으로 눕힌 방향이다.
 
     shift는 놓는 자리가 어긋난 몫이다 (받침의 x, y).
     """
     T6 = pl.frames_mm(np.radians(q_deg))["j6"]
     axis = T6[:3, 1]
-    if abs(axis[2]) > 0.02:
-        raise ValueError(f"원통 축이 수평이 아니다: {axis}")
+    if abs(axis[2]) > TILT_MAX:
+        raise ValueError(f"원통 축이 받침 면으로 받기에 너무 기울었다: {axis}")
     x = np.array([axis[0], axis[1], 0.0])
     x /= np.linalg.norm(x)
     y = np.cross((0.0, 0.0, 1.0), x)
@@ -75,8 +92,8 @@ def seat_frame(q_deg: Sequence[float], shift: tuple[float, float] = (0.0, 0.0)) 
 def placed_rest(
     q_deg: Sequence[float], shift: tuple[float, float] = (0.0, 0.0), lift: float | None = None
 ) -> list[tuple[str, Compound]]:
-    """받침을 자세 q의 원통 밑에 놓은 것 (베이스 좌표). lift를 주지 않으면 받침 면을 원통 밑 높이로 올린다."""
-    up = wr.lift_for(drum_bottom(q_deg)) if lift is None else lift
+    """받침을 자세 q의 원통 밑에 놓은 것 (베이스 좌표). lift를 주지 않으면 받침 면을 원통에 닿을 때까지 올린다."""
+    up = wr.lift_for(drum_bottom(q_deg, shift)) if lift is None else lift
     spot = pl.location_of(seat_frame(q_deg, shift))
     return [(p.name, solid(p.shape.moved(spot))) for p in wr.parts(up)]
 

@@ -177,20 +177,21 @@ def test_wrist2_wire_has_a_clear_route_at_every_angle() -> None:
     # 핀 자세(-90°)에서 귀는 부모 쪽 구간 바로 안쪽을 지난다: 그 각 근처의 가장 좁은 곳이 부모 쪽 구간과 귀 사이다
     pin = routes[163 + round(wrist.PIN_POSE_DEG)]
     assert pin.near == "영점 핀 귀" and pin.gap > 2.5
-    # D405를 달면 (플러그는 잰 자리, 클립은 없다): 플러그의 고무 끝이 발 위 18.7 mm라, 거기서 J5 쪽으로 곧게 내려오는
-    # D405 선이 이 선이 도는 자리(발 위 11 ~ 16 mm)를 가로지른다. +86 ~ +117°에서는 2.5 mm를 띄우는 길이 없고,
-    # +100° 근처에서는 D405 선과 귀 사이로 지나갈 틈도 없다 (정해지지 않은 배치다, camera_mount.PROVISIONAL). 선은
-    # 지름이 폭인 둥근 선으로, D405 선은 플러그 밑 12 mm만 곧은 막대로 본 값이다
-    assert not cmt.clip_rooted()
+    # D405를 달면: 카메라와 플러그, 플러그에서 곧게 내려오는 D405 선은 J5 축에서 55 mm 넘게 밖이라 이 선이 도는
+    # 자리(발 위 11 ~ 16 mm, 축에서 40 mm 안)와 만나지 않는다. 가까운 것은 받침의 선 받이다: 선 밑의 벽은 밑 가장자리가
+    # 45°로 솟아 그 높이에서 축에서 멀지만, +104 ~ +113°에서 손목 1의 홈에서 올라온 선이 그 벽과 발 나사 머리 사이를
+    # 2.3 mm로 지난다 (2 mm는 넘고 2.5 mm에는 못 미친다). 선은 지름이 폭(4.85)인 둥근 선으로, 선 받이는 높이 1 mm씩 썬
+    # 상자로 본 값이다: 실제 선은 납작해서(두께 1.5) 축에서 멀어지는 쪽으로 1.7 mm 덜 나온다
+    assert cmt.hold_point()[0] - wrist.X_FOOT > 3.0
     cam = wr.clear_routes(c, wr.wrist_lumps(True, True), strand, (c.h,))
     blocked = [r.q for r in cam if r.gap < 2.5]
-    assert blocked and 80.0 <= blocked[0] and blocked[-1] <= 120.0
-    assert min(r.gap for r in cam) < 0.0
-    assert all(r.gap > 2.5 for r in cam if r.q < 80.0)  # 그 밖의 각은 D405와 상관없다
-    # D405 선이 없다고 쳐도 카메라의 바닥면(발 위 16.7)이 2.1 mm까지 온다
-    bare = tuple(x for x in wr.wrist_lumps(True, True) if x.name != "D405 선")
+    assert blocked and 100.0 <= blocked[0] and blocked[-1] <= 116.0
+    assert min(r.gap for r in cam) > 2.0
+    assert all(r.gap > 2.5 for r in cam if r.q < 100.0)  # 그 밖의 각은 D405와 상관없다
+    # 선 받이를 빼면 D405가 없을 때와 같다 (카메라가 밖으로 나가 바닥면이 멀어졌다)
+    bare = tuple(x for x in wr.wrist_lumps(True, True) if "선 받이" not in x.name)
     alone = wr.clear_routes(c, bare, strand, (c.h,))
-    assert 2.0 < min(r.gap for r in alone) < 2.5
+    assert min(r.gap for r in alone) == pytest.approx(min(r.gap for r in routes), abs=0.01)
 
 
 @pytest.mark.slow
