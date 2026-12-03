@@ -29,13 +29,18 @@
 //!   계산해서 속도가 바뀌어도 매끄럽다. 명령이 [`JOG_TIMEOUT`] 안에 다시 오지 않으면 멈추고(명령이 끊기면 멈춘다,
 //!   0023), 소프트 한계 앞에서 멈출 수 있는 거리를 남기고 선다.
 //! - 시간은 부르는 쪽이 준다. 실물에서는 주기마다, 시험에서는 가짜 시계로 [`RunLoop::tick`]을 부른다.
+//! - 관절 각 보정 ([`RunLoop::set_correction`], 0049의 5): 바깥과 주고받는 각(받는 궤적, 내는 목표와 읽은 각, 직교
+//!   조그의 자세)은 실제 관절 각이고, 안(따르는 목표, 처짐 보정, 앞당김, 서보 값의 한계, 관절 조그)은 서보 각이다.
+//!   궤적은 받을 때 점마다 서보 각으로 바꾼다: 속도 한계는 바꾸기 전에, 첫 점과 서보 값의 한계는 바꾼 뒤에 본다.
 
 use std::collections::VecDeque;
 
+use horibot_kinematics::statics::Payload;
 use horibot_servo::feetech::ServoBus;
 use horibot_servo::feetech::registers::{self as reg, Register};
 use rsruckig::prelude::*;
 
+use crate::correction::Correction;
 use crate::joints::{Joints, MAX_FAILURES, Snapshot};
 use crate::kinematics::Kinematics;
 use crate::settings::{GripperSettings, LoopSettings, RAD_PER_STEP};
@@ -100,6 +105,29 @@ pub const READING_TICKS: usize = 101;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trajectory {
     pub points: Vec<(f64, Vec<f64>)>,
+}
+
+/// 실행 루프에 단 관절 각 보정: 보정 값, 버팀 토크를 셈할 설계 기구학, 든 짐.
+#[derive(Debug, Clone)]
+struct AngleCorrection {
+    correction: Correction,
+    design: Kinematics,
+    payload: Option<Payload>,
+}
+
+impl AngleCorrection {
+    fn to_joint(&self, servo: &[f64]) -> Option<[f64; 6]> {
+        let servo: [f64; 6] = servo.try_into().ok()?;
+        Some(self.correction.actual(&self.design, &servo, self.payload))
+    }
+
+    fn to_servo(&self, joint: &[f64], start: Option<&[f64; 6]>) -> Result<[f64; 6], String> {
+        let joint: [f64; 6] = joint
+            .try_into()
+            .map_err(|_| format!("관절 각 보정은 관절 여섯을 본다: {}개", joint.len()))?;
+        self.correction
+            .servo_for(&self.design, &joint, self.payload, start)
+    }
 }
 
 /// 루프의 상태.
@@ -290,8 +318,12 @@ pub struct RunLoop<B: ServoBus> {
     gripper: Option<Gripper>,
     /// 토크 끄기에서 같이 끌, 실행 루프에 없는 서보 (그리퍼를 쓰지 않는 순서가 앞 판이 켜 둔 그리퍼를 끈다)
     release_also: Option<u8>,
-    /// 지금 따르는 목표 [rad] (관절 순서)
-    targets: Vec<f64>,
+    /// 지금 따르는 목표 [rad] (관절 순서, 서보 각)
+    following: Vec<f64>,
+    /// 바깥에 내는 목표 [rad] (관절 순서): 관절 각 보정이 있으면 targets의 실제 관절 각, 없으면 targets와 같다
+    joint_targets: Vec<f64>,
+    /// 관절 각 보정 (0049의 5). 팔 관절이 j1~j6 여섯일 때만 단다
+    angle_correction: Option<AngleCorrection>,
     /// 처짐 보정 [rad]: 서보에 쓰는 목표는 targets + corrections (+ 앞당김)다
     corrections: Vec<f64>,
     /// 관절마다 처짐 보정이 마지막으로 옮겨 간 쪽 (+1, -1, 모르면 0): 보정은 그쪽 마찰을 넘긴 자리에 남는다
@@ -414,7 +446,9 @@ impl<B: ServoBus> RunLoop<B> {
             settings,
             gripper,
             release_also: None,
-            targets: Vec::new(),
+            following: Vec::new(),
+            joint_targets: Vec::new(),
+            angle_correction: None,
             corrections: Vec::new(),
             pushed: Vec::new(),
             moved_side: Vec::new(),
@@ -448,16 +482,25 @@ impl<B: ServoBus> RunLoop<B> {
         }
     }
 
-    /// 팔 관절마다 서보가 읽은 각 [rad] (관절 순서). 영점이 없거나 아직 읽지 못한 관절은 없다.
+    /// 팔 관절마다 읽은 각 [rad] (관절 순서): 관절 각 보정이 있으면 실제 관절 각이다. 영점이 없거나 아직 읽지 못한
+    /// 관절은 없다 (보정이 있으면 여섯을 다 읽어야 셈한다).
     pub fn measured(&self) -> Vec<Option<f64>> {
-        self.ids.iter().map(|&id| self.angle_now(id)).collect()
+        let servo: Vec<Option<f64>> = self.ids.iter().map(|&id| self.angle_now(id)).collect();
+        let Some(correction) = &self.angle_correction else {
+            return servo;
+        };
+        let read: Option<Vec<f64>> = servo.iter().copied().collect();
+        match read.as_deref().and_then(|read| correction.to_joint(read)) {
+            Some(joint) => joint.iter().map(|&v| Some(v)).collect(),
+            None => vec![None; self.ids.len()],
+        }
     }
 
-    /// 직교 조그에 쓸 기구학을 준다. 팔 관절이 j1~j6 여섯이고 그 순서여야 한다 (기구학의 관절 순서).
-    pub fn set_kinematics(&mut self, kinematics: Kinematics) -> Result<(), String> {
+    /// 팔 관절이 j1~j6 여섯이고 그 순서인지 본다 (기구학과 관절 각 보정의 관절 순서).
+    fn arm_in_order(&self, what: &str) -> Result<(), String> {
         if self.ids.len() != 6 {
             return Err(format!(
-                "직교 조그는 팔 관절 여섯이 있어야 한다: {}개",
+                "{what}은 팔 관절 여섯이 있어야 한다: {}개",
                 self.ids.len()
             ));
         }
@@ -467,19 +510,90 @@ impl<B: ServoBus> RunLoop<B> {
             .zip(["j1", "j2", "j3", "j4", "j5", "j6"])
             .any(|(name, expected)| name != expected)
         {
-            return Err(format!("직교 조그는 관절이 j1~j6 순서여야 한다: {names:?}"));
+            return Err(format!("{what}은 관절이 j1~j6 순서여야 한다: {names:?}"));
         }
+        Ok(())
+    }
+
+    /// 직교 조그에 쓸 기구학을 준다. 팔 관절이 j1~j6 여섯이고 그 순서여야 한다 (기구학의 관절 순서).
+    pub fn set_kinematics(&mut self, kinematics: Kinematics) -> Result<(), String> {
+        self.arm_in_order("직교 조그")?;
         self.kinematics = Some(kinematics);
         Ok(())
+    }
+
+    /// 관절 각 보정을 단다 (0049의 5). `design`은 버팀 토크를 셈할 설계 기구학이다 (축 기울기는 보지 않는다). 팔
+    /// 관절이 j1~j6 여섯이고 그 순서여야 한다. 붙잡고 있을 때만 받는다: 따르는 서보 목표는 그대로 두고 바깥에 내는
+    /// 목표만 실제 관절 각이 된다 (움직이지 않는다). 보정이 없으면 뗀다.
+    pub fn set_correction(
+        &mut self,
+        correction: Correction,
+        design: Kinematics,
+    ) -> Result<(), String> {
+        if self.mode != Mode::Holding {
+            return Err("관절 각 보정은 붙잡고 있을 때 단다".to_owned());
+        }
+        if !correction.active() {
+            self.angle_correction = None;
+            self.refresh_joint_targets();
+            return Ok(());
+        }
+        self.arm_in_order("관절 각 보정")?;
+        self.angle_correction = Some(AngleCorrection {
+            correction,
+            design,
+            payload: None,
+        });
+        self.refresh_joint_targets();
+        Ok(())
+    }
+
+    /// 단 관절 각 보정의 지문 (보정이 없으면 없다).
+    pub fn correction_fingerprint(&self) -> Option<&str> {
+        self.angle_correction
+            .as_ref()
+            .map(|c| c.correction.fingerprint())
+    }
+
+    /// 링크 6에 든 짐을 알린다 (관절 각 보정의 버팀 토크에 더한다). 붙잡고 있을 때만 받는다: 짐이 바뀌면 같은 실제
+    /// 관절 각의 서보 각이 바뀌어, 따르는 서보 목표를 그 자리에서 다시 셈한다 (짐을 잡은 순간 처지는 몫을 메운다).
+    pub fn set_payload(&mut self, payload: Option<Payload>) -> Result<(), String> {
+        if self.mode != Mode::Holding {
+            return Err("든 짐은 붙잡고 있을 때 알린다".to_owned());
+        }
+        let Some(correction) = &mut self.angle_correction else {
+            return Ok(());
+        };
+        let joint = self.joint_targets.clone();
+        correction.payload = payload;
+        let servo = correction.to_servo(&joint, None)?;
+        self.following = servo.to_vec();
+        self.refresh_joint_targets();
+        Ok(())
+    }
+
+    /// 바깥에 내는 목표를 따르는 서보 목표에서 다시 셈한다.
+    fn refresh_joint_targets(&mut self) {
+        self.joint_targets = match &self.angle_correction {
+            Some(correction) => correction
+                .to_joint(&self.following)
+                .map_or_else(|| self.following.clone(), |joint| joint.to_vec()),
+            None => self.following.clone(),
+        };
     }
 
     pub fn mode(&self) -> &Mode {
         &self.mode
     }
 
-    /// 지금 따르는 목표 [rad] (관절 순서). 처짐 보정은 빠져 있다.
+    /// 지금 따르는 목표 [rad] (관절 순서). 처짐 보정은 빠져 있다. 관절 각 보정이 있으면 실제 관절 각이다.
     pub fn targets(&self) -> &[f64] {
-        &self.targets
+        &self.joint_targets
+    }
+
+    /// 지금 따르는 서보 목표 [rad] (관절 순서, 서보 각). 처짐 보정은 빠져 있다.
+    pub fn servo_targets(&self) -> &[f64] {
+        &self.following
     }
 
     /// 처짐 보정 이득 [1/s].
@@ -675,12 +789,15 @@ impl<B: ServoBus> RunLoop<B> {
             self.fault(FaultKind::Effort, Some(self.ids[index]), reason);
             return &self.mode;
         }
-        let before = self.targets.clone();
+        let before = self.following.clone();
         let advanced = if self.mode == Mode::Jogging {
             self.advance_jog(dt)
         } else {
             self.advance(dt)
         };
+        if self.following != before {
+            self.refresh_joint_targets();
+        }
         if let Err(e) = advanced.and_then(|()| self.check_step(&before, dt)) {
             self.fault(FaultKind::Loop, None, e);
             return &self.mode;
@@ -736,7 +853,9 @@ impl<B: ServoBus> RunLoop<B> {
                 "서보가 뜨거워 쉬는 중이라 궤적을 받지 않는다: {reason}"
             ));
         }
-        let peak_speed = self.check_trajectory(&trajectory)?;
+        let peak_speed = self.check_speeds(&trajectory)?;
+        let trajectory = self.servo_trajectory(trajectory)?;
+        self.check_trajectory(&trajectory)?;
         self.playing = Some(Playing {
             trajectory,
             time: 0.0,
@@ -943,7 +1062,7 @@ impl<B: ServoBus> RunLoop<B> {
             input.control_interface = ControlInterface::Velocity;
             input.synchronization = Synchronization::None; // 관절마다 따로 움직인다
             for i in 0..n {
-                input.current_position[i] = self.targets[i];
+                input.current_position[i] = self.following[i];
                 input.max_velocity[i] = self.settings.max_speed;
                 input.max_acceleration[i] = self.settings.max_acceleration;
                 input.max_jerk[i] = self.settings.max_jerk;
@@ -1062,7 +1181,7 @@ impl<B: ServoBus> RunLoop<B> {
     pub fn intended_of(&self, id: u8) -> Option<i32> {
         let servo = self.joints.servo(id).ok()?;
         let angle = match self.ids.iter().position(|known| *known == id) {
-            Some(index) => *self.targets.get(index)?,
+            Some(index) => *self.following.get(index)?,
             None => self.gripper.as_ref().filter(|g| g.id == id)?.goal,
         };
         servo.raw_at(angle)
@@ -1157,7 +1276,8 @@ impl<B: ServoBus> RunLoop<B> {
             .map(|&id| self.name(id) == VERTICAL_JOINT)
             .collect();
         self.corrections = corrections;
-        self.targets = targets;
+        self.following = targets;
+        self.refresh_joint_targets();
         self.states = states;
         self.remember_readings();
         self.playing = None;
@@ -1213,7 +1333,7 @@ impl<B: ServoBus> RunLoop<B> {
                 continue;
             };
             if let Some(measured) = self.angle_now(id) {
-                let error = (measured - (self.targets[index] + self.corrections[index])).abs();
+                let error = (measured - (self.following[index] + self.corrections[index])).abs();
                 self.lagging[index] = if error > settings.following_error {
                     self.lagging[index] + dt
                 } else {
@@ -1264,7 +1384,8 @@ impl<B: ServoBus> RunLoop<B> {
             return;
         };
         let (low, high) = limits[index];
-        self.targets[index] = measured.clamp(low, high);
+        self.following[index] = measured.clamp(low, high);
+        self.refresh_joint_targets();
         self.corrections[index] = 0.0;
         self.pushed[index] = 0.0;
         self.moved_side[index] = 0.0;
@@ -1361,7 +1482,7 @@ impl<B: ServoBus> RunLoop<B> {
         let (targets, end) = sample(&playing.trajectory, playing.time, &mut playing.cursor);
         if end || stopped {
             self.leads.iter_mut().for_each(|lead| *lead = 0.0);
-            self.targets = targets;
+            self.following = targets;
             self.playing = None;
             self.mode = Mode::Holding;
             return Ok(());
@@ -1382,7 +1503,7 @@ impl<B: ServoBus> RunLoop<B> {
         } else {
             self.leads.iter_mut().for_each(|lead| *lead = 0.0);
         }
-        self.targets = targets;
+        self.following = targets;
         Ok(())
     }
 
@@ -1390,7 +1511,7 @@ impl<B: ServoBus> RunLoop<B> {
     /// 고장이다 (위층이 무엇을 잘못해도 서보에 큰 걸음을 쓰지 않는다).
     fn check_step(&self, before: &[f64], dt: f64) -> Result<(), String> {
         let limit = self.settings.max_speed * dt * STEP_ALLOWANCE + 1e-9;
-        for (index, (a, b)) in before.iter().zip(&self.targets).enumerate() {
+        for (index, (a, b)) in before.iter().zip(&self.following).enumerate() {
             let step = (b - a).abs();
             if step.is_nan() || step > limit {
                 return Err(format!(
@@ -1443,11 +1564,11 @@ impl<B: ServoBus> RunLoop<B> {
             let Some(measured) = self.angle_now(self.ids[index]) else {
                 continue;
             };
-            let step = self.targets[index] - was;
+            let step = self.following[index] - was;
             let lead = self.leads[index];
             if step.abs() <= STILL_RAD && lead.abs() <= STILL_RAD {
                 self.breaking[index] = None;
-                let error = self.targets[index] - measured;
+                let error = self.following[index] - measured;
                 if error.abs() <= SAG_DEADBAND_STEPS * RAD_PER_STEP {
                     if matches!(self.crossing[index], Crossing::Going { .. }) {
                         self.crossing[index] = Crossing::Done;
@@ -1459,12 +1580,12 @@ impl<B: ServoBus> RunLoop<B> {
                         match &mut self.edges[index][side_slot(pushed)] {
                             Some(edge) => {
                                 edge.correction = correction;
-                                edge.pose.copy_from_slice(&self.targets);
+                                edge.pose.copy_from_slice(&self.following);
                             }
                             slot => {
                                 *slot = Some(Edge {
                                     correction,
-                                    pose: self.targets.clone(),
+                                    pose: self.following.clone(),
                                 });
                             }
                         }
@@ -1489,7 +1610,7 @@ impl<B: ServoBus> RunLoop<B> {
             };
             self.moved_side[index] = side;
             if rate > 0.0 {
-                let commanded = self.targets[index] + lead;
+                let commanded = self.following[index] + lead;
                 self.break_away(index, side, measured, commanded, rate * dt, max);
             }
         }
@@ -1546,7 +1667,7 @@ impl<B: ServoBus> RunLoop<B> {
             return Some(edge.correction);
         }
         let moved = self
-            .targets
+            .following
             .iter()
             .zip(&edge.pose)
             .zip(&self.vertical)
@@ -1675,7 +1796,7 @@ impl<B: ServoBus> RunLoop<B> {
         for ((&id, (&angle, &correction)), &lead) in self
             .ids
             .iter()
-            .zip(self.targets.iter().zip(&self.corrections))
+            .zip(self.following.iter().zip(&self.corrections))
             .zip(&self.leads)
         {
             let servo = self.joints.servo(id)?;
@@ -1709,6 +1830,16 @@ impl<B: ServoBus> RunLoop<B> {
         let limits = self.angle_limits()?;
         let settings = self.settings;
         let lead_time = self.lead;
+        // 직교 조그의 자세는 실제 관절 각이다 (관절 각 보정): 조그 궤적 생성기는 서보 각을 따른다
+        let pose_now: Option<[f64; 6]> = self.jog.as_ref().and_then(|jog| {
+            let servo: Vec<f64> = (0..jog.requested.len())
+                .map(|i| jog.input.current_position[i])
+                .collect();
+            match &self.angle_correction {
+                Some(correction) => correction.to_joint(&servo),
+                None => servo.try_into().ok(),
+            }
+        });
         let Some(jog) = &mut self.jog else {
             self.mode = Mode::Holding;
             self.leads.iter_mut().for_each(|lead| *lead = 0.0);
@@ -1734,8 +1865,9 @@ impl<B: ServoBus> RunLoop<B> {
         };
         // 직교 조그: 도구 끝점의 속도를 플랜지 속도로 바꾸고, 지금 자세의 야코비안으로 관절 속도로 바꾼다
         let mut blocked = None;
-        if let (Some(twist), Some(kinematics)) = (jog.cartesian, &self.kinematics) {
-            let q: [f64; 6] = std::array::from_fn(|i| jog.input.current_position[i]);
+        if let (Some(twist), Some(kinematics), Some(q)) =
+            (jog.cartesian, &self.kinematics, pose_now)
+        {
             let flange = kinematics.flange_twist(&q, &twist);
             let qd = kinematics.joint_velocity(&q, &flange, CARTESIAN_DAMPING);
             let fastest = qd.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
@@ -1786,7 +1918,7 @@ impl<B: ServoBus> RunLoop<B> {
             .update(&jog.input, &mut jog.output)
             .map_err(|e| format!("조그 궤적을 만들지 못했다: {e:?}"))?;
         for i in 0..n {
-            self.targets[i] = jog.output.new_position[i];
+            self.following[i] = jog.output.new_position[i];
         }
         // 앞당김 (0042의 D, 0043): 지금 명령대로 가면 앞당김 시간 뒤에 있을 자리. 조그 궤적 생성기의 궤적 위라,
         // 명령이 0이 되어 서는 중이면 서는 궤적 위이고 설 자리를 넘지 않는다 (한계 앞에서 세우는 관절도 그 자리까지다)
@@ -1847,11 +1979,11 @@ impl<B: ServoBus> RunLoop<B> {
         }
     }
 
-    /// 궤적을 검사하고, 받을 수 있으면 가장 빠른 관절 속도 [rad/s]를 낸다.
-    fn check_trajectory(&self, trajectory: &Trajectory) -> Result<f64, String> {
+    /// 받은 궤적(실제 관절 각)의 꼴과 속도를 검사하고, 받을 수 있으면 가장 빠른 관절 속도 [rad/s]를 낸다.
+    fn check_speeds(&self, trajectory: &Trajectory) -> Result<f64, String> {
         let points = &trajectory.points;
         let count = self.ids.len();
-        let Some((first_time, first)) = points.first() else {
+        let Some((first_time, _)) = points.first() else {
             return Err("궤적에 점이 없다".to_owned());
         };
         if *first_time != 0.0 {
@@ -1886,7 +2018,32 @@ impl<B: ServoBus> RunLoop<B> {
                 }
             }
         }
-        for (index, (&start, &now)) in first.iter().zip(&self.targets).enumerate() {
+        Ok(peak)
+    }
+
+    /// 실제 관절 각의 궤적을 서보 각으로 바꾼다 (관절 각 보정이 없으면 그대로). 점마다 앞 점의 서보 각에서 풀기
+    /// 시작한다.
+    fn servo_trajectory(&self, trajectory: Trajectory) -> Result<Trajectory, String> {
+        let Some(correction) = &self.angle_correction else {
+            return Ok(trajectory);
+        };
+        let mut start: Option<[f64; 6]> = None;
+        let mut points = Vec::with_capacity(trajectory.points.len());
+        for (time, angles) in trajectory.points {
+            let servo = correction.to_servo(&angles, start.as_ref())?;
+            start = Some(servo);
+            points.push((time, servo.to_vec()));
+        }
+        Ok(Trajectory { points })
+    }
+
+    /// 서보 각으로 바꾼 궤적이 지금 목표에서 시작하고 서보 값의 한계 안인지 본다.
+    fn check_trajectory(&self, trajectory: &Trajectory) -> Result<(), String> {
+        let points = &trajectory.points;
+        let Some((_, first)) = points.first() else {
+            return Err("궤적에 점이 없다".to_owned());
+        };
+        for (index, (&start, &now)) in first.iter().zip(&self.following).enumerate() {
             if (start - now).abs() > self.settings.start_tolerance {
                 return Err(format!(
                     "{}: 첫 점 {start:.4} rad가 지금 목표 {now:.4} rad에서 시작하지 않는다",
@@ -1899,13 +2056,18 @@ impl<B: ServoBus> RunLoop<B> {
                 let servo = self.joints.servo(self.ids[index])?;
                 if !servo.reaches(angle) {
                     return Err(format!(
-                        "{}: {time} s의 {angle:.4} rad가 소프트 한계 밖이다",
-                        servo.name
+                        "{}: {time} s의 {angle:.4} rad가 소프트 한계 밖이다{}",
+                        servo.name,
+                        if self.angle_correction.is_some() {
+                            " (관절 각 보정을 뺀 서보 각)"
+                        } else {
+                            ""
+                        }
                     ));
                 }
             }
         }
-        Ok(peak)
+        Ok(())
     }
 }
 
@@ -2724,7 +2886,7 @@ mod tests {
         }
         let low = run.angle_limits().unwrap()[0].0;
         assert!(
-            run.targets
+            run.following
                 .iter()
                 .all(|&target| (target - low).abs() < 1e-12)
         );

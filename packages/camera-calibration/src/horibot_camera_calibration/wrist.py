@@ -310,8 +310,8 @@ def residuals_px(model: RobotModel, board: Board, sol: Solution, view: View) -> 
         board,
         sol.camera_in_link5,
         sol.board_in_base,
-        sol.delta,
-        view.q,
+        np.zeros(6),
+        sol.actual(view.q),
         sol.intrinsics.matrix(),
     )
     return float(np.sqrt(np.mean(np.sum((pixels[view.ids] - view.pixels) ** 2, axis=1))))

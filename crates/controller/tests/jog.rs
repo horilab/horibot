@@ -388,11 +388,16 @@ fn play_on_simulation(player: &mut Player) -> Played {
             position_offset: joint.calibration.map_or(0, |c| c.position_offset),
         })
         .collect();
+    // 서버는 서보를 흉내 내므로 관절 각 보정을 뺀 서보 각으로 시작한다 (실행 명령과 같다)
+    let mut angles = script.start.as_ref().unwrap().angles.clone();
+    if let Ok(q) = <[f64; 6]>::try_from(angles.as_slice()) {
+        angles = settings.servo_angles(&q).unwrap().to_vec();
+    }
     let start: Vec<(String, f64)> = script
         .joints
         .iter()
-        .zip(&script.start.as_ref().unwrap().angles)
-        .map(|(name, angle)| ((*name).to_owned(), *angle))
+        .zip(angles)
+        .map(|(name, angle)| ((*name).to_owned(), angle))
         .collect();
     let bus = SimBus::connect_at(
         &address,
@@ -411,6 +416,8 @@ fn play_on_simulation(player: &mut Player) -> Played {
         .collect();
     let joints = Joints::open(bus, servos, Caps::for_loop(&settings.run_loop)).unwrap();
     let mut run = RunLoop::start(joints, settings.run_loop, Some(gripper)).unwrap();
+    run.set_correction(settings.correction.clone(), settings.design())
+        .unwrap();
     run.set_kinematics(settings.kinematics.clone()).unwrap();
     let home_speed = script.speed;
     let mut runner = Runner::new(script, &settings.run_loop, DT);

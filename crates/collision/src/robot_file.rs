@@ -24,6 +24,10 @@ pub struct RobotFile {
     pub origins_m: [[f64; 3]; 6],
     /// 관절 축 (부모 좌표계)
     pub axes: [[f64; 3]; 6],
+    /// 관절마다 축의 작은 기울기: 부모 좌표계에서 본 회전 벡터 [rad] (보정 결과, 0049의 5). 원점으로 옮긴 뒤 이만큼
+    /// 돌리고 관절 축으로 돈다. 없으면 0이다
+    #[serde(default)]
+    pub tilts_rad: [[f64; 3]; 6],
     /// 플랜지: J6 좌표계에서 본 회전(행이 먼저)과 위치 [m]
     pub flange_rotation: [[f64; 3]; 3],
     pub flange_position_m: [f64; 3],
@@ -41,6 +45,33 @@ pub struct RobotFile {
     pub rest_contact: Option<RestContactFile>,
     /// 달린 그리퍼의 다 벌린 열림 폭 [mm]. 그리퍼가 없으면 없다
     pub gripper_max_width_mm: Option<f64>,
+    /// 관절 각 보정 (0049의 5): 서보가 읽은 각 → 실제 관절 각. 보정이 없으면 없다
+    #[serde(default)]
+    pub correction: Option<CorrectionFile>,
+}
+
+/// 관절 각 보정: 실제 각 = 읽은 각 + 표(버팀 토크) + 한결같은 몫. 버팀 토크는 이 무게 모형이 축 기울기 없는
+/// 기구학으로 읽은 각에서 낸다 (컨트롤러의 `correction`, 카메라 캘리브레이션 모듈의 `correction`과 같은 셈).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionFile {
+    /// 보정 결과 파일과 무게 모형의 지문
+    pub fingerprint: String,
+    pub gravity_m_s2: f64,
+    /// 링크 1 ~ 6의 질량 [kg]과 링크 좌표계에서 본 무게 중심 [m]
+    pub mass_kg: [f64; 6],
+    pub center_m: [[f64; 3]; 6],
+    /// 관절마다 한결같은 몫 [rad]
+    pub offsets_rad: [f64; 6],
+    /// 관절마다 버팀 토크 [N·m] → 더할 각 [rad]의 마디 (마디 사이는 곧게, 끝 밖은 끝 값). 표가 없는 관절은 없다
+    pub tables: [Option<TableFile>; 6],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableFile {
+    pub torque_nm: Vec<f64>,
+    pub add_rad: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +103,7 @@ impl RobotFile {
             kinematics_hash: kinematics.fingerprint(),
             origins_m: *kinematics.origins(),
             axes: kinematics.axes(),
+            tilts_rad: kinematics.tilts(),
             flange_rotation: kinematics.flange_rotation(),
             flange_position_m: kinematics.flange_position(),
             tool_m: kinematics.tool(),
@@ -93,7 +125,14 @@ impl RobotFile {
                 within_rad: c.within,
             }),
             gripper_max_width_mm: gripper_max_width,
+            correction: None,
         }
+    }
+
+    /// 관절 각 보정을 싣는다.
+    pub fn with_correction(mut self, correction: Option<CorrectionFile>) -> Self {
+        self.correction = correction;
+        self
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -114,13 +153,14 @@ impl RobotFile {
     }
 
     pub fn kinematics(&self) -> Result<Kinematics, String> {
-        Ok(Kinematics::new(
+        Kinematics::new(
             self.origins_m,
             self.axes,
             self.flange_rotation,
             self.flange_position_m,
         )?
-        .with_tool(self.tool_m))
+        .with_tool(self.tool_m)
+        .with_tilts(self.tilts_rad)
     }
 
     pub fn collision(&self) -> CollisionSettings {

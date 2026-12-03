@@ -22,8 +22,9 @@
 - NAS 연결(login)은 이 PC의 NAS 설정(uv run tools/sync.py login)에서 주소와 박아 둔 호스트 키를 가져온다. 파이의
   열쇠는 파이에서 만들어 파이 밖으로 나가지 않는다.
 - 판마다 /opt/horilab/releases/<날짜시각>-<커밋>/에 실행 파일과 로봇 설정(data/robot.toml), 설치 설정의 처음
-  값(data/installation.toml, 0047의 7), 부딪힘 검사의 형상(data/collision/, 0041), 시험 순서(data/scripts/),
-  펜던트 화면 파일(pendant/, 0048의 9: 배포할 때 corepack pnpm build로 만든다)을 둔다.
+  값(data/installation.toml, 0047의 7), 보정 결과의 처음 값과 무게 모형(data/calibration.toml, data/masses.json,
+  0049의 5), 부딪힘 검사의 형상(data/collision/, 0041), 시험 순서(data/scripts/), 펜던트 화면 파일(pendant/,
+  0048의 9: 배포할 때 corepack pnpm build로 만든다)을 둔다.
   컨트롤러는 파이에 깔린 설치 설정(/var/lib/horilab/settings/)이 있으면 그것을 읽고, 배포는 그것을 덮지 않는다.
   임시 폴더에 올려 권한(폴더와 실행 파일 755, 파일 644)과 SHA-256을 맞춘 뒤 판 폴더로 옮기고, current 링크는
   한 번에 바꾼다.
@@ -571,6 +572,9 @@ def build_release(name: str, commit: str, dirty: bool) -> Path:
     shutil.copy2(ROOT / "data" / "robot.toml", stage / "data" / "robot.toml")
     # 파이에 깔린 설치 설정이 없을 때 컨트롤러가 읽는 처음 값 (0047의 7)
     shutil.copy2(ROOT / "data" / "installation.toml", stage / "data" / "installation.toml")
+    # 관절 각 보정 (0049의 5): 파이에 깔린 보정 결과가 없을 때 읽는 처음 값과, 버팀 토크를 셈할 무게 모형
+    shutil.copy2(ROOT / "data" / "calibration.toml", stage / "data" / "calibration.toml")
+    shutil.copy2(ROOT / "data" / "masses.json", stage / "data" / "masses.json")
     # run은 움직이기 전에 이 형상으로 부딪힘을 검사한다 (없으면 시작하지 않는다)
     shutil.copytree(ROOT / "data" / "collision", stage / "data" / "collision")
     scripts = ROOT / "data" / "scripts"

@@ -36,6 +36,7 @@ use horibot_controller::check::{
     self, BENCH_RANGE, Check, Console, SPARE_IDS, STEPS, Terminal, WallClock,
 };
 use horibot_controller::collision::{self, Fingers, Model};
+use horibot_controller::correction::{self, Correction};
 use horibot_controller::gamepad::{Buzz, Gamepad, PadShared, PadState, Press};
 use horibot_controller::installation::{self, Installation};
 use horibot_controller::jog::JogKit;
@@ -114,6 +115,9 @@ const USAGE: &str = "\
   --settings <파일>   로봇 설정 파일. 기본 data/robot.toml (레포 루트에서 돌릴 때)
   --installation <파일>  설치 설정 파일 (도구 끝점, 사람이 서는 쪽, 안전 평면, 로봇 이름). 기본은 컨트롤러 파이의
                       /var/lib/horilab/settings/installation.toml, 없으면 로봇 설정 옆의 installation.toml
+  --calibration <파일>  보정 결과 파일 (관절 각 보정과 축 기울기, 0049의 5). 기본은 컨트롤러 파이의
+                      /var/lib/horilab/settings/calibration.toml, 없으면 로봇 설정 옆의 calibration.toml. none이면
+                      보정 없이 (서보 각이 관절 각이다). 무게 모형은 로봇 설정 옆의 masses.json이다
   --port <포트>       서보 어댑터 포트 (예: COM5, /dev/ttyACM0)
   --joint <이름>      이 관절만 (여러 번 줄 수 있다, 그리퍼는 gripper). 기본은 로봇 설정의 모든 관절
   --id <ID>           맨 서보의 ID (check, check-state)
@@ -192,6 +196,8 @@ struct Options {
     settings: PathBuf,
     /// 설치 설정 파일. 없으면 [`installation::default_path`]
     installation: Option<PathBuf>,
+    /// 보정 결과 파일 (`none`이면 보정 없이). 없으면 [`correction::default_path`]
+    calibration: Option<PathBuf>,
     port: Option<String>,
     joints: Vec<String>,
     id: Option<u8>,
@@ -257,10 +263,18 @@ impl Options {
             .unwrap_or_else(|| installation::default_path(&self.settings))
     }
 
-    /// 로봇 설정과 설치 설정을 읽어 단다.
+    /// 읽을 보정 결과 파일: --calibration, 없으면 컨트롤러 파이에 깔린 것, 그것도 없으면 로봇 설정 옆의 처음 값.
+    fn calibration_path(&self) -> PathBuf {
+        self.calibration
+            .clone()
+            .unwrap_or_else(|| correction::default_path(&self.settings))
+    }
+
+    /// 로봇 설정과 설치 설정, 관절 각 보정을 읽어 단다.
     fn installed_settings(&self) -> Result<(Settings, Installation, PathBuf), String> {
         let path = self.installation_path();
-        let (settings, installation) = Settings::load_installed(&self.settings, &path)?;
+        let (settings, installation) =
+            Settings::load_calibrated(&self.settings, &path, &self.calibration_path())?;
         Ok((settings, installation, path))
     }
 }
@@ -271,6 +285,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         command: Command::Settings,
         settings: PathBuf::from("data/robot.toml"),
         installation: None,
+        calibration: None,
         port: None,
         joints: Vec::new(),
         id: None,
@@ -307,6 +322,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             "--installation" => {
                 options.installation = Some(PathBuf::from(
                     args.next().ok_or("--installation 뒤에 파일이 없다")?,
+                ))
+            }
+            "--calibration" => {
+                options.calibration = Some(PathBuf::from(
+                    args.next().ok_or("--calibration 뒤에 파일이 없다")?,
                 ))
             }
             "--port" => options.port = Some(args.next().ok_or("--port 뒤에 포트가 없다")?),
@@ -587,12 +607,23 @@ fn show_settings(options: &Options) -> Result<(), String> {
         installation.fingerprint
     );
     print!("{}", installation.summary());
+    let calibration = options.calibration_path();
+    let (calibrated, _) = Settings::load_calibrated(&options.settings, &path, &calibration)?;
+    println!(
+        "\n보정 결과: {}\n  {}",
+        calibration.display(),
+        calibrated.correction.describe()
+    );
     Ok(())
 }
 
-/// 로봇 모델 파일 (0046의 5): 로봇 설정에 설치 설정을 달아 PC의 모듈이 읽을 값을 쓴다.
+/// 로봇 모델 파일 (0046의 5): 로봇 설정에 설치 설정과 관절 각 보정을 달아 PC의 모듈이 읽을 값을 쓴다.
 fn write_model(options: &Options) -> Result<(), String> {
-    let (settings, _) = Settings::load_installed(&options.settings, &options.installation_path())?;
+    let (settings, _) = Settings::load_calibrated(
+        &options.settings,
+        &options.installation_path(),
+        &options.calibration_path(),
+    )?;
     let collision = settings
         .collision
         .as_ref()
@@ -607,7 +638,8 @@ fn write_model(options: &Options) -> Result<(), String> {
         limits,
         &settings.poses,
         settings.gripper.as_ref().map(|gripper| gripper.max_width),
-    );
+    )
+    .with_correction(correction_file(&settings.correction));
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?
         + "
 ";
@@ -626,6 +658,45 @@ fn write_model(options: &Options) -> Result<(), String> {
         None => print!("{text}"),
     }
     Ok(())
+}
+
+/// 실행 기록에 남기는 관절 각 보정 (0049의 5): 파일 자리, 지문, 글, 무게 모형의 글. `applied`는 이 순서에 단 것인지다
+/// (팔 관절 여섯을 다 쓰는 순서에만 단다). 기록의 서보 값을 같은 변환으로 다시 풀 수 있다.
+fn calibration_record(options: &Options, settings: &Settings, applied: bool) -> Value {
+    let path = options.calibration_path();
+    let masses = correction::masses_path(&options.settings);
+    json!({
+        "path": path.display().to_string(),
+        "fingerprint": settings.correction.fingerprint(),
+        "applied": applied && settings.correction.active(),
+        "summary": settings.correction.describe(),
+        "text": fs::read_to_string(&path).ok(),
+        "masses_json": fs::read_to_string(&masses).ok(),
+    })
+}
+
+/// 로봇 모델 파일에 싣는 관절 각 보정 (보정이 없으면 없다).
+fn correction_file(correction: &Correction) -> Option<collision::CorrectionFile> {
+    let masses = correction.masses()?;
+    if !correction.active() {
+        return None;
+    }
+    Some(collision::CorrectionFile {
+        fingerprint: correction.fingerprint().to_owned(),
+        gravity_m_s2: masses.gravity,
+        mass_kg: masses.mass,
+        center_m: masses.center,
+        offsets_rad: correction.offsets(),
+        tables: correction.tables().clone().map(|table| {
+            table.map(|table| {
+                let (torque, add) = table.knots();
+                collision::TableFile {
+                    torque_nm: torque.to_vec(),
+                    add_rad: add.to_vec(),
+                }
+            })
+        }),
+    })
 }
 
 fn show_ports() -> Result<(), String> {
@@ -1344,18 +1415,21 @@ fn run_script(options: &Options) -> Result<(), String> {
                 position_offset: joint.calibration.map_or(0, |c| c.position_offset),
             })
             .collect();
-        // 시뮬레이션은 순서의 시작 자세에서 시작한다 (없으면 범위 가운데)
-        let start: Vec<(String, f64)> = script
-            .start
-            .iter()
-            .flat_map(|start| {
-                script
-                    .joints
-                    .iter()
-                    .zip(&start.angles)
-                    .map(|(name, angle)| ((*name).to_owned(), *angle))
-            })
-            .collect();
+        // 시뮬레이션은 순서의 시작 자세에서 시작한다 (없으면 범위 가운데). 서버는 서보를 흉내 내므로, 팔 관절 여섯을
+        // 다 쓰는 순서는 관절 각 보정을 뺀 서보 각으로 준다
+        let mut start: Vec<(String, f64)> = Vec::new();
+        if let Some(pose) = &script.start {
+            let mut angles = pose.angles.clone();
+            if let Ok(q) = <[f64; 6]>::try_from(angles.as_slice()) {
+                angles = settings.servo_angles(&q)?.to_vec();
+            }
+            start = script
+                .joints
+                .iter()
+                .zip(angles)
+                .map(|(name, angle)| ((*name).to_owned(), angle))
+                .collect();
+        }
         let mut bus =
             SimBus::connect_at(address, LOOP_PERIOD, &sim, &start).map_err(|e| e.to_string())?;
         let collision = check_script(&settings, &script, model.as_ref(), &mut bus, true)?;
@@ -1524,10 +1598,14 @@ fn serve(options: &Options) -> Result<(), String> {
     // 서비스의 기록 (0047의 6): 서비스가 뜰 때마다 records/controller/ 아래 폴더 하나
     let robot_toml = fs::read_to_string(&options.settings)
         .map_err(|e| format!("{}을 읽지 못했다: {e}", options.settings.display()))?;
+    let calibration_toml = fs::read_to_string(options.calibration_path()).unwrap_or_default();
+    let calibration_hash = settings.correction.fingerprint().to_owned();
     let records = |link: String| RecordsSetup {
         root: options.records.clone(),
         robot_toml: robot_toml.clone(),
         installation_path: installation_path.clone(),
+        calibration_toml: calibration_toml.clone(),
+        calibration_hash: calibration_hash.clone(),
         link,
         environment: options
             .sim
@@ -1548,10 +1626,12 @@ fn serve(options: &Options) -> Result<(), String> {
             let rest = settings
                 .pose("rest")
                 .ok_or("로봇 설정에 쉬는 자세(rest)가 없다")?;
+            // 서버는 서보를 흉내 내므로 관절 각 보정을 뺀 서보 각으로 시작한다
+            let rest = settings.servo_angles(rest)?;
             let start: Vec<(String, f64)> = JOINT_NAMES
                 .iter()
                 .zip(rest)
-                .map(|(name, angle)| ((*name).to_owned(), *angle))
+                .map(|(name, angle)| ((*name).to_owned(), angle))
                 .collect();
             let bus = SimBus::connect_at(address, LOOP_PERIOD, &servos, &start)
                 .map_err(|e| e.to_string())?;
@@ -1750,6 +1830,10 @@ fn arm_angles<B: ServoBus>(
             .get(reg::PRESENT_POSITION)
             .ok_or_else(|| format!("{name}의 위치가 답에 없다. {unknown}"))?;
         q[k] = calibration.angle_at(f64::from(raw));
+    }
+    // 실제 관절 각 (관절 각 보정, 0049의 5): 순서가 팔 관절 여섯을 다 쓸 때만 실행 루프도 보정을 단다
+    if script.joints.len() == 6 {
+        q = settings.correction.actual(&settings.design(), &q, None);
     }
     Ok(q)
 }
@@ -2379,6 +2463,7 @@ fn drive_script<B: ServoBus + Send + 'static>(
         "script": source.script_text,
         "robot_toml": source.robot_toml,
         "installation": source.installation,
+        "calibration": calibration_record(options, source.settings, script.joints.len() == 6),
         "collision": source.collision,
         "hold_max_s": source.hold_max_s,
         "gamepad": pad_record(pad.as_ref(), options),
@@ -2737,6 +2822,14 @@ fn drive_loop<B: ServoBus>(
         && let Some(installed) = &job.settings.gripper
     {
         run.release_also(installed.joint.id);
+    }
+    // 관절 각 보정 (0049의 5): 팔 관절 여섯을 다 쓰는 순서에만 단다. 몇 관절만 쓰는 순서(시험대)는 서보 각 그대로다
+    if job.settings.correction.active()
+        && run.targets().len() == 6
+        && let Err(error) =
+            run.set_correction(job.settings.correction.clone(), job.settings.design())
+    {
+        return Err(fail(error, Some(ServoLink::of(run.joints().bus()))));
     }
     // 직교 조그는 실행 루프가 도구 끝점을 단 기구학으로 박자마다 관절 속도를 낸다 (0043). 조그는 여섯 관절을 다 켠다
     if runner.has_jog()

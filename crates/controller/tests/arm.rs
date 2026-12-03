@@ -190,7 +190,8 @@ impl Sim {
 fn the_arm_wakes_moves_and_rests_on_the_simulation() {
     let (_server, address) = start_server();
     let settings = settings();
-    let rest = pose(&settings, "rest");
+    // 서버는 서보를 흉내 내므로 관절 각 보정을 뺀 서보 각으로 시작한다
+    let rest = settings.servo_angles(&pose(&settings, "rest")).unwrap();
     let start: Vec<(String, f64)> = JOINT_NAMES
         .iter()
         .zip(rest)

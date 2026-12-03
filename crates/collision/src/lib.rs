@@ -41,7 +41,7 @@ use serde::Deserialize;
 mod robot_file;
 mod scene;
 
-pub use robot_file::{PlaneFile, RestContactFile, RobotFile};
+pub use robot_file::{CorrectionFile, PlaneFile, RestContactFile, RobotFile, TableFile};
 pub use scene::{Clearance, Object, PathReport, Scene};
 
 /// 부딪힘 검사의 기준 (docs/decisions/0041-collision-checking.md). 컨트롤러가 로봇 설정과 설치 설정에서 읽는다.

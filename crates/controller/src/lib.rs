@@ -13,6 +13,7 @@ pub mod arm;
 pub mod bus_timing;
 pub mod check;
 pub mod collision;
+pub mod correction;
 pub mod gamepad;
 pub mod installation;
 pub mod jog;

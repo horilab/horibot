@@ -104,7 +104,8 @@ fn precision() -> Vec<(String, String)> {
     scripts_in("precision")
 }
 
-/// 손목 D405 캘리브레이션의 순서 (0049, studies/calibration.py가 만든다)
+/// 손목 D405 캘리브레이션의 순서 (0049): 셋째 판(studies/calibration.py)과 넷째 판(studies/calibration_torque.py)이
+/// 만든다. ±5° 판은 손으로 짰다
 fn calibration() -> Vec<(String, String)> {
     scripts_in("calibration")
 }
@@ -143,7 +144,7 @@ fn the_script_folders_hold_the_known_scripts() {
     assert_eq!(names(&precision), ["height.toml"], "정밀도 재기 순서");
     assert_eq!(
         names(&calibration),
-        ["wrist-d405.toml"],
+        ["joint-pm5.toml", "torque-d405.toml", "wrist-d405.toml"],
         "캘리브레이션 순서"
     );
     assert_eq!(
@@ -537,11 +538,16 @@ fn run_on_simulation(
             position_offset: joint.calibration.map_or(0, |c| c.position_offset),
         })
         .collect();
+    // 서버는 서보를 흉내 내므로, 팔 관절 여섯을 다 쓰는 순서는 관절 각 보정을 뺀 서보 각으로 시작한다 (실행 명령과 같다)
+    let mut angles = script.start.as_ref().unwrap().angles.clone();
+    if let Ok(q) = <[f64; 6]>::try_from(angles.as_slice()) {
+        angles = settings.servo_angles(&q).unwrap().to_vec();
+    }
     let start: Vec<(String, f64)> = script
         .joints
         .iter()
-        .zip(&script.start.as_ref().unwrap().angles)
-        .map(|(name, angle)| ((*name).to_owned(), *angle))
+        .zip(angles)
+        .map(|(name, angle)| ((*name).to_owned(), angle))
         .collect();
     let mut bus = SimBus::connect_at(
         address,
@@ -569,6 +575,11 @@ fn run_on_simulation(
         loop_settings.sag_gain = gain;
     }
     let mut run = RunLoop::start(joints, loop_settings, gripper).unwrap();
+    // 관절 각 보정은 팔 관절 여섯을 다 쓰는 순서에만 단다 (실행 명령과 같다)
+    if run.targets().len() == 6 {
+        run.set_correction(settings.correction.clone(), settings.design())
+            .unwrap();
+    }
     let before = trial::servo_values(&mut run, &named);
     let applied = trials.apply(&mut run).unwrap();
     for servo in &trials.servos {

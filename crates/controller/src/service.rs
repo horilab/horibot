@@ -165,6 +165,9 @@ pub struct RecordsSetup {
     pub robot_toml: String,
     /// 읽은 설치 설정 파일
     pub installation_path: PathBuf,
+    /// 보정 결과 파일의 글과 관절 각 보정의 지문 (0049의 5, 보정이 없으면 빈 글)
+    pub calibration_toml: String,
+    pub calibration_hash: String,
     /// 서보 버스: 시뮬레이션 서버 주소나 실물 포트
     pub link: String,
     /// 실행 환경의 자가 점검 (JSON 글, 실물에서)
@@ -942,6 +945,8 @@ fn settings_metadata(
             setup.installation_path.display().to_string(),
         ),
         ("installation_hash", installation.fingerprint.clone()),
+        ("calibration_toml", setup.calibration_toml.clone()),
+        ("calibration_hash", setup.calibration_hash.clone()),
         ("kinematics_hash", info.kinematics_hash.clone()),
         ("collision_hash", info.collision_hash.clone()),
         ("robot", installation.robot.clone()),

@@ -355,7 +355,9 @@ TRANSIT_SCENE_FILE = (
     REPO_ROOT / "build" / "scenes" / "precision-transit.json"
 )  # 쉬는 자세 ↔ 대기 자세
 FAR_SCENE_FILE = REPO_ROOT / "build" / "scenes" / "precision-far.json"  # 대기 자세 ↔ 먼 자세
-MODEL_FILE = REPO_ROOT / "build" / "robot-model.json"
+# 관절 각 보정을 뺀 로봇 모델 파일: 이 순서는 서보 각으로 적어서(servo = true) 길도 서보 각의 모형으로 찾는다.
+# 보정한 모형으로 길을 다시 찾을 때 build/robot-model.json으로 돌리고 servo를 뗀다 (docs/status.md)
+MODEL_FILE = REPO_ROOT / "build" / "robot-model-servo.json"
 QUERIES_FILE = REPO_ROOT / "build" / "paths" / "precision.json"
 PATHS_FILE = REPO_ROOT / "data" / "scripts" / "precision" / "paths.json"
 # 받침 쪽 물체 (나머지는 기둥 쪽): 놓은 뒤 잰 자리로 따로 옮긴다
@@ -602,7 +604,10 @@ def find_paths(bracket_dy: float = 0.0, tower_dy: float = 0.0) -> bool:
     def cargo(*args: str) -> int:
         return subprocess.run(["cargo", *args], cwd=REPO_ROOT, check=False).returncode
 
-    if cargo("run", "-q", "-p", "horibot-controller", "--", "model", "--out", str(MODEL_FILE)):
+    if cargo(
+        *("run", "-q", "-p", "horibot-controller", "--", "model"),
+        *("--calibration", "none", "--out", str(MODEL_FILE)),
+    ):
         raise RuntimeError("로봇 모델 파일을 쓰지 못했다")
     where = f"받침 {bracket_dy:+.1f} mm, 기둥 {tower_dy:+.1f} mm 옮긴 자리"
     asked: list[tuple[str, Path, float | None, list[dict[str, Any]], float]] = [
@@ -748,10 +753,13 @@ def script_text() -> str:
             else ["# 재기 자세는 계산한 자세다 (가르친 자세가 없다: tools/dial_teach.py)."]
         ),
         "# 이 파일은 코드로 만들었다: uv run python -m horibot_design.studies.precision script",
+        "# 각은 모두 서보 각이다 (servo = true, 0049의 5): 재기 자세는 실물에서 가르쳤고 길은 보정 전 모형으로 찾아 실물에서",
+        "# 돌렸다. 관절 각 보정을 켜도 서보가 2026-12-02 판과 같은 각으로 간다. 보정한 모형으로 길을 다시 찾으면 뗀다",
         'name = "정밀도 재기 (높이)"',
         'joints = ["j1", "j2", "j3", "j4", "j5", "j6"]',
         f"speed_percent = {SPEED:g}",
         'start = "rest"',
+        "servo = true",
         "",
     ]
 

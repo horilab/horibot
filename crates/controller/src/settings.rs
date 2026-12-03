@@ -16,6 +16,7 @@ use std::path::Path;
 use horibot_servo::feetech::registers::{self as reg, Area, MODELS, Register, STEPS_PER_TURN};
 use serde::Deserialize;
 
+use crate::correction::{self, Correction};
 use crate::installation::Installation;
 use crate::kinematics::Kinematics;
 
@@ -65,8 +66,14 @@ pub struct Settings {
     /// 달린 그리퍼 (서보가 있는 도구)
     pub gripper: Option<GripperSettings>,
     /// 이름 붙은 자세: 이름 → J1 ~ J6의 관절 각 [rad] (쉬는 자세 rest는 0037, 홈 자세 home은 0019). 시험 순서가
-    /// 이름으로 부른다 (0034)
+    /// 이름으로 부른다 (0034). 실제 관절 각이다: 서보 각으로 적은 자세([`Settings::servo_poses`])는 관절 각 보정을
+    /// 달 때 바꿔 넣는다 ([`Settings::calibrate`])
     pub poses: BTreeMap<String, [f64; 6]>,
+    /// 서보 각으로 적은 자세: 이름 → 파일에 적은 서보 각 [rad] (0049의 5). 실물에서 맞춘 자세(선반에 앉는 쉬는 자세와
+    /// 그 위)라, 관절 각 보정을 켜거나 바꿔도 서보가 전과 같은 각으로 간다
+    pub servo_poses: BTreeMap<String, [f64; 6]>,
+    /// 관절 각 보정 (0049의 5). 로봇 설정만으로는 없다 ([`Settings::calibrate`])
+    pub correction: Correction,
     /// 부딪힘 검사 (0041). 형상은 로봇 설정 옆의 `collision/`에 있다
     pub collision: Option<CollisionSettings>,
     /// 게임패드 조그 (0043). 없으면 [`JogSettings::default`]
@@ -446,6 +453,15 @@ impl Settings {
             problems.extend(found);
             BTreeMap::new()
         });
+        let mut servo_poses = BTreeMap::new();
+        for name in &file.servo_poses {
+            match poses.get(name) {
+                Some(q) => {
+                    servo_poses.insert(name.clone(), *q);
+                }
+                None => problems.push(format!("servo_poses의 {name}: [poses]에 {name}_deg가 없다")),
+            }
+        }
         let collision = match &file.collision {
             None => None,
             Some(collision) => match collision.check(&poses) {
@@ -471,6 +487,8 @@ impl Settings {
             joints,
             gripper,
             poses,
+            servo_poses,
+            correction: Correction::none(),
             collision,
             jog,
         })
@@ -488,14 +506,54 @@ impl Settings {
         self
     }
 
-    /// 로봇 설정과 설치 설정을 읽어 단다.
+    /// 관절 각 보정을 단다 (0049의 5, 0044의 4): 축 기울기는 기구학에 달고, 서보 각으로 적은 자세는 실제 관절 각으로
+    /// 바꿔 넣는다. 다시 불러도 파일의 서보 각에서 다시 셈한다.
+    pub fn calibrate(mut self, correction: Correction) -> Result<Self, String> {
+        self.kinematics = self.kinematics.with_tilts(correction.tilts())?;
+        let design = self.kinematics.untilted();
+        for (name, servo) in &self.servo_poses {
+            self.poses
+                .insert(name.clone(), correction.actual(&design, servo, None));
+        }
+        self.correction = correction;
+        Ok(self)
+    }
+
+    /// 로봇 설정과 설치 설정, 관절 각 보정(컨트롤러 파이에 깔린 것, 없으면 로봇 설정 옆의 처음 값)을 읽어 단다.
     pub fn load_installed(
         robot: &Path,
         installation: &Path,
     ) -> Result<(Self, Installation), String> {
+        Self::load_calibrated(robot, installation, &correction::default_path(robot))
+    }
+
+    /// 로봇 설정과 설치 설정, 이 관절 각 보정을 읽어 단다. 보정 파일 이름이 `none`이면 보정 없이 단다.
+    pub fn load_calibrated(
+        robot: &Path,
+        installation: &Path,
+        calibration: &Path,
+    ) -> Result<(Self, Installation), String> {
         let installation = Installation::load(installation)?;
-        let settings = Self::load(robot)?.install(&installation);
+        let correction = if calibration == Path::new(correction::NONE) {
+            Correction::none()
+        } else {
+            Correction::load(calibration, &correction::masses_path(robot))?
+        };
+        let settings = Self::load(robot)?
+            .install(&installation)
+            .calibrate(correction)?;
         Ok((settings, installation))
+    }
+
+    /// 버팀 토크를 셈할 설계 기구학 (관절 각 보정, 축 기울기 없이).
+    pub fn design(&self) -> Kinematics {
+        self.kinematics.untilted()
+    }
+
+    /// 실제 관절 각 [rad]에서 서보가 읽을 각 (관절 각 보정을 뺀다. 보정이 없으면 그대로). 시뮬레이션 서버는 서보를
+    /// 흉내 내므로 시작 자세를 이 각으로 준다.
+    pub fn servo_angles(&self, q: &[f64; 6]) -> Result<[f64; 6], String> {
+        self.correction.servo_for(&self.design(), q, None, None)
     }
 
     /// 이름 붙은 자세 [rad] (J1 ~ J6).
@@ -653,6 +711,9 @@ struct SettingsFile {
     /// `<이름>_deg = [J1, …, J6]`
     #[serde(default)]
     poses: BTreeMap<String, [f64; 6]>,
+    /// 서보 각으로 적은 자세의 이름 (0049의 5)
+    #[serde(default)]
+    servo_poses: Vec<String>,
     collision: Option<CollisionFile>,
     jog: Option<JogFile>,
 }

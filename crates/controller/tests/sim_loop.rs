@@ -256,12 +256,15 @@ fn the_run_command_finishes_a_script_on_the_simulation() {
         .arg("--script")
         .arg(dir.join("script.toml"))
         // 게임패드는 리눅스에서만 읽는다: 어느 운영 체제에서 돌려도 같게 끈다
+        // 관절 하나짜리 로봇이라 관절 각 보정(팔 여섯 관절의 값)은 없이 돈다
         .args([
             "--sim",
             &address,
             "--yes",
             "--no-collision",
             "--no-gamepad",
+            "--calibration",
+            "none",
             "--records",
         ])
         .arg(dir.join("records"))

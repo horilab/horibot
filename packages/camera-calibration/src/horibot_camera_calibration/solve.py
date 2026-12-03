@@ -11,7 +11,9 @@
 - 보드가 놓인 면 (desk): 보드는 책상에 누워 있고 책상은 베이스의 xy 평면이다. 그래서 보드 윗면의 높이(잰 보드 두께)와
   기울기 0을 조건으로 더한다 (Desk: 높이와 기울기의 어긋남을 그 표준 편차로 나눠 화소 어긋남과 같이 줄인다). 이 조건이
   없으면 J2·J3·J4의 영점 어긋남이 보드의 높이·기울기와 서로 바꿔치기가 되어, 읽은 각이 사진마다 0.1°쯤 흔들릴 때
-  영점이 0.2° 틀리게 풀린다 (가짜 사진, 자세 23개). 조건을 넣으면 그 몫이 준다 (simulate).
+  영점이 0.2° 틀리게 풀린다 (가짜 사진, 자세 23개). 조건을 넣으면 그 몫이 준다 (simulate). 조건은 soft_l1에 넣지 않고
+  두 제곱으로 센다: 넣으면 크게 어긋날 때 한 제곱으로 세져 약해지고, 모형에 빠진 몫을 보드가 기울어 떠안는다
+  (2026-12-02 둘째 판에서 J5가 덜 도는 몫을 떠안아 1.9° 기운 채 풀렸다, 0049).
 - 값의 흩어짐 (resampled): 야코비안에서 낸 표준 편차는 칸 모서리마다 어긋남이 따로 논다고 본 값이라, 사진 한 장의
   모서리가 같이 어긋날 때(그 사진에서 관절이 읽은 각과 조금 다르게 서 있을 때) 실제보다 2 ~ 3배 작게 나온다 (가짜
   사진). 그래서 사진을 다시 뽑아(같은 장수, 겹쳐 뽑기) 여러 번 풀어 영점 어긋남이 흩어진 폭도 낸다.
@@ -22,7 +24,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import cv2
@@ -79,18 +81,94 @@ class View:
     pixels: Mat
 
 
+@dataclass(frozen=True)
+class AngleModel:
+    """관절마다 각 보정의 꼴 (0049 결정 2): 실제 각 = 읽은 각 + δ + (s − 1)·u + a·sin u + b·(cos u − 1), u = 읽은 각 − 핀.
+
+    δ는 영점 어긋남(offset의 관절), s는 비(scale의 관절), a와 b는 한 바퀴 주기 항(harmonic의 관절)이다. 비와 주기 항은
+    핀 자리(u = 0)에서 0이라, 영점을 풀지 않는 J1·J5도 핀 자리의 각은 그대로다 (0049 결정 1). 관절 번호는 0부터다."""
+
+    pins: tuple[float, ...] = (0.0,) * 6  # 핀 자리 [rad] (로봇 설정의 pin_deg)
+    offset: tuple[int, ...] = FIT_JOINTS
+    scale: tuple[int, ...] = ()
+    harmonic: tuple[int, ...] = ()
+
+    def size(self) -> int:
+        return len(self.offset) + len(self.scale) + 2 * len(self.harmonic)
+
+    def names(self) -> list[str]:
+        """값마다 이름 (std의 열쇠): "J2 [°]", "J5 비", "J5 sin [°]", "J5 cos [°]"."""
+        return (
+            [f"J{j + 1} [°]" for j in self.offset]
+            + [f"J{j + 1} 비" for j in self.scale]
+            + [n for j in self.harmonic for n in (f"J{j + 1} sin [°]", f"J{j + 1} cos [°]")]
+        )
+
+    def actual(self, q: Mat, p: Mat) -> Mat:
+        """읽은 각 q (6,) [rad]에 값 p를 넣은 실제 각. p는 차례대로 δ, s − 1, (a, b)다."""
+        out = np.array(q, dtype=np.float64)
+        u = out - np.asarray(self.pins, dtype=np.float64)
+        k = 0
+        for j in self.offset:
+            out[j] += p[k]
+            k += 1
+        for j in self.scale:
+            out[j] += p[k] * u[j]
+            k += 1
+        for j in self.harmonic:
+            out[j] += p[k] * np.sin(u[j]) + p[k + 1] * (np.cos(u[j]) - 1.0)
+            k += 2
+        return out
+
+
 @dataclass
 class Solution:
     camera_in_link5: Mat
     board_in_base: Mat
-    delta: Mat  # (6,) [rad], 풀지 않은 관절은 0
+    delta: Mat  # (6,) [rad], 영점을 풀지 않은 관절은 0 (각 보정의 δ 몫)
     intrinsics: Intrinsics
     rms_px: float
     views: int
     points: int
     skipped: int = 0  # 쓰지 않은 사진 (모서리가 적거나 한 줄로만 보인다)
-    # 값마다 표준 편차: "X t [mm]", "X r [°]", "Z t [mm]", "Z r [°]", "J2 [°]" …
+    # 값마다 표준 편차: "X t [mm]", "X r [°]", "Z t [mm]", "Z r [°]", "J2 [°]", "J5 비" …
     std: dict[str, float] = field(default_factory=dict)
+    angles: AngleModel = field(default_factory=AngleModel)
+    angle_params: Mat = field(default_factory=lambda: np.zeros(0))  # angles.actual의 p
+
+    def actual(self, q: Mat) -> Mat:
+        """읽은 각 [rad]에서 이 풀이의 각 보정을 넣은 실제 각."""
+        if self.angle_params.size == 0:
+            return np.asarray(q, dtype=np.float64) + self.delta
+        return self.angles.actual(q, self.angle_params)
+
+    def scale(self) -> Mat:
+        """관절마다 비 s (6,): 풀지 않은 관절은 1."""
+        out = np.ones(6)
+        k = len(self.angles.offset)
+        for j in self.angles.scale:
+            out[j] = 1.0 + float(self.angle_params[k])
+            k += 1
+        return out
+
+
+def _loss(squared: int) -> Callable[[Mat], Mat]:
+    """화소 어긋남에는 soft_l1, 끝의 squared개(보드 면 조건)는 두 제곱 그대로인 손실. scipy least_squares의 꼴: z는
+    (어긋남 / f_scale)²이고 (값, 1차 미분, 2차 미분)을 낸다."""
+
+    def loss(z: Mat) -> Mat:
+        rho = np.empty((3, z.size))
+        t = 1.0 + z
+        rho[0] = 2.0 * (np.sqrt(t) - 1.0)
+        rho[1] = 1.0 / np.sqrt(t)
+        rho[2] = -0.5 * t**-1.5
+        if squared:
+            rho[0, -squared:] = z[-squared:]
+            rho[1, -squared:] = 1.0
+            rho[2, -squared:] = 0.0
+        return rho
+
+    return loss
 
 
 def _pose(params: Mat) -> Mat:
@@ -181,17 +259,20 @@ def resampled(
     fit_joints: Sequence[int] = FIT_JOINTS,
     rounds: int = 20,
     seed: int = 0,
+    angles: AngleModel | None = None,
 ) -> Mat:
-    """사진을 다시 뽑아(겹쳐 뽑기) rounds번 푼 영점 어긋남의 표준 편차 (6,) [rad]. 처음 값은 solution이다."""
+    """사진을 다시 뽑아(겹쳐 뽑기) rounds번 푼 각 보정 값의 표준 편차 (angles.size(),) [rad, 비는 그대로]. angles가
+    없으면 fit_joints의 영점만 풀고 (6,)의 영점 어긋남 표준 편차를 낸다. 처음 값은 solution이다."""
     used = [v for v in views if usable(board, v)]
     rng = np.random.default_rng(seed)
     start = (solution.camera_in_link5, solution.board_in_base)
     found = []
     for _ in range(rounds):
         pick = [used[i] for i in rng.integers(0, len(used), len(used))]
-        found.append(
-            solve(model, board, pick, intrinsics, fit_joints, start=start, desk=desk).delta
+        sol = solve(
+            model, board, pick, intrinsics, fit_joints, start=start, desk=desk, angles=angles
         )
+        found.append(sol.delta if angles is None else sol.angle_params)
     return np.std(np.array(found), axis=0)
 
 
@@ -204,27 +285,29 @@ def solve(
     fit_intrinsics: bool = False,
     start: tuple[Mat, Mat] | None = None,
     desk: Desk | None = None,
+    angles: AngleModel | None = None,
 ) -> Solution:
-    """사진을 한꺼번에 푼다. start는 처음 값 (X, Z)이고, 없으면 OpenCV로 낸다. desk는 보드가 누운 면의 조건이다."""
+    """사진을 한꺼번에 푼다. start는 처음 값 (X, Z)이고, 없으면 OpenCV로 낸다. desk는 보드가 누운 면의 조건이다.
+    angles는 관절마다 각 보정의 꼴이고, 없으면 fit_joints의 영점만 푼다."""
     used = [v for v in views if usable(board, v)]
     X0, Z0 = start if start is not None else initial(model, board, used, intrinsics)
-    fit_joints = tuple(fit_joints)
+    angles = angles if angles is not None else AngleModel(offset=tuple(fit_joints))
+    n_ang = angles.size()
     corners = board.corners()
     k0 = np.array([intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy])
 
     def unpack(x: Mat) -> tuple[Mat, Mat, Mat, Mat]:
         X, Z = _pose(x[0:6]), _pose(x[6:12])
-        delta = np.zeros(6)
-        delta[list(fit_joints)] = x[12 : 12 + len(fit_joints)]
-        k = x[12 + len(fit_joints) :] if fit_intrinsics else k0
+        p = x[12 : 12 + n_ang]
+        k = x[12 + n_ang :] if fit_intrinsics else k0
         K = np.array([[k[0], 0.0, k[2]], [0.0, k[1], k[3]], [0.0, 0.0, 1.0]])
-        return X, Z, delta, K
+        return X, Z, p, K
 
     def residual(x: Mat) -> Mat:
-        X, Z, delta, K = unpack(x)
+        X, Z, ang, K = unpack(x)
         out = []
         for v in used:
-            camera = model.link5(v.q, delta) @ X
+            camera = model.link5(angles.actual(v.q, ang)) @ X
             to_camera = np.linalg.inv(camera) @ Z
             p = corners[v.ids] @ to_camera[:3, :3].T + to_camera[:3, 3]
             uv = p[:, :2] / p[:, 2:3]
@@ -243,13 +326,19 @@ def solve(
             )
         return np.concatenate(out)
 
-    x0 = np.concatenate(
-        [_params(X0), _params(Z0), np.zeros(len(fit_joints)), k0 if fit_intrinsics else []]
-    )
+    x0 = np.concatenate([_params(X0), _params(Z0), np.zeros(n_ang), k0 if fit_intrinsics else []])
     result = least_squares(
-        residual, x0, method="trf", x_scale="jac", loss="soft_l1", f_scale=LOSS_SCALE_PX
+        residual,
+        x0,
+        method="trf",
+        x_scale="jac",
+        # scipy는 손실 함수도 받는데 타입 정의에는 이름(str)만 있다
+        loss=_loss(3 if desk is not None else 0),  # pyright: ignore[reportArgumentType]
+        f_scale=LOSS_SCALE_PX,
     )
-    X, Z, delta, K = unpack(result.x)
+    X, Z, p, K = unpack(result.x)
+    delta = np.zeros(6)
+    delta[list(angles.offset)] = p[: len(angles.offset)]
     r = result.fun
     m, n = len(r), len(result.x)
     pixel_terms = r[:-3] if desk is not None else r
@@ -264,8 +353,9 @@ def solve(
             std["X t [mm]"] = float(np.linalg.norm(sd[3:6]) * 1e3)
             std["Z r [°]"] = float(np.degrees(np.linalg.norm(sd[6:9])))
             std["Z t [mm]"] = float(np.linalg.norm(sd[9:12]) * 1e3)
-            for i, j in enumerate(fit_joints):
-                std[f"J{j + 1} [°]"] = float(np.degrees(sd[12 + i]))
+            for i, name in enumerate(angles.names()):
+                value = sd[12 + i]
+                std[name] = float(value if name.endswith("비") else np.degrees(value))
         except np.linalg.LinAlgError:
             pass
     fitted = (
@@ -283,4 +373,6 @@ def solve(
         points=len(pixel_terms) // 2,
         skipped=len(views) - len(used),
         std=std,
+        angles=angles,
+        angle_params=np.array(p, dtype=np.float64),
     )

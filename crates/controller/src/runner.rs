@@ -99,6 +99,9 @@ struct ScriptFile {
     speed_percent: Option<f64>,
     start: Option<PoseFile>,
     start_tolerance_deg: Option<f64>,
+    /// 각을 적은 움직이기가 모두 서보 각이다 (단계마다 `servo = true`와 같다): 관절 각 보정을 넣기 전에 실물에서
+    /// 맞춘 순서가 서보를 전과 같은 각으로 보낸다 (0049의 5)
+    servo: Option<bool>,
     #[serde(default)]
     steps: Vec<StepFile>,
 }
@@ -125,6 +128,9 @@ struct StepFile {
     hot_return: Option<bool>,
     trial: Option<Vec<String>>,
     jog: Option<bool>,
+    /// 이 움직이기의 각은 서보 각이다 (실물에서 가르친 자세, 0049의 5): 관절 각 보정으로 실제 관절 각으로 바꾼다.
+    /// 여섯 관절을 다 적는다
+    servo: Option<bool>,
 }
 
 /// 단계 하나.
@@ -366,6 +372,13 @@ impl Script {
                     problems.push(format!("{at}: hot_return은 한 단계에만 적는다"));
                 }
             }
+            if let Some(flag) = step.servo {
+                if step.move_to.is_none() {
+                    problems.push(format!("{at}: servo는 move 단계에만 적는다"));
+                } else if !flag {
+                    problems.push(format!("{at}: servo는 true만 적는다"));
+                }
+            }
             if let Some(percent) = step.speed_percent {
                 if step.move_to.is_none() {
                     problems.push(format!("{at}: speed_percent는 move 단계에만 적는다"));
@@ -378,7 +391,32 @@ impl Script {
             if let Some(text) = &step.pause {
                 steps.push(Step::Pause(text.clone()));
             } else if let Some(pose) = &step.move_to {
-                let targets = resolve(pose, &joints, settings, &at, &mut problems);
+                let mut targets = resolve(pose, &joints, settings, &at, &mut problems);
+                let servo_angles = step.servo == Some(true)
+                    || (file.servo == Some(true) && matches!(pose, PoseFile::Angles(_)));
+                if servo_angles {
+                    // 서보 각 → 실제 관절 각: 버팀 토크에 여섯 관절이 다 있어야 한다
+                    let mut q = [f64::NAN; 6];
+                    for &(index, angle) in &targets {
+                        if let Some(k) = JOINT_NAMES.iter().position(|n| *n == joints[index].name) {
+                            q[k] = angle;
+                        }
+                    }
+                    if q.iter().any(|v| v.is_nan()) || joints.len() != JOINT_NAMES.len() {
+                        problems.push(format!(
+                            "{at}: servo = true는 여섯 관절을 다 적는 움직이기에만 쓴다"
+                        ));
+                    } else {
+                        let actual = settings.correction.actual(&settings.design(), &q, None);
+                        for (index, angle) in &mut targets {
+                            if let Some(k) =
+                                JOINT_NAMES.iter().position(|n| *n == joints[*index].name)
+                            {
+                                *angle = actual[k];
+                            }
+                        }
+                    }
+                }
                 let percent = step.speed_percent.unwrap_or(speed);
                 steps.push(Step::Move {
                     targets,

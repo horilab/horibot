@@ -16,6 +16,8 @@ use std::f64::consts::PI;
 
 use sha2::{Digest, Sha256};
 
+pub mod statics;
+
 /// 글의 짧은 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리. 로봇 모델, 설치 설정의 지문이 이 꼴이다 (0044의 4,
 /// 0047의 7).
 pub fn short_hash(text: &str) -> String {
@@ -114,12 +116,23 @@ pub fn rotation(q: [f64; 4]) -> Option<Mat3> {
 pub struct Kinematics {
     /// 관절마다 부모 좌표계에서 본 원점 [m]
     origins: [Vec3; 6],
+    /// 관절마다 축의 작은 기울기: 부모 좌표계에서 본 회전 벡터 [rad] (보정 결과, 0049의 5). 관절의 원점으로 옮긴
+    /// 뒤 이만큼 돌리고 관절 축으로 돈다: 그 링크부터 끝까지가 같이 기운다. 설계 값은 모두 0이다
+    tilts: [Vec3; 6],
+    /// `tilts`의 회전 (기울기가 없으면 단위 행렬)
+    tilt_rotations: [Mat3; 6],
     /// 플랜지: J6 좌표계에서 본 회전과 위치 [m]
     flange_rotation: Mat3,
     flange_position: Vec3,
     /// 지금 단 도구의 끝점(TCP): 플랜지 좌표계에서 본 위치 [m] (0044의 4: 로봇 모델 한 곳). 없으면 플랜지다
     tool: Vec3,
 }
+
+/// 축 기울기가 이보다 크면 받지 않는다 [rad]: 단위를 잘못 적은 값을 막는다 (보정은 0.3° 안팎)
+const MAX_TILT: f64 = 0.05;
+/// 기운 모형의 IK를 다듬는 뉴턴 걸음의 수와 멈추는 차 (자리 [m], 방향 [rad])
+const REFINE_ROUNDS: usize = 20;
+const REFINE_TOLERANCE: f64 = 1e-12;
 
 impl Kinematics {
     /// 축 배치와 원점이 이 IK가 푸는 꼴인지 보고 만든다.
@@ -145,6 +158,8 @@ impl Kinematics {
         }
         Ok(Self {
             origins,
+            tilts: [[0.0; 3]; 6],
+            tilt_rotations: [IDENTITY; 6],
             flange_rotation,
             flange_position,
             tool: [0.0; 3],
@@ -157,6 +172,57 @@ impl Kinematics {
         self
     }
 
+    /// 관절마다 축의 작은 기울기(부모 좌표계에서 본 회전 벡터 [rad], 보정 결과)를 단다. 관절 축에 나란한 성분은
+    /// 관절 각과 같아 받지 않는다.
+    pub fn with_tilts(mut self, tilts: [Vec3; 6]) -> Result<Self, String> {
+        for (k, (tilt, axis)) in tilts.iter().zip(AXES).enumerate() {
+            if !tilt.iter().all(|v| v.is_finite()) {
+                return Err(format!("J{}의 축 기울기에 수가 아닌 값이 있다", k + 1));
+            }
+            if dot(*tilt, axis).abs() > EPS {
+                return Err(format!(
+                    "J{}의 축 기울기는 축에 수직이어야 한다 (나란한 몫은 영점이다): {tilt:?}",
+                    k + 1
+                ));
+            }
+            if dot(*tilt, *tilt).sqrt() > MAX_TILT {
+                return Err(format!(
+                    "J{}의 축 기울기가 {:.2}°를 넘는다: {tilt:?} rad",
+                    k + 1,
+                    MAX_TILT.to_degrees()
+                ));
+            }
+        }
+        self.tilts = tilts;
+        self.tilt_rotations = tilts.map(|tilt| {
+            let angle = dot(tilt, tilt).sqrt();
+            if angle < 1e-15 {
+                IDENTITY
+            } else {
+                rot(tilt.map(|v| v / angle), angle)
+            }
+        });
+        Ok(self)
+    }
+
+    /// 관절마다 축의 기울기 (부모 좌표계에서 본 회전 벡터 [rad]).
+    pub fn tilts(&self) -> [Vec3; 6] {
+        self.tilts
+    }
+
+    /// 축 기울기를 뺀 설계 기구학 (관절 각 보정의 버팀 토크를 셈한다, 0049의 5).
+    pub fn untilted(&self) -> Self {
+        Self {
+            tilts: [[0.0; 3]; 6],
+            tilt_rotations: [IDENTITY; 6],
+            ..self.clone()
+        }
+    }
+
+    fn tilted(&self) -> bool {
+        self.tilts.iter().flatten().any(|v| *v != 0.0)
+    }
+
     /// 도구 끝점 (플랜지 좌표계에서 본 위치 [m]).
     pub fn tool(&self) -> Vec3 {
         self.tool
@@ -167,14 +233,26 @@ impl Kinematics {
     /// 값이면 어디서 계산해도 같다. 보정이 들어오면 원점이 바뀌어 지문도 바뀐다. 로봇 모듈이 같은 기구학 크레이트로
     /// 견준다 (0046의 5).
     pub fn fingerprint(&self) -> String {
-        let model = (
-            &self.origins,
-            &self.flange_rotation,
-            &self.flange_position,
-            &self.tool,
-        );
-        let text = serde_json::to_string(&model).unwrap_or_default();
-        short_hash(&text)
+        let text = if self.tilted() {
+            // 축 기울기는 기울었을 때만 넣는다: 설계 모형의 지문이 그대로 남는다
+            let model = (
+                &self.origins,
+                &self.flange_rotation,
+                &self.flange_position,
+                &self.tool,
+                &self.tilts,
+            );
+            serde_json::to_string(&model)
+        } else {
+            let model = (
+                &self.origins,
+                &self.flange_rotation,
+                &self.flange_position,
+                &self.tool,
+            );
+            serde_json::to_string(&model)
+        };
+        short_hash(&text.unwrap_or_default())
     }
 
     /// 도구 끝점의 자세: 회전은 플랜지와 같고, 위치는 도구 끝점이다.
@@ -257,9 +335,12 @@ impl Kinematics {
             rotation: IDENTITY,
             position: [0.0; 3],
         }; 6];
-        for (k, ((origin, axis), angle)) in self.origins.iter().zip(AXES).zip(q).enumerate() {
-            position = add(position, mat_vec(&rotation, origin));
-            rotation = mat_mul(&rotation, &rot(axis, *angle));
+        for k in 0..6 {
+            position = add(position, mat_vec(&rotation, &self.origins[k]));
+            rotation = mat_mul(
+                &mat_mul(&rotation, &self.tilt_rotations[k]),
+                &rot(AXES[k], q[k]),
+            );
             out[k] = Pose { rotation, position };
         }
         out
@@ -267,21 +348,64 @@ impl Kinematics {
 
     /// 정기구학: 관절 각에서의 플랜지 자세.
     pub fn forward(&self, q: &[f64; 6]) -> Pose {
-        let mut rotation = IDENTITY;
-        let mut position = [0.0; 3];
-        for ((origin, axis), angle) in self.origins.iter().zip(AXES).zip(q) {
-            position = add(position, mat_vec(&rotation, origin));
-            rotation = mat_mul(&rotation, &rot(axis, *angle));
-        }
+        let last = self.link_frames(q)[5];
         Pose {
-            position: add(position, mat_vec(&rotation, &self.flange_position)),
-            rotation: mat_mul(&rotation, &self.flange_rotation),
+            position: add(
+                last.position,
+                mat_vec(&last.rotation, &self.flange_position),
+            ),
+            rotation: mat_mul(&last.rotation, &self.flange_rotation),
         }
     }
 
     /// 역기구학: 플랜지 자세에 맞는 관절 각을 모두 낸다 (-π~π). 닿지 않으면 비어 있다. 손목 특이 자세(J5 = 0,
-    /// π)에서는 J6를 0으로 둔 해 하나씩만 낸다.
+    /// π)에서는 J6를 0으로 둔 해 하나씩만 낸다. 축이 기운 모형(보정 결과)은 설계 모형의 닫힌 해에서 시작해 뉴턴
+    /// 걸음으로 다듬고, 다듬어지지 않은 해는 뺀다.
     pub fn inverse(&self, target: &Pose) -> Vec<[f64; 6]> {
+        let seeds = self.untilted().closed_form(target);
+        if !self.tilted() {
+            return seeds;
+        }
+        let mut solutions: Vec<[f64; 6]> = Vec::new();
+        for seed in seeds {
+            let Some(solution) = self.refine(target, seed) else {
+                continue;
+            };
+            let duplicate = solutions.iter().any(|known| {
+                known
+                    .iter()
+                    .zip(&solution)
+                    .all(|(a, b)| wrap(a - b).abs() < 1e-7)
+            });
+            if !duplicate {
+                solutions.push(solution);
+            }
+        }
+        solutions
+    }
+
+    /// 설계 모형의 닫힌 해에서 기운 모형의 해로 뉴턴 걸음을 간다. 닿지 않으면 없다.
+    fn refine(&self, target: &Pose, seed: [f64; 6]) -> Option<[f64; 6]> {
+        let mut q = seed;
+        for _ in 0..REFINE_ROUNDS {
+            let now = self.forward(&q);
+            let shift = sub(target.position, now.position);
+            let (axis, angle) = axis_angle(&mat_mul(&target.rotation, &transpose(&now.rotation)));
+            let turn = axis.map(|v| v * angle);
+            let error = [shift[0], shift[1], shift[2], turn[0], turn[1], turn[2]];
+            if error.iter().all(|e| e.abs() < REFINE_TOLERANCE) {
+                return Some(q.map(wrap));
+            }
+            let step = solve6(self.jacobian(&q), error)?;
+            for k in 0..6 {
+                q[k] += step[k];
+            }
+        }
+        None
+    }
+
+    /// 설계 모형(축 기울기 없음)의 닫힌 해.
+    fn closed_form(&self, target: &Pose) -> Vec<[f64; 6]> {
         let o = &self.origins;
         // J6 좌표계의 회전과 원점
         let r06 = mat_mul(&target.rotation, &transpose(&self.flange_rotation));
@@ -364,6 +488,7 @@ impl Kinematics {
         let mut points = [[0.0; 3]; 6];
         for i in 0..6 {
             position = add(position, mat_vec(&rotation, &self.origins[i]));
+            rotation = mat_mul(&rotation, &self.tilt_rotations[i]);
             axes[i] = mat_vec(&rotation, &AXES[i]);
             points[i] = position;
             rotation = mat_mul(&rotation, &rot(AXES[i], q[i]));
@@ -897,5 +1022,121 @@ mod tests {
         axes[4] = X;
         let message = Kinematics::new([[0.0; 3]; 6], axes, IDENTITY, [0.0; 3]).unwrap_err();
         assert!(message.contains("J5의 축"), "{message}");
+    }
+
+    /// 보정 결과의 J4 축 기울기 (2026-12-04: x, z 둘레 −0.109°, +0.274°)
+    fn tilted_arm() -> Kinematics {
+        let mut tilts = [[0.0; 3]; 6];
+        tilts[3] = [(-0.109f64).to_radians(), 0.0, 0.274f64.to_radians()];
+        arm().with_tilts(tilts).unwrap()
+    }
+
+    /// 축 기울기: 기운 링크부터 끝까지가 같이 돌고, 설계 모형의 지문은 그대로이며, 기울면 지문이 바뀐다. 나란한
+    /// 성분이나 너무 큰 값은 받지 않는다.
+    #[test]
+    fn tilted_axes_turn_the_links_after_them() {
+        let (plain, tilted) = (arm(), tilted_arm());
+        assert_eq!(
+            plain
+                .clone()
+                .with_tilts([[0.0; 3]; 6])
+                .unwrap()
+                .fingerprint(),
+            plain.fingerprint()
+        );
+        assert_ne!(tilted.fingerprint(), plain.fingerprint());
+        assert_eq!(tilted.untilted().fingerprint(), plain.fingerprint());
+        let q = [0.3, 0.4, 1.2, 0.5, 1.1, 0.2];
+        let (a, b) = (plain.link_frames(&q), tilted.link_frames(&q));
+        for k in 0..3 {
+            assert!(same_pose(&a[k], &b[k]), "링크 {}", k + 1);
+        }
+        // 링크 4의 원점은 그대로이고 방향만 기울었다
+        assert!((0..3).all(|i| (a[3].position[i] - b[3].position[i]).abs() < 1e-15));
+        let (_, angle) = axis_angle(&mat_mul(&transpose(&a[3].rotation), &b[3].rotation));
+        assert!(
+            (angle - 0.2949f64.to_radians()).abs() < 1e-4,
+            "{}",
+            angle.to_degrees()
+        );
+        let mut along = [[0.0; 3]; 6];
+        along[3] = [0.0, 0.001, 0.0];
+        assert!(arm().with_tilts(along).unwrap_err().contains("수직"));
+        let mut big = [[0.0; 3]; 6];
+        big[3] = [0.1, 0.0, 0.0];
+        assert!(arm().with_tilts(big).unwrap_err().contains("넘는다"));
+    }
+
+    /// 기운 모형의 IK: 해마다 그 자세에 닿고(1e-12 m), 처음 자세가 해 가운데 있다. 야코비안은 수치 미분과 같다.
+    #[test]
+    fn tilted_inverse_reaches_the_pose() {
+        let kinematics = tilted_arm();
+        for q in [
+            [0.3, 0.4, 1.2, 0.5, 1.1, 0.2],
+            [-1.0, -0.3, 1.9, 2.6, 1.5, 0.0],
+            [2.0, 0.9, 0.5, 3.0, -1.2, -2.5],
+        ] {
+            let target = kinematics.forward(&q);
+            let solutions = kinematics.inverse(&target);
+            assert!(!solutions.is_empty(), "{q:?}");
+            for s in &solutions {
+                let pose = kinematics.forward(s);
+                assert!(
+                    (0..3).all(|i| (pose.position[i] - target.position[i]).abs() < 1e-10),
+                    "{q:?} → {s:?}"
+                );
+                let (_, angle) = axis_angle(&mat_mul(&transpose(&pose.rotation), &target.rotation));
+                assert!(angle < 1e-9, "{q:?} → {s:?}");
+            }
+            assert!(
+                solutions
+                    .iter()
+                    .any(|s| s.iter().zip(&q).all(|(a, b)| wrap(a - b).abs() < 1e-8)),
+                "{q:?}: {solutions:?}"
+            );
+            let j = kinematics.jacobian(&q);
+            let h = 1e-7;
+            for k in 0..6 {
+                let mut moved = q;
+                moved[k] += h;
+                let (p0, p1) = (kinematics.forward(&q), kinematics.forward(&moved));
+                for (row, column) in j.iter().enumerate().take(3) {
+                    let numeric = (p1.position[row] - p0.position[row]) / h;
+                    assert!((numeric - column[k]).abs() < 1e-6, "J{} 행 {row}", k + 1);
+                }
+            }
+        }
+    }
+
+    /// 버팀 토크: 링크 2에 단 1 kg이 J2에서 x로 0.2 m 떨어지면 J2는 1 × 9.81 × 0.2를 y 둘레로 버틴다. J1(z 축)은
+    /// 중력을 버티지 않고, 든 짐은 링크 6과 같이 더해진다. 축 기울기는 보지 않는다.
+    #[test]
+    fn holding_torques_follow_the_lever() {
+        use crate::statics::{Masses, Payload};
+        let mut center = [[0.0; 3]; 6];
+        center[1] = [0.2, 0.0, 0.0];
+        let mut mass = [0.0; 6];
+        mass[1] = 1.0;
+        let masses = Masses::new(9.81, mass, center).unwrap();
+        let q = [0.4, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let tau = masses.holding_torques(&arm(), &q, None);
+        // 힘 (0, 0, −9.81)이 x 0.2 m에 걸리면 y 둘레 모멘트 r × F = +1.962이고, 버티는 토크는 그 반대다
+        assert!((tau[1] + 1.962).abs() < 1e-12, "{tau:?}");
+        assert!(tau[0].abs() < 1e-12 && tau[2].abs() < 1e-12, "{tau:?}");
+        // J2를 90° 세우면(무게 중심이 J2 바로 위) 버틸 것이 없다
+        let up = masses.holding_torques(&arm(), &[0.0, -PI / 2.0, 0.0, 0.0, 0.0, 0.0], None);
+        assert!(up[1].abs() < 1e-12, "{up:?}");
+        let payload = Payload {
+            mass: 0.1,
+            center: [0.0, 0.05, 0.0],
+        };
+        let with = masses.holding_torques(&arm(), &[0.0, 0.5, 0.3, 0.2, 0.0, 0.0], Some(payload));
+        let without = masses.holding_torques(&arm(), &[0.0, 0.5, 0.3, 0.2, 0.0, 0.0], None);
+        assert!((with[1] - without[1]).abs() > 0.01);
+        assert_eq!(
+            masses.holding_torques(&tilted_arm(), &q, None),
+            masses.holding_torques(&arm(), &q, None)
+        );
+        assert!(Masses::new(9.81, [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0], center).is_err());
     }
 }

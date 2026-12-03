@@ -74,7 +74,10 @@ LENS = {"fx": 649.747, "fy": 648.100, "cx": 632.671, "cy": 359.595}
 LENS_COEFFS = (-0.052516, 0.059577, -0.000246, 0.000545, -0.019824)
 # 그리퍼가 가리는 화면 왼쪽의 끝 [화소] (잰 값, 위 가림)과 트인 창의 여유 [화소]. 여유는 설계 모형이 보드 모서리의
 # 화소를 틀리게 맞힌 크기(첫 판 24자세에서 가운데 17, 가장 큰 36)의 1.5배쯤이다: 영점과 카메라 기울기가 틀린 몫이다
-OCCLUDED_PX = 654.0
+# 새 받침(2026-12-03, 카메라 자리 ③)의 가림 끝은 설계 형상의 광선(J6 0°, 손가락 닫음)으로 본 가장 큰 값 452화소다
+# (위아래 끝은 308). 받침을 단 뒤 ±5° 판의 사진(2026-12-03)으로 재니 몸통 끝 307, 손가락 끝 440화소쯤이라 설계 값이
+# 12화소 넉넉해 그대로 둔다 (옛 받침에서는 설계 642 ~ 644, 실측 654로 설계가 10화소 작게 봤다)
+OCCLUDED_PX = 452.0
 WINDOW_MARGIN_PX = 60.0
 # 트인 창 (x0, y0, x1, y1) [화소]: 보드 무늬의 네 귀가 다 이 안에 들어야 한다
 WINDOW = (
@@ -85,7 +88,7 @@ WINDOW = (
 )
 # 보드 가운데를 겨누는 화소 (차례대로 해 보고 처음 되는 것을 쓴다): 트인 곳(가림 끝 ~ 화면 오른쪽 끝)의 가운데, 그리고
 # 그 둘레. 가운데로는 팔이 닿지 않거나 보드가 창을 벗어나는 방향 몇이 둘레로 겨누면 된다
-AIM_PX = ((967.0, 360.0), (900.0, 360.0), (967.0, 280.0), (967.0, 440.0), (1040.0, 360.0))
+AIM_PX = ((866.0, 360.0), (800.0, 360.0), (866.0, 280.0), (866.0, 440.0), (940.0, 360.0))
 # 보드 면에서 올려본 각 [°] (곧게 내려다보는 90°는 따로 한 방향)
 ELEVATIONS = (75, 65, 50, 40)
 # 자세를 찾을 때의 시작 각 [°] (J1 ~ J5, J6은 0°): 홈 자세와 같은 팔 모양(J3 +, J5 +)만. 카메라는 J6 앞에 있어 J6은
@@ -95,6 +98,29 @@ AIM_SEEDS = tuple(
 )
 # 풀이를 볼 젠가의 미는 자세 (studies/jenga.py의 대표 동작): (층, 자리, 미는 쪽)
 CHECK_PUSHES = ((4, 0, -1), (5, -1, -1), (9, 0, 1), (14, 1, 1))
+# 관절마다 혼자 돌리기 (0049 결정 3): (이름표, 돌리는 관절(0부터), 기준 자세 [°] J1 ~ J6). 기준 자세는 새 받침의 트인
+# 창에 보드가 들고 그 관절을 넓게 돌릴 수 있는 자리로 골랐다 (2026-12-03 탐색: J1 ~ J3을 5° 격자로, 설치 설정의 벽
+# (J1 축 뒤 211 mm)에서 링크 원점과 카메라가 60 mm 넘게 떨어진 자세만. plan()의 부딪힘 검사에는 벽이 없다).
+# - J1, J4, J5 ①: ±5° 판의 기준 자세 (J4·J5가 2026-12-02 헐거움 판과 같다).
+# - J2·J3: 편 팔(J3 20°)과 접은 팔(J3 110°). 팔 무게가 J2·J3에 거는 몫이 달라, 휨이 있으면 두 비가 다르다.
+# - J5 ②: 이음매가 무게로 비틀리면 비의 어긋남은 J5를 돌릴 때 J5에 걸리는 무게 토크가 바뀌는 빠르기(dτ/dθ5)를 따른다
+#   (어긋남 = −(dτ/dθ5)/k). ①은 +0.0018 N·m/°다. 보드가 책상에 있어 부호가 반대인 자세는 없다 (J4 15°, J5 9각,
+#   J1 ~ J3 5° 격자로 찾았다). 그래서 ②는 그 빠르기가 ①의 22%인 자세(J5 −60° 둘레)다: 비틀림이면 ②의 비가 1에 가깝고,
+#   센서 몫이면 J5 각에 따른 꼴로 정해진다. 둘을 더 가르는 것은 여러 방향 사진 사이의 무게 토크 차이다 (0049 결정 2의
+#   무게에 비례해 휘는 몫).
+PM5_BASE = (20.0, -10.0, 105.0, 150.86, 87.36, 0.0)
+SWEEP_BASES: tuple[tuple[str, int, tuple[float, ...]], ...] = (
+    ("돌리기 J1", 0, PM5_BASE),
+    ("돌리기 J2 편 팔", 1, (35.0, -10.0, 20.0, 225.0, 87.36, 0.0)),
+    ("돌리기 J3 편 팔", 2, (35.0, -10.0, 20.0, 225.0, 87.36, 0.0)),
+    ("돌리기 J2 접은 팔", 1, (20.0, -20.0, 110.0, 150.0, 87.36, 0.0)),
+    ("돌리기 J3 접은 팔", 2, (20.0, -20.0, 110.0, 150.0, 87.36, 0.0)),
+    ("돌리기 J4", 3, PM5_BASE),
+    ("돌리기 J5 ①", 4, PM5_BASE),
+    ("돌리기 J5 ②", 4, (-40.0, 60.0, 35.0, 75.0, -60.0, 0.0)),
+)
+SWEEP_STEP = 2.5  # 혼자 돌리기의 걸음 [°]
+SWEEP_MAX = 30.0  # 기준에서 한쪽으로 이만큼까지만 돌린다 [°]
 
 
 def views(distances: tuple[float, ...]) -> list[tuple[str, np.ndarray]]:
@@ -189,6 +215,43 @@ def in_window(px: np.ndarray, depth: np.ndarray) -> bool:
     )
 
 
+def sweep_angles(
+    robot: Robot, X: np.ndarray, scene: pk.Scene, outer: np.ndarray, base: np.ndarray, j: int
+) -> list[float]:
+    """기준 자세 base [rad]에서 관절 j를 SWEEP_STEP씩 양쪽으로 돌려, 보드 네 귀가 트인 창에 남고 부딪히지 않으며 관절
+    범위 안인 데까지 (SWEEP_MAX 안): 찍을 각 [rad], 오르는 차례."""
+    lo_lim, hi_lim = robot.lower[j], robot.upper[j]
+    found = [float(base[j])]
+    for sign in (-1.0, 1.0):
+        k = 1
+        while k * SWEEP_STEP <= SWEEP_MAX + 1e-9:
+            q = base.copy()
+            q[j] = base[j] + sign * math.radians(k * SWEEP_STEP)
+            if not lo_lim <= q[j] <= hi_lim:
+                break
+            px, depth = pixels(robot, X, q, outer)
+            if not in_window(px, depth) or pk.collisions(pk.hits(scene, q)):
+                break
+            found.append(float(q[j]))
+            k += 1
+    return sorted(found)
+
+
+def sweeps(robot: Robot, X: np.ndarray, scene: pk.Scene, outer: np.ndarray) -> list[dict]:
+    """혼자 돌리기 (SWEEP_BASES): 기준 자세에서 보드가 창에 들지 않거나 부딪히면 멈춘다. 찍을 각이 셋보다 적으면 뺀다."""
+    out = []
+    for label, j, base_deg in SWEEP_BASES:
+        base = np.radians(np.asarray(base_deg, dtype=np.float64))
+        px, depth = pixels(robot, X, base, outer)
+        if not in_window(px, depth) or pk.collisions(pk.hits(scene, base)):
+            raise RuntimeError(f"{label}: 기준 자세에서 보드가 트인 창에 없거나 부딪힌다")
+        angles = sweep_angles(robot, X, scene, outer, base, j)
+        if len(angles) < 3:
+            continue
+        out.append({"label": label, "joint": j, "base_rad": base.tolist(), "angles_rad": angles})
+    return out
+
+
 def plan(distances: tuple[float, ...] = DISTANCES) -> dict:
     c = ua.Concept()
     # 손가락은 닫은 채 돈다 (가림과 상관없어 그리퍼를 켜지 않는다). 길은 로봇 모듈이 어느 폭이든 비켜 찾는다
@@ -272,6 +335,7 @@ def plan(distances: tuple[float, ...] = DISTANCES) -> dict:
         },
         "poses": poses,
         "missed": missed,
+        "sweeps": sweeps(robot, X, scene, outer),
         "check_poses": checks,
     }
 
@@ -317,6 +381,7 @@ def write_plan(body: dict) -> None:
 SCRIPTS = REPO_ROOT / "data" / "scripts" / "calibration"
 SCRIPT_FILE = SCRIPTS / "wrist-d405.toml"
 PATHS_FILE = SCRIPTS / "paths.json"
+SWEEPS_FILE = SCRIPTS / "sweeps.json"  # 혼자 돌리기 (plan의 sweeps): script가 찾은 길과 같이 읽는다
 SCENE_FILE = REPO_ROOT / "build" / "scenes" / "calibration.json"
 QUERIES_FILE = REPO_ROOT / "build" / "paths" / "calibration.json"
 MODEL_FILE = REPO_ROOT / "build" / "robot-model.json"
@@ -338,6 +403,33 @@ START_PAUSE = "보드를 놓았고 D405 화면 보기와 지켜보기를 띄웠�
 PHOTO = "# 사진: "  # 사진을 고를 버티기 단계의 주석 머리 (풀이가 실행 기록의 순서에서 읽는다)
 FIRST_PATH = "쉬는 자세 → 홈"
 BOARD_BACK = "보드 → 홈"
+SWEEP = "돌리기"  # 혼자 돌리기의 기준 자세 이름표 앞머리 (0049 결정 3)
+SWEEP_JOIN = " + "  # 기준 자세가 같은 돌리기를 한 자리의 이름표로 묶는 사이
+
+
+def sweep_steps(sweep: dict[str, Any]) -> list[tuple[np.ndarray, str | None]]:
+    """혼자 돌리기 하나의 움직임 (기준 자세에서 시작해 기준 자세로 끝난다): (관절 각 [rad], 사진 이름표 또는 None).
+
+    관절 하나를 가장 낮은 각으로 내린 뒤 한 걸음씩 올라가며 찍고(위로), 가장 높은 각에서 한 걸음씩 내려오며 찍는다
+    (아래로). 가운데 각은 두 방향에서 다가가 찍혀, 헐거움 몫을 따로 본다. 가장 낮은 각은 내려올 때만, 가장 높은 각은
+    올라갈 때만 찍는다 (반대 방향에서 막 와서 섰다)."""
+    j = int(sweep["joint"])
+    base = np.asarray(sweep["base_rad"], dtype=np.float64)
+    angles = [float(a) for a in sweep["angles_rad"]]
+
+    def at(a: float) -> np.ndarray:
+        q = base.copy()
+        q[j] = a
+        return q
+
+    name = sweep["label"]
+    out: list[tuple[np.ndarray, str | None]] = [(at(angles[0]), None)]
+    for a in angles[1:]:
+        out.append((at(a), f"{name} 위로 {math.degrees(a):+.1f}"))
+    for a in reversed(angles[:-1]):
+        out.append((at(a), f"{name} 아래로 {math.degrees(a):+.1f}"))
+    out.append((base, None))
+    return out
 
 
 def board_shape() -> Compound:
@@ -374,6 +466,13 @@ def queries(body: dict) -> list[dict[str, Any]]:
     곳이다. 쉬는 자세로 돌아가는 길은 첫 길을 거꾸로 간다."""
     named = jg.named_poses()
     poses = [(p["label"], np.asarray(p["q_rad"], dtype=np.float64)) for p in body["poses"]]
+    # 혼자 돌리기는 기준 자세로 간다: 돌리는 동안은 관절 하나만 움직여 길을 묻지 않는다 (순서 시험이 부딪힘을 본다).
+    # 기준 자세가 같은 돌리기는 한 번 가서 차례로 한다 (같은 자리로 가는 길은 길이 0이라 길 찾기가 곧은 길로 보지 않는다)
+    stops: dict[tuple[float, ...], list[str]] = {}
+    for s in body.get("sweeps", []):
+        key = tuple(float(v) for v in np.round(np.asarray(s["base_rad"]), 9))
+        stops.setdefault(key, []).append(s["label"])
+    poses += [(SWEEP_JOIN.join(labels), np.asarray(key)) for key, labels in stops.items()]
     out: list[dict[str, Any]] = [{"name": FIRST_PATH, "from": "rest", "to": "home"}]
     here: str | list[float] = "home"
     for k, (label, q) in enumerate(tour(poses, named["home"]), 1):
@@ -459,7 +558,7 @@ def _boards(paths: dict[str, list[np.ndarray]]) -> list[str]:
 
 
 def path_problems() -> list[str]:
-    """찾은 길이 순서의 틀과 맞지 않는 곳: 쉬는 자세 → 홈은 J2만 든 뒤 홈으로 가는 정해진 길(0037), 홈에서 보드 자세를
+    """찾은 길이 순서의 틀과 맞지 않는 곳: 쉬는 자세 → 홈은 쉬는 자세 위를 거쳐 홈으로 가는 정해진 길(0037), 홈에서 보드 자세를
     곧은 길로 이어 홈으로. 이름 붙은 자세는 지금 로봇 설정과 0.01° 안에서 같다. 보드 자세가 지금 plan()과 같은지는
     plan_problems가 본다."""
     paths: dict[str, list[np.ndarray]] = planned()["paths"]
@@ -477,10 +576,9 @@ def path_problems() -> list[str]:
     first = paths[FIRST_PATH]
     if not (near(first[0], named["rest"]) and near(first[-1], named["home"])):
         problems.append(f"{FIRST_PATH}: 쉬는 자세에서 홈 자세로 가지 않는다")
-    lifted = [q for q in first[1:-1] if not near(np.delete(q, 1), np.delete(named["rest"], 1))]
-    if len(first) > 3 or lifted:
+    if len(first) != 3 or not near(first[1], named["rest_above"]):
         problems.append(
-            f"{FIRST_PATH}: J2만 든 뒤 홈 자세로 곧게 가는 길이 아니다 (경유 {len(first)})"
+            f"{FIRST_PATH}: 쉬는 자세 위를 거쳐 홈 자세로 곧게 가는 길이 아니다 (경유 {len(first)})"
         )
     boards = _boards(paths)
     if not boards:
@@ -583,10 +681,28 @@ def script_text() -> str:
     go(FIRST_PATH)
     photo(HOLD_S, "홈 처음")
     lines.append("")
-    lines.append(f"# 보드 자세 {len(boards)}개 (홈 자세에서 가까운 차례)")
+    by_label = (
+        {s["label"]: s for s in json.loads(SWEEPS_FILE.read_text(encoding="utf-8"))}
+        if SWEEPS_FILE.exists()
+        else {}
+    )
+    lines.append(
+        f"# 보드 자세 {len(boards)}개 (홈 자세에서 가까운 차례). '{SWEEP}'은 관절 하나만 {SWEEP_STEP:g}°씩 올리며 찍고 "
+        "내리며 다시 찍는다 (0049 결정 3)"
+    )
     for k, name in enumerate(boards):
         go(name)
-        photo(FIRST_HOLD_S if k == 0 else HOLD_S, name)
+        group = [by_label[s] for s in name.split(" ", 2)[2].split(SWEEP_JOIN) if s in by_label]
+        if not group:
+            photo(FIRST_HOLD_S if k == 0 else HOLD_S, name)
+            continue
+        if k == 0:
+            photo(FIRST_HOLD_S, f"{name} 기준")
+        for sweep in group:
+            for q, what in sweep_steps(sweep):
+                step(f"move = {_angles(q)}")
+                if what is not None:
+                    photo(HOLD_S, f"보드 {what}")
     go(BOARD_BACK)
     photo(HOLD_S, "홈 보드 뒤")
     # 손가락 사진(흰 종이)과 그리퍼 폭(40 mm 상자)은 사람이 중간에 손을 대야 해서 이 순서에 없다: 사람은 시작과
@@ -622,12 +738,28 @@ def main(argv: list[str]) -> int:
             dropped = bent()
             if not dropped:
                 break
-            body["poses"] = [p for p in body["poses"] if p["label"] not in dropped]
-            body["missed"] += [f"{label} (곧은 길로 못 간다)" for label in dropped]
+            labels = {s for label in dropped for s in label.split(SWEEP_JOIN)}
+            body["poses"] = [p for p in body["poses"] if p["label"] not in labels]
+            body["sweeps"] = [s for s in body.get("sweeps", []) if s["label"] not in labels]
+            body["missed"] += [f"{label} (곧은 길로 못 간다)" for label in sorted(labels)]
         else:
             return 1
         if not found_all:
             return 1
+        kept = {
+            label
+            for n in _boards(planned()["paths"])
+            for label in n.split(" ", 2)[2].split(SWEEP_JOIN)
+        }
+        SWEEPS_FILE.write_text(
+            json.dumps(
+                [s for s in body.get("sweeps", []) if s["label"] in kept],
+                ensure_ascii=False,
+                indent=1,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         write_script()
         return 0
     if command == "script":

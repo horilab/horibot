@@ -110,7 +110,10 @@ fn the_service_runs_a_day_on_the_simulation() {
     .unwrap();
     // 시뮬레이션에는 정지 마찰이 없다 (serve --sim과 같다)
     settings.run_loop.sag_breakaway = 0.0;
-    let rest = *settings.pose("rest").unwrap();
+    // 서버는 서보를 흉내 내므로 관절 각 보정을 뺀 서보 각으로 시작한다
+    let rest = settings
+        .servo_angles(settings.pose("rest").unwrap())
+        .unwrap();
     let start: Vec<(String, f64)> = JOINT_NAMES
         .iter()
         .zip(rest)
@@ -171,6 +174,7 @@ fn the_service_runs_a_day_on_the_simulation() {
         clock: Arc::new(|| Some(false)),
         free_space: Arc::new(|_| Some(20_000_000_000)),
     };
+    let calibration_hash = settings.correction.fingerprint().to_owned();
     let service = Service::start(Config {
         bus,
         settings,
@@ -188,6 +192,8 @@ fn the_service_runs_a_day_on_the_simulation() {
             root: records_root.clone(),
             robot_toml: fs::read_to_string(data().join("robot.toml")).unwrap(),
             installation_path: data().join("installation.toml"),
+            calibration_toml: fs::read_to_string(data().join("calibration.toml")).unwrap(),
+            calibration_hash,
             link: format!("시뮬레이션 {address}"),
             environment: None,
         }),

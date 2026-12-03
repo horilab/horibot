@@ -5,13 +5,17 @@ crates/collision의 `RobotFile`). 셈은 컨트롤러의 정기구학과 같다:
 방향이고, 관절마다 부모 좌표계에서 본 원점으로 옮긴 뒤 축으로 돌린다. 길이는 m, 각은 rad다.
 
 영점 어긋남 `delta`는 관절마다 읽은 각에 더하는 값이다: 실제 관절 각 = 읽은 각 + delta.
+
+보정 결과의 축 기울기(`tilts_rad`, 0049의 5)는 관절마다 원점으로 옮긴 뒤 그 회전 벡터만큼 돌리고 관절 축으로 돈다
+(컨트롤러의 기구학과 같다). 관절 각 보정(`correction`)은 `horibot_camera_calibration.correction`이 쓴다.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -51,6 +55,10 @@ class RobotModel:
     tool: Mat  # 플랜지 좌표계에서 본 도구 끝점 (3,) [m]
     limits: Mat  # (6, 2) [rad]
     poses: dict[str, Mat]
+    tilts: Mat = field(
+        default_factory=lambda: np.zeros((6, 3))
+    )  # (6, 3) 축 기울기의 회전 벡터 [rad]
+    correction: dict[str, Any] | None = None  # 관절 각 보정 (로봇 모델 파일의 그대로)
 
     @classmethod
     def load(cls, path: Path) -> RobotModel:
@@ -66,15 +74,22 @@ class RobotModel:
             tool=np.asarray(data["tool_m"], dtype=np.float64),
             limits=np.asarray(data["limits_rad"], dtype=np.float64),
             poses={k: np.asarray(v, dtype=np.float64) for k, v in data["poses_rad"].items()},
+            tilts=np.asarray(data.get("tilts_rad", np.zeros((6, 3))), dtype=np.float64),
+            correction=data.get("correction"),
         )
 
-    def links(self, q: Mat, delta: Mat | None = None) -> list[Mat]:
-        """링크 1 ~ 6의 자리 (베이스에서 본 4 × 4). delta는 관절마다 영점 어긋남 [rad]."""
+    def links(self, q: Mat, delta: Mat | None = None, tilted: bool = True) -> list[Mat]:
+        """링크 1 ~ 6의 자리 (베이스에서 본 4 × 4). delta는 관절마다 영점 어긋남 [rad]. tilted가 거짓이면 축 기울기
+        없이 설계 기구학으로 셈한다 (관절 각 보정의 버팀 토크)."""
         angles = np.asarray(q, dtype=np.float64) + (0.0 if delta is None else np.asarray(delta))
         out = []
         T = np.eye(4)
         for k in range(6):
-            T = T @ transform(axis_rotation(self.axes[k], float(angles[k])), self.origins[k])
+            turn = axis_rotation(self.axes[k], float(angles[k]))
+            size = float(np.linalg.norm(self.tilts[k]))
+            if tilted and size > 0.0:
+                turn = axis_rotation(self.tilts[k] / size, size) @ turn
+            T = T @ transform(turn, self.origins[k])
             out.append(T)
         return out
 

@@ -2756,6 +2756,13 @@ impl<B: ServoBus> Arm<B> {
                         .notes
                         .push(format!("직교 조그를 쓰지 못한다: {why}"));
                 }
+                if let Err(why) =
+                    run.set_correction(self.settings.correction.clone(), self.settings.design())
+                {
+                    self.outputs
+                        .notes
+                        .push(format!("관절 각 보정을 달지 못했다: {why}"));
+                }
                 let _ = run.set_speed(self.speed);
                 Ok(run)
             }
