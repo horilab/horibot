@@ -93,7 +93,7 @@
 | 기록기 | 버스 메시지와 영상을 판 폴더에 쓴다. 판이 끝나면 NAS로 올리고 색인한다 | Python | PC | 바탕 `horilab_record` |
 | 백엔드 | 화면의 출입구. 정지와 사람 확인을 버스로 넘긴다. 로봇에 이동을 시키지 않는다 | Python (FastAPI) | PC | 바탕 `horilab_gateway`, `jenga_backend` |
 | 화면 | 트윈과 젠가 조작 | TS (React, R3F) | 브라우저 | 바탕 `@horilab/web`, jenga `web/` |
-| 띄우개 | 모듈 묶음을 순서대로 띄우고 끈다. 건강 신호를 모은다 | Python | PC | 바탕 `horilab_runtime` |
+| 띄우개 | 모듈 묶음을 순서대로 띄우고 끈다. 건강 신호를 모은다. 있는 도구를 쓰지 않고 직접 짠다 (jenga [0003](https://github.com/horilab/jenga/blob/main/docs/decisions/0003-run-side-structure.md)의 7) | Python | PC | 바탕 `horilab_runtime` |
 | 학습·평가 | 데이터셋 만들기, 학습, 시뮬레이션 평가, 시뮬레이션 맞추기, 정책 보관 | Python (GPU) | PC (집, 집 밖) | 바탕 `horilab_learn`, 실행 설정은 jenga `experiments/` |
 | NAS 서비스 | Postgres, MLflow, 지난 판 보기(백엔드의 보관 모드) | Compose | NAS | 바탕 `base/infra` |
 
@@ -492,7 +492,6 @@ jenga (horibot 쪽을 어느 정도 마친 뒤):
 
 - 카메라 모듈의 메시지와 키, 흐름 목표의 수명 시간 (로봇 모듈의 키, 메시지, 임대 시간은 [0050](0050-application-path.md)).
 - 컨트롤러의 API 서버 크레이트 (0044의 일).
-- 띄우개를 직접 짤지 있는 도구를 쓸지. 볼 것: Windows에서 도는지, 준비 확인, 끄는 순서.
 - 모델 묶음을 `data/collision`처럼 레포에 커밋할지 (크기를 보고).
 - 흐름 목표의 짧은 길을 어떻게 잡아 견줄지. 컨트롤러가 목표를 따라가는 실제 길과의 차이는 여유로 덮는다.
 - 뎁스를 움직이는 동안에도 남길지 (14절의 용량).
