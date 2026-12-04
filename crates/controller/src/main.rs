@@ -1824,8 +1824,7 @@ fn arm_angles<B: ServoBus>(
         let calibration = joint
             .calibration
             .ok_or_else(|| format!("{name}의 영점을 재지 않았다. {unknown}"))?;
-        let raw = bus
-            .read(joint.id, &[reg::PRESENT_POSITION])
+        let raw = horibot_controller::joints::read_again(bus, joint.id, &[reg::PRESENT_POSITION])
             .map_err(|e| format!("{name}의 위치를 읽지 못했다: {e}. {unknown}"))?
             .get(reg::PRESENT_POSITION)
             .ok_or_else(|| format!("{name}의 위치가 답에 없다. {unknown}"))?;

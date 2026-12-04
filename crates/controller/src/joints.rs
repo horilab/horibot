@@ -427,6 +427,24 @@ fn snapshot_of(reply: &Reply) -> Snapshot {
         acceleration: get(reg::ACCELERATION),
         goal_position: get(reg::GOAL_POSITION),
         goal_speed: get(reg::GOAL_SPEED),
+/// 관절 층을 열기 전에 서보 하나를 읽는다: 응답이 없거나 깨지면 [`MAX_FAILURES`]번까지 다시 읽는다 (관절 층의
+/// 읽기와 같은 규칙). 실행 명령이 움직이기 전에 팔 자세를 읽을 때 쓴다: 2026-12-04 hori1의 마른 실행에서 서비스를
+/// 멈춘 뒤의 첫 읽기가 J1의 "다른 응답이 왔다"로 섰다. 원인은 확인하지 못했다 (버스는 보내기 전에 받은 채 남은
+/// 바이트를 늘 버린다).
+pub fn read_again<B: ServoBus>(
+    bus: &mut B,
+    id: u8,
+    registers: &[Register],
+) -> Result<Reply, BusError> {
+    let mut attempt = 1;
+    loop {
+        match bus.read(id, registers) {
+            Err(error) if is_link_failure(&error) && attempt < MAX_FAILURES => attempt += 1,
+            other => return other,
+        }
+    }
+}
+
         torque_limit: get(reg::TORQUE_LIMIT),
         lock: get(reg::LOCK),
         position: get(reg::PRESENT_POSITION),
@@ -1068,6 +1086,20 @@ mod tests {
         assert_eq!(joints.snapshot(3).unwrap().acceleration, 0);
         assert!(joints.snapshot(3).unwrap().torque_on());
         assert!(
+    #[test]
+    fn a_garbled_read_before_opening_is_tried_again() {
+        // 2026-12-04 hori1의 마른 실행: 서비스를 멈춘 뒤 팔 자세를 읽는 첫 응답이 깨졌다
+        let mut bus = open_fake_bus([FakeServo::new(20)]);
+        bus.wire().garble_next = 1;
+        assert!(read_again(&mut bus, 20, &[reg::PRESENT_POSITION]).is_ok());
+        assert_eq!(bus.stats()[&20].bad_reply, 1);
+        // 잇달아 깨지면 정한 횟수만큼만 다시 하고 알린다
+        let mut bus = open_fake_bus([FakeServo::new(20)]);
+        bus.wire().garble_next = u32::try_from(MAX_FAILURES).unwrap();
+        assert!(read_again(&mut bus, 20, &[reg::PRESENT_POSITION]).is_err());
+        assert_eq!(bus.stats()[&20].bad_reply, MAX_FAILURES);
+    }
+
             joints
                 .set_acceleration(3, 255)
                 .unwrap_err()
