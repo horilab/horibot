@@ -49,6 +49,9 @@
       null,
       null
     ],
+    "heat": {
+      "state": "normal"
+    },
     "jog": {
       "kind": "joint",
       "frame": "base",

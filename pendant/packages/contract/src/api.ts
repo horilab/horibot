@@ -92,6 +92,10 @@ export type Answer = Welcome;
  */
 export type ClientKind = "pendant" | "gamepad" | "robot_module" | "script" | "tool" | "test";
 /**
+ * 열 상태.
+ */
+export type HeatState = "normal" | "warn" | "rest";
+/**
  * 그리퍼의 움직임 (0023).
  */
 export type Grip = "idle" | "moving" | "reached" | "grasped";
@@ -875,7 +879,8 @@ export interface State {
     number | null
   ];
   /**
-   * 서보 온도 [°C]
+   * 서보 온도 [°C]: 컨트롤러가 판단에 쓰는 값이다 (최근에 읽은 값의 가운데 값, 0032의 온도. 서보 온도는 한두
+   * 번씩 튀어 읽힌다). 읽은 값 그대로는 기록에 남는다
    *
    * @minItems 6
    * @maxItems 6
@@ -916,6 +921,7 @@ export interface State {
     number | null,
     number | null
   ];
+  heat: Heat;
   /**
    * 끝점 자세 (단 도구의 끝점). 여섯 관절을 다 읽었을 때만 있다 (링크와 플랜지도 같다)
    */
@@ -982,6 +988,16 @@ export interface CommandRef {
   id: number;
 }
 /**
+ * 열: 서보 온도로 본 팔의 상태와 가장 뜨거운 관절 (0032의 온도)
+ */
+export interface Heat {
+  state: HeatState;
+  /**
+   * 가장 뜨거운 관절의 번호 (1 ~ 6, 그리퍼는 7). 읽은 서보가 없으면 없다
+   */
+  hottest?: number | null;
+}
+/**
  * 자세: 베이스 좌표계에서 본 자리와 방향.
  */
 export interface Pose {
@@ -1018,7 +1034,7 @@ export interface GripperState {
    */
   load_percent?: number | null;
   /**
-   * 서보 온도 [°C]
+   * 서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)
    */
   temp_c?: number | null;
 }
@@ -1533,4 +1549,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.9";
+export const API_VERSION = "0.10";

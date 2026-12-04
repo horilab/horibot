@@ -7,6 +7,7 @@
 //! speed_percent = 50        # 실행 루프의 속도·가속·저크 한계에 곱한다 (기본 100)
 //! start = "rest"            # 시작 자세: 로봇 설정의 이름 붙은 자세나 { j1 = -55.0, j2 = 52.0 }처럼 모든 관절의 각 [°]
 //! start_tolerance_deg = 12  # 토크를 켠 자리가 시작 자세에서 이만큼 넘게 다르면 움직이지 않는다 (기본 5)
+//! cooling = true            # 쉬는 자세로 가는 순서: 서보가 뜨거워도 돈다 (아래 설명)
 //!
 //! [[steps]]
 //! pause = "위팔 끝에 추를 걸었으면"   # Enter를 기다리며 버틴다
@@ -62,8 +63,16 @@
 //!
 //! 식히기(`cool_c`): 긴 재기 판은 묶음 사이에 쉬는 자세로 가서 서보를 식힌다 (2026-11-29 43분 판에서 J3이 36°C에서
 //! 48°C까지 올라 알림 기준을 넘었다, 0042). 가장 뜨거운 서보(실행 루프가 판단에 쓰는 가운데 값)가 그 온도 아래면 바로
-//! 넘어가고, 아니면 버티며 기다린다. [`COOL_PLATEAU_S`] 동안 더 식지 않으면 그 온도에서 이어 간다: 토크를 켜고 버티는
-//! 서보는 정한 온도보다 높은 데서 더 식지 않을 수 있다. 식히기 단계에서는 뜨거울 때 돌아갈 곳으로 건너뛰지 않는다.
+//! 넘어가고, 아니면 기다린다. 팔이 쉬는 자세에 앉아 있으면(여섯 관절이 모두 앉는 폭 안, [`Runner::set_rest`]) 토크를
+//! 끄고 식힌다: 켜 둔 채 쉬면 반쯤 늦게 식는다 (2026-12-04, 0032의 온도). 다 식으면 일어날 때와 같은 점검으로 다시
+//! 켜고, 끈 동안 늘어진 만큼 끄기 전 자리로 돌아간다 (다음 단계의 길은 그 자리에서 봤다). 앉아 있지 않으면 토크를 켠
+//! 채 버틴다. 더 식지 않으면 그 온도에서 이어 간다: 켜 둔 채는 [`COOL_PLATEAU_S`](버티는 서보는 정한 온도보다 높은
+//! 데서 더 식지 않을 수 있다), 끈 채는 [`COOL_OFF_PLATEAU_S`]. 식히기 단계에서는 뜨거울 때 돌아갈 곳으로 건너뛰지 않는다.
+//!
+//! 쉬는 자세로 가는 순서(`cooling = true`): 실행 루프는 서보가 쉬는 기준에 닿으면 서서 쉬고 새 움직이기를 받지
+//! 않는다. 그러나 짐이 큰 자세에서 서서 버티면 식지 않고 더 오른다 (2026-12-04). 이 표시가 있는 순서는 그럴 때도
+//! 움직이기를 보내고, 가는 동안 뜨거워져도 세우지 않는다. 여섯 관절을 켜고, 움직이기·멈춤·토크 끄기만 있고, 마지막
+//! 움직이기가 쉬는 자세인 순서에만 적는다.
 
 use std::collections::BTreeMap;
 
@@ -90,6 +99,11 @@ const GRIP_TIMEOUT: f64 = 10.0;
 const COOL_PLATEAU_S: f64 = 120.0;
 /// 식히는 동안 온도를 알리는 간격 [s]
 const COOL_REPORT_S: f64 = 30.0;
+/// 토크를 끄고 식힐 때 이 시간 [s] 동안 더 식지 않으면 이어 간다. 끄면 방 온도까지 시간 상수 40 ~ 55분으로
+/// 식는다(2026-12-04 기록): 1°C 내리는 데 10분이 넘으면 방 온도에서 5°C 안쪽이라 더 기다려도 얻는 것이 적다
+const COOL_OFF_PLATEAU_S: f64 = 600.0;
+/// 토크를 다시 켠 자리가 끄기 전 목표에서 이만큼 [°] 넘게 다르면 그 자리로 돌아간다 (서보 값 한 칸 0.088°)
+const RETURN_MIN_DEG: f64 = 0.1;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +116,8 @@ struct ScriptFile {
     /// 각을 적은 움직이기가 모두 서보 각이다 (단계마다 `servo = true`와 같다): 관절 각 보정을 넣기 전에 실물에서
     /// 맞춘 순서가 서보를 전과 같은 각으로 보낸다 (0049의 5)
     servo: Option<bool>,
+    /// 쉬는 자세로 가는 순서다: 서보가 뜨거워도 돈다 (아래 설명)
+    cooling: Option<bool>,
     #[serde(default)]
     steps: Vec<StepFile>,
 }
@@ -146,7 +162,8 @@ pub enum Step {
     },
     /// 버틴다 [s]
     Hold(f64),
-    /// 가장 뜨거운 서보가 이 온도 [°C] 아래로 식을 때까지 버틴다 ([`COOL_PLATEAU_S`] 동안 더 식지 않으면 이어 간다)
+    /// 가장 뜨거운 서보가 이 온도 [°C] 아래로 식을 때까지 기다린다 (쉬는 자세에 앉아 있으면 토크를 끄고. 더 식지
+    /// 않으면 이어 간다)
     Cool(f64),
     /// 그리퍼를 열림 폭 [mm]으로 움직이고 설 때까지 기다린다
     Grip(f64),
@@ -181,6 +198,8 @@ pub struct Script {
     pub steps: Vec<Step>,
     /// 뜨거울 때 돌아갈 단계 (움직이기 단계의 번호, 0부터)
     pub hot_return: Option<usize>,
+    /// 쉬는 자세로 가는 순서 (`cooling = true`): 움직이기를 서보가 뜨거워도 보내고, 가는 동안 뜨거워도 세우지 않는다
+    pub cooling: bool,
     /// 그리퍼 서보를 같이 켠다: 그리퍼 단계가 있거나, 조그 단계가 있고 로봇 설정에 닫은 자리를 잰 그리퍼가 있다
     /// (조그는 RT로 쥐고 편다, 0043)
     gripper: bool,
@@ -327,6 +346,8 @@ impl Script {
         });
         let mut steps = Vec::new();
         let mut hot_return = None;
+        // 마지막 움직이기의 자세 (쉬는 자세로 가는 순서는 쉬는 자세로 끝난다)
+        let mut last_move = None;
         let last = file.steps.len().saturating_sub(1);
         let names: Vec<&'static str> = joints.iter().map(|joint| joint.name).collect();
         for (n, step) in file.steps.iter().enumerate() {
@@ -391,6 +412,7 @@ impl Script {
             if let Some(text) = &step.pause {
                 steps.push(Step::Pause(text.clone()));
             } else if let Some(pose) = &step.move_to {
+                last_move = Some(pose);
                 let mut targets = resolve(pose, &joints, settings, &at, &mut problems);
                 let servo_angles = step.servo == Some(true)
                     || (file.servo == Some(true) && matches!(pose, PoseFile::Angles(_)));
@@ -469,6 +491,37 @@ impl Script {
                     .to_owned(),
             );
         }
+        match file.cooling {
+            None => {}
+            Some(false) => problems.push("cooling은 true만 적는다".to_owned()),
+            Some(true) => {
+                if joints.len() != JOINT_NAMES.len() {
+                    problems.push(
+                        "cooling = true는 팔 관절 여섯을 다 켠다 (joints에 j1 ~ j6)".to_owned(),
+                    );
+                }
+                if hot_return.is_some() {
+                    problems.push(
+                        "cooling과 hot_return은 한 순서에 같이 적지 않는다 (뜨거워도 쉬러 가는 순서다)"
+                            .to_owned(),
+                    );
+                }
+                if steps
+                    .iter()
+                    .any(|step| !matches!(step, Step::Move { .. } | Step::Pause(_) | Step::Release))
+                {
+                    problems.push(
+                        "cooling = true인 순서에는 move, pause, release만 적는다 (쉬는 자세로 가기만 한다)"
+                            .to_owned(),
+                    );
+                }
+                if !matches!(last_move, Some(PoseFile::Name(name)) if name == "rest") {
+                    problems.push(
+                        "cooling = true인 순서는 마지막 move가 쉬는 자세(\"rest\")다".to_owned(),
+                    );
+                }
+            }
+        }
         if !problems.is_empty() {
             return Err(problems.join("\n"));
         }
@@ -485,6 +538,7 @@ impl Script {
             start,
             steps,
             hot_return,
+            cooling: file.cooling == Some(true),
             gripper,
         })
     }
@@ -670,6 +724,12 @@ impl Script {
                 start.tolerance.to_degrees()
             ));
         }
+        if self.cooling {
+            lines.push(
+                "  쉬러 가는 순서: 서보가 뜨거워 선 뒤에도 돌고, 가는 동안 뜨거워도 서지 않는다"
+                    .to_owned(),
+            );
+        }
         for (n, step) in self.steps.iter().enumerate() {
             let text = match step {
                 Step::Pause(text) => format!("멈춤: {text} (누르면 다음)"),
@@ -696,8 +756,9 @@ impl Script {
                     format!("버티기: {seconds} s (온도가 알림 기준에 닿으면 일찍 끝낸다)")
                 }
                 Step::Cool(limit) => format!(
-                    "식히기: 가장 뜨거운 서보가 {limit}°C 아래로 식을 때까지 버틴다 ({COOL_PLATEAU_S:.0} s 동안 \
-                     더 식지 않으면 이어 간다)"
+                    "식히기: 가장 뜨거운 서보가 {limit}°C 아래로 식을 때까지 기다린다 (쉬는 자세에 앉아 있으면 \
+                     토크를 끄고. 켠 채 {COOL_PLATEAU_S:.0} s, 끈 채 {COOL_OFF_PLATEAU_S:.0} s 동안 더 식지 않으면 \
+                     이어 간다)"
                 ),
                 Step::Grip(width) => {
                     format!("그리퍼: 열림 폭 {width} mm로 (가다 막혀 서면 잡은 것)")
@@ -738,11 +799,12 @@ enum Phase {
     Holding {
         until: f64,
     },
-    /// 식히는 중: 지금까지 가장 낮았던 온도 [°C]와 그때 [s], 다음에 온도를 알릴 때 [s]
+    /// 식히는 중: 지금까지 가장 낮았던 온도 [°C]와 그때 [s], 다음에 온도를 알릴 때 [s], 토크를 끄고 식힌다
     Cooling {
         lowest: i32,
         since: f64,
         report: f64,
+        off: bool,
     },
     Gripping {
         until: f64,
@@ -806,6 +868,8 @@ pub struct Runner {
     jog_kit: Option<JogKit>,
     /// 지금 하는 조그 단계
     session: Option<JogSession>,
+    /// 쉬는 자세 [rad]와 앉았다고 보는 폭 [rad]: 식히기 단계가 팔이 선반에 앉았는지 본다 ([`Runner::set_rest`])
+    rest: Option<([f64; 6], f64)>,
 }
 
 impl Runner {
@@ -861,7 +925,89 @@ impl Runner {
             trial_applied: None,
             jog_kit: None,
             session: None,
+            rest: None,
         }
+    }
+
+    /// 쉬는 자세와 앉았다고 보는 폭을 넘긴다 (로봇 설정의 `rest`와 [`Settings::seat_within`]). 넘기면 식히기 단계가
+    /// 팔이 선반에 앉았을 때 토크를 끄고 식힌다. 넘기지 않으면 늘 토크를 켠 채 식힌다.
+    pub fn set_rest(&mut self, rest: [f64; 6], within: f64) {
+        self.rest = Some((rest, within));
+    }
+
+    /// 여섯 관절을 켠 순서에서 읽은 관절 각이 모두 쉬는 자세의 앉는 폭 안이다: 아래팔이 선반에, 손목이 쉬는 자리에
+    /// 있어 토크를 꺼도 떨어지지 않는다.
+    fn seated<B: ServoBus>(&self, run: &RunLoop<B>) -> bool {
+        let Some((rest, within)) = self.rest else {
+            return false;
+        };
+        let q = run.measured();
+        self.script.joints.len() == JOINT_NAMES.len()
+            && q.len() == rest.len()
+            && q.iter()
+                .zip(&rest)
+                .all(|(now, want)| now.is_some_and(|angle| (angle - want).abs() <= within))
+    }
+
+    /// 앉아 있으면 토크를 끄고 식히기로 바꾼다. 바꿨으면 참이다. 끄기 전 목표를 남긴다: 다시 켠 뒤 그 자리로
+    /// 돌아간다 (다음 단계의 길은 그 자리에서 부딪힘 검사로 봤다).
+    fn cool_off_if_seated<B: ServoBus>(&mut self, run: &mut RunLoop<B>) -> Result<bool, String> {
+        if !self.seated(run) {
+            return Ok(false);
+        }
+        let before = run.targets().to_vec();
+        run.cool_off()?;
+        self.goal = before;
+        Ok(true)
+    }
+
+    /// 토크를 끄고 식히기를 끝낸다: 토크를 다시 켜고, 끄기 전 자리에서 움직였으면 그 자리로 돌아간다. 돌아가는
+    /// 움직이기를 맡겼으면 참이다 (식히기 단계의 계산과 움직이기로 이어 간다). 끈 동안 어느 관절이 시작 자세에서
+    /// 받는 차이([`START_TOLERANCE_DEG`])보다 크게 움직였으면 돌아가지 않고 순서를 끝낸다: 사람이 팔을 옮겼을 수
+    /// 있고, 그 자리에서 가는 길은 보지 않았다.
+    fn cool_on_and_return<B: ServoBus>(
+        &mut self,
+        run: &mut RunLoop<B>,
+        console: &mut dyn Console,
+    ) -> Result<bool, String> {
+        run.cool_on()
+            .map_err(|e| format!("[{}] 토크를 다시 켜지 못했다: {e}", self.label()))?;
+        let (index, drift) = run
+            .targets()
+            .iter()
+            .zip(&self.goal)
+            .map(|(now, before)| (now - before).abs())
+            .enumerate()
+            .fold(
+                (0, 0.0_f64),
+                |most, (k, d)| if d > most.1 { (k, d) } else { most },
+            );
+        let joint = self.script.joints.get(index).copied().unwrap_or("?");
+        if drift > START_TOLERANCE_DEG.to_radians() {
+            return Err(format!(
+                "[{}] 토크를 끈 동안 {joint}가 {:.1}° 움직여(받는 차이 {START_TOLERANCE_DEG}°) 끄기 전 자리로 \
+                 돌아가지 않고 순서를 끝낸다 (팔은 그 자리에서 버틴다)",
+                self.label(),
+                drift.to_degrees()
+            ));
+        }
+        if drift <= RETURN_MIN_DEG.to_radians() {
+            let text = format!("[{}] 토크를 다시 켰다", self.label());
+            self.note(console, text);
+            return Ok(false);
+        }
+        let goal = self.goal.clone();
+        self.planner
+            .request(run.targets(), &goal, self.script.speed)
+            .map_err(|e| format!("[{}] 끄기 전 자리로 돌아가지 못했다: {e}", self.label()))?;
+        let text = format!(
+            "[{}] 토크를 다시 켰다. 끄기 전 자리로 돌아간다 (가장 많이 움직인 {joint} {:.1}°)",
+            self.label(),
+            drift.to_degrees()
+        );
+        self.note(console, text);
+        self.phase = Phase::Planning;
+        Ok(true)
     }
 
     /// trial 단계의 시험 값으로 바꾼다: 앞의 trial 단계에서 쓴 것을 먼저 되돌리고 쓴다. 쓰다 실패하면 그 단계에서 쓴
@@ -1100,6 +1246,9 @@ impl Runner {
             {
                 continue;
             }
+            // 뜨거워도 가는 단계: 쉬는 자세로 가는 순서의 단계와, 식히기 단계(식힌 뒤 끄기 전 자리로 돌아간다). 실행
+            // 루프는 그 밖의 단계에서 쉬는 기준에 닿으면 세우고 받지 않는다 (마지막 보호)
+            run.pass_heat(self.script.cooling || matches!(step, Step::Cool(_)));
             match (self.phase, step) {
                 (Phase::Begin, Step::Pause(text)) => {
                     // 누를 키(Enter, 게임패드의 A)는 콘솔이 붙인다
@@ -1126,7 +1275,7 @@ impl Runner {
                     self.goal = goal;
                     self.phase = Phase::Planning;
                 }
-                (Phase::Planning, Step::Move { .. }) => {
+                (Phase::Planning, Step::Move { .. } | Step::Cool(_)) => {
                     if console.enter_pressed() {
                         let text = format!("[{}] 사람이 멈췄다", self.label());
                         self.note(console, text.clone());
@@ -1154,7 +1303,7 @@ impl Runner {
                         }
                     }
                 }
-                (Phase::Moving, Step::Move { .. }) => {
+                (Phase::Moving, Step::Move { .. } | Step::Cool(_)) => {
                     if console.enter_pressed() {
                         run.stop();
                         let text = format!("[{}] 사람이 멈췄다", self.label());
@@ -1229,8 +1378,21 @@ impl Runner {
                         self.next();
                         continue;
                     }
+                    let off = match self.cool_off_if_seated(run) {
+                        Ok(off) => off,
+                        Err(e) => {
+                            let text = format!("[{}] 토크를 끄지 못했다: {e}", self.label());
+                            self.note(console, text.clone());
+                            return Status::Stopped(text);
+                        }
+                    };
+                    let how = if off {
+                        "팔이 쉬는 자세에 앉아 있어 토크를 끄고"
+                    } else {
+                        "토크를 켠 채 버티며"
+                    };
                     let text = format!(
-                        "[{}] 가장 뜨거운 서보 {id}가 {hottest}°C다. {limit}°C 아래로 식을 때까지 버틴다 \
+                        "[{}] 가장 뜨거운 서보 {id}가 {hottest}°C다. {how} {limit}°C 아래로 식힌다 \
                          (Enter를 누르면 끝낸다)",
                         self.label()
                     );
@@ -1239,6 +1401,7 @@ impl Runner {
                         lowest: hottest,
                         since: now,
                         report: now + COOL_REPORT_S,
+                        off,
                     };
                     return Status::Running;
                 }
@@ -1247,37 +1410,78 @@ impl Runner {
                         lowest,
                         since,
                         report,
+                        off,
                     },
                     Step::Cool(limit),
                 ) => {
                     if console.enter_pressed() {
+                        // 토크를 끄고 식히던 팔은 앉은 채 꺼진 대로 둔다
                         let text = format!("[{}] 사람이 멈췄다", self.label());
                         self.note(console, text.clone());
                         return Status::Stopped(text);
                     }
+                    // 움직이기가 끝난 바로 뒤에는 서보가 아직 자리를 잡는 중일 수 있다: 앉으면 그때 끈다
+                    let off = if off {
+                        true
+                    } else {
+                        match self.cool_off_if_seated(run) {
+                            Ok(false) => false,
+                            Ok(true) => {
+                                let text = format!(
+                                    "[{}] 팔이 쉬는 자세에 앉아 토크를 끄고 식힌다",
+                                    self.label()
+                                );
+                                self.note(console, text);
+                                true
+                            }
+                            Err(e) => {
+                                let text = format!("[{}] 토크를 끄지 못했다: {e}", self.label());
+                                self.note(console, text.clone());
+                                return Status::Stopped(text);
+                            }
+                        }
+                    };
                     let (id, hottest) = run.hottest().unwrap_or((0, 0));
-                    if f64::from(hottest) < limit {
-                        let text = format!(
-                            "[{}] 식었다: 가장 뜨거운 서보 {id}가 {hottest}°C다",
-                            self.label()
-                        );
-                        self.note(console, text);
-                        self.next();
-                        continue;
-                    }
+                    let plateau = if off {
+                        COOL_OFF_PLATEAU_S
+                    } else {
+                        COOL_PLATEAU_S
+                    };
                     let (lowest, since) = if hottest < lowest {
                         (hottest, now)
                     } else {
                         (lowest, since)
                     };
-                    if now - since >= COOL_PLATEAU_S {
-                        let text = format!(
-                            "[{}] {COOL_PLATEAU_S:.0} s 동안 더 식지 않아, 서보 {id}가 {hottest}°C인 채 이어 간다",
+                    let done = if f64::from(hottest) < limit {
+                        Some(format!(
+                            "[{}] 식었다: 가장 뜨거운 서보 {id}가 {hottest}°C다",
                             self.label()
-                        );
+                        ))
+                    } else if now - since >= plateau {
+                        Some(format!(
+                            "[{}] {plateau:.0} s 동안 더 식지 않아, 서보 {id}가 {hottest}°C인 채 이어 간다",
+                            self.label()
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(text) = done {
                         self.note(console, text);
-                        self.next();
-                        continue;
+                        if !off {
+                            self.next();
+                            continue;
+                        }
+                        match self.cool_on_and_return(run, console) {
+                            Ok(true) => continue,
+                            Ok(false) => {
+                                self.next();
+                                continue;
+                            }
+                            Err(text) => {
+                                self.note(console, text.clone());
+                                return Status::Stopped(text);
+                            }
+                        }
                     }
                     let report = if now >= report {
                         let text = format!(
@@ -1293,6 +1497,7 @@ impl Runner {
                         lowest,
                         since,
                         report,
+                        off,
                     };
                     return Status::Running;
                 }
@@ -1514,11 +1719,76 @@ mod tests {
 
     use super::*;
     use crate::joints::{Caps, Joints, Servo, programmed};
-    use crate::settings::{TEST_GRIPPER, TEST_J3};
+    use crate::settings::{RAD_PER_STEP, TEST_GRIPPER, TEST_J3};
 
     /// 시험용 로봇 설정: TEST_J3에 영점을 준다.
     fn settings() -> Settings {
         Settings::parse(&calibrated_j3()).unwrap()
+    }
+
+    /// 여섯 관절 시험의 쉬는 자세와 쉬는 자세 위 [°]
+    const REST: [f64; 6] = [0.0, 30.0, 60.0, 0.0, 0.0, 0.0];
+    const ABOVE: [f64; 6] = [0.0, 20.0, 60.0, 0.0, 0.0, 0.0];
+    /// 여섯 관절을 켜는 순서의 머리
+    const ARM_SCRIPT: &str =
+        "name = \"t\"\njoints = [\"j1\", \"j2\", \"j3\", \"j4\", \"j5\", \"j6\"]\n";
+
+    /// 여섯 관절 시험용 로봇 설정: TEST_J3에 관절 다섯을 더하고 모두 영점을 준다. 쉬는 자세와 쉬는 자세 위가 있다
+    fn arm_settings() -> Settings {
+        let calibrated = "zero_raw = 2048\ndirection = 1\nposition_offset = 0";
+        let mut text = TEST_J3.replace("[joints.j3]", &format!("[joints.j3]\n{calibrated}"));
+        for (id, name) in [(1, "j1"), (2, "j2"), (4, "j4"), (5, "j5"), (6, "j6")] {
+            text.push_str(&format!(
+                "\n[joints.{name}]\nid = {id}\nmodel = \"STS3250\"\nsoft_limits_deg = [-150, 150]\npin_deg = 0\n{calibrated}\n"
+            ));
+        }
+        text.push_str(&format!(
+            "\n[poses]\nrest_deg = {REST:?}\nrest_above_deg = {ABOVE:?}\n"
+        ));
+        Settings::parse(&text).unwrap()
+    }
+
+    /// 여섯 관절이 쉬는 자세에 앉은 실행 루프 (가짜 서보, 30°C)
+    fn arm_loop(settings: &Settings) -> RunLoop<Bus<FakePort>> {
+        let mut servos = Vec::new();
+        let mut fakes = Vec::new();
+        for (k, name) in JOINT_NAMES.iter().enumerate() {
+            let joint = settings.joint(name).unwrap();
+            let servo = Servo::from_joint(joint).unwrap();
+            let raw = (2048.0 + REST[k].to_radians() / RAD_PER_STEP).round() as i32;
+            let mut fake = programmed(FakeServo::with(joint.id, joint.model_number, raw), &servo);
+            fake.set(reg::PRESENT_TEMPERATURE, 30);
+            fakes.push(fake);
+            servos.push(servo);
+        }
+        let joints = Joints::open(
+            open_fake_bus(fakes),
+            servos,
+            Caps::for_loop(&settings.run_loop),
+        )
+        .unwrap();
+        RunLoop::start(joints, settings.run_loop, None).unwrap()
+    }
+
+    /// 여섯 관절 순서를 쉬는 자세를 넘겨 세운다 (실행 명령처럼)
+    fn arm_runner(text: &str, settings: &Settings) -> Runner {
+        let script = Script::parse(text, settings).unwrap();
+        let mut runner = Runner::new(script, &settings.run_loop, DT);
+        runner.set_rest(*settings.pose("rest").unwrap(), settings.seat_within());
+        runner
+    }
+
+    fn degrees(q: &[f64]) -> Vec<f64> {
+        q.iter().map(|v| v.to_degrees()).collect()
+    }
+
+    fn all_torque(run: &mut RunLoop<Bus<FakePort>>, on: bool) -> bool {
+        let want = if on { reg::TORQUE_ON } else { reg::TORQUE_OFF };
+        run.joints_for_test()
+            .wire()
+            .servos
+            .iter()
+            .all(|servo| servo.get(reg::TORQUE_ENABLE) == want)
     }
 
     fn calibrated_j3() -> String {
@@ -2028,6 +2298,221 @@ mod tests {
         assert!(keys.said.iter().any(|line| line.contains("더 식지 않아")));
     }
 
+    /// 식히기 (2026-12-04, 0032의 온도): 쉬는 자세에 앉아 있으면 토크를 끄고 식힌다. 식으면 다시 켜고, 끈 동안
+    /// 늘어진 손목을 끄기 전 자리로 되돌린 뒤 다음 단계로 간다.
+    #[test]
+    fn cooling_at_rest_turns_the_torque_off_and_returns_after() {
+        let settings = arm_settings();
+        let text =
+            format!("{ARM_SCRIPT}[[steps]]\ncool_c = 40\n[[steps]]\nmove = \"rest_above\"\n");
+        let mut runner = arm_runner(&text, &settings);
+        let mut run = arm_loop(&settings);
+        let mut keys = Keys::default();
+        let mut off_at: Option<f64> = None;
+        let mut on_again = false;
+        let status = drive(&mut run, &mut runner, &mut keys, 20_000, |run, now| {
+            if off_at.is_none() && all_torque(run, false) {
+                off_at = Some(now);
+                assert_eq!(run.mode(), &Mode::Cooling);
+                // 끈 동안 J4가 1°쯤(11칸) 늘어진다
+                let j4 = &mut run.joints_for_test().wire().servos[3];
+                let at = j4.get(reg::PRESENT_POSITION);
+                j4.set(reg::PRESENT_POSITION, at + 11);
+            }
+            if off_at.is_some() && all_torque(run, true) {
+                on_again = true;
+            }
+            // 45°C에서 시작해 토크를 끈 20초 뒤 39°C로 식는다
+            let temperature = match off_at {
+                Some(t) if now >= t + 20.0 => 39,
+                _ => 45,
+            };
+            for servo in &mut run.joints_for_test().wire().servos {
+                servo.set(reg::PRESENT_TEMPERATURE, temperature);
+            }
+        });
+        assert_eq!(status, Status::Done, "{:?}", keys.said);
+        assert!(off_at.is_some() && on_again, "{:?}", keys.said);
+        let said = |part: &str| keys.said.iter().any(|line| line.contains(part));
+        assert!(said("토크를 끄고 40°C 아래로 식힌다"), "{:?}", keys.said);
+        assert!(said("식었다"), "{:?}", keys.said);
+        assert!(
+            said("끄기 전 자리로 돌아간다 (가장 많이 움직인 j4 1.0°)"),
+            "{:?}",
+            keys.said
+        );
+        // 되돌아간 뒤 다음 단계(쉬는 자세 위)까지 갔다
+        assert_eq!(run.mode(), &Mode::Holding);
+        for (k, (now, want)) in run.targets().iter().zip(ABOVE).enumerate() {
+            assert!(
+                (now - want.to_radians()).abs() < 1e-9,
+                "j{} {:?}",
+                k + 1,
+                degrees(run.targets())
+            );
+        }
+        assert!(all_torque(&mut run, true));
+    }
+
+    /// 쉬는 자세에 앉지 않았으면 토크를 켠 채 식힌다. 앉아서 식히던 중에 사람이 끝내면 앉은 채 꺼진 대로 둔다.
+    #[test]
+    fn cooling_keeps_the_torque_on_off_the_rest_and_off_when_stopped() {
+        let settings = arm_settings();
+        let hot = |run: &mut RunLoop<Bus<FakePort>>, _: f64| {
+            for servo in &mut run.joints_for_test().wire().servos {
+                servo.set(reg::PRESENT_TEMPERATURE, 45);
+            }
+        };
+        // 쉬는 자세 위에서 식히기: 토크를 켠 채 버틴다
+        let text =
+            format!("{ARM_SCRIPT}[[steps]]\nmove = \"rest_above\"\n[[steps]]\ncool_c = 40\n");
+        let mut runner = arm_runner(&text, &settings);
+        let mut run = arm_loop(&settings);
+        let mut keys = Keys::default();
+        let status = drive(&mut run, &mut runner, &mut keys, 2_000, hot);
+        assert_eq!(status, Status::Running);
+        assert!(
+            keys.said
+                .iter()
+                .any(|line| line.contains("토크를 켠 채 버티며")),
+            "{:?}",
+            keys.said
+        );
+        assert!(all_torque(&mut run, true));
+        // 쉬는 자세에서 식히다 Enter: 토크를 끈 채 순서를 끝낸다 (실행 명령은 토크를 껐다고 본다)
+        let text = format!("{ARM_SCRIPT}[[steps]]\ncool_c = 40\n");
+        let mut runner = arm_runner(&text, &settings);
+        let mut run = arm_loop(&settings);
+        let mut keys = Keys {
+            presses: vec![false, false, true],
+            ..Default::default()
+        };
+        let status = drive(&mut run, &mut runner, &mut keys, 2_000, hot);
+        assert!(
+            matches!(&status, Status::Stopped(text) if text.contains("사람이 멈췄다")),
+            "{status:?}"
+        );
+        assert_eq!(run.mode(), &Mode::Cooling);
+        assert!(all_torque(&mut run, false));
+    }
+
+    /// 토크를 끈 동안 시작 자세에서 받는 차이보다 크게 움직였으면(사람이 옮겼을 수 있다) 돌아가지 않고 순서를 끝낸다.
+    /// 팔은 다시 켠 그 자리에서 버틴다.
+    #[test]
+    fn cooling_ends_the_script_when_the_arm_moved_while_off() {
+        let settings = arm_settings();
+        let text =
+            format!("{ARM_SCRIPT}[[steps]]\ncool_c = 40\n[[steps]]\nmove = \"rest_above\"\n");
+        let mut runner = arm_runner(&text, &settings);
+        let mut run = arm_loop(&settings);
+        let mut keys = Keys::default();
+        let mut off_at: Option<f64> = None;
+        let status = drive(&mut run, &mut runner, &mut keys, 20_000, |run, now| {
+            if off_at.is_none() && all_torque(run, false) {
+                off_at = Some(now);
+                // J1을 손으로 7°(80칸) 돌렸다
+                let j1 = &mut run.joints_for_test().wire().servos[0];
+                let at = j1.get(reg::PRESENT_POSITION);
+                j1.set(reg::PRESENT_POSITION, at + 80);
+            }
+            let temperature = match off_at {
+                Some(t) if now >= t + 5.0 => 39,
+                _ => 45,
+            };
+            for servo in &mut run.joints_for_test().wire().servos {
+                servo.set(reg::PRESENT_TEMPERATURE, temperature);
+            }
+        });
+        assert!(
+            matches!(&status, Status::Stopped(text)
+                if text.contains("토크를 끈 동안 j1가 7.0° 움직여")),
+            "{status:?}"
+        );
+        assert_eq!(run.mode(), &Mode::Holding);
+        assert!(all_torque(&mut run, true));
+        assert!((run.targets()[0].to_degrees() - 80.0 * RAD_PER_STEP.to_degrees()).abs() < 1e-6);
+    }
+
+    /// 쉬러 가는 순서(`cooling = true`)는 서보가 쉬는 기준을 넘어 선 뒤에도 돌고, 가는 동안 뜨거워져도 서지 않는다.
+    /// 표시가 없는 같은 순서는 뜨거운 서보로는 움직이지 않는다.
+    #[test]
+    fn a_cooling_script_goes_to_rest_while_the_servos_are_hot() {
+        let settings = arm_settings();
+        let hot = settings.run_loop.temperature_rest as i32 + 2;
+        let steps = "[[steps]]\nmove = \"rest_above\"\n[[steps]]\nmove = \"rest\"\n[[steps]]\nrelease = true\n";
+        let cooling = format!("{ARM_SCRIPT}cooling = true\n{steps}");
+        assert!(
+            Script::parse(&cooling, &settings)
+                .unwrap()
+                .describe()
+                .contains("쉬러 가는 순서"),
+        );
+        // 처음부터 뜨겁거나, 쉬는 자세 위로 가는 동안 뜨거워진다
+        for heat_from in [0.0, 1.3] {
+            let mut runner = arm_runner(&cooling, &settings);
+            let mut run = arm_loop(&settings);
+            let mut keys = Keys::default();
+            let status = drive(&mut run, &mut runner, &mut keys, 20_000, |run, now| {
+                let temperature = if now >= heat_from { hot } else { 30 };
+                for servo in &mut run.joints_for_test().wire().servos {
+                    servo.set(reg::PRESENT_TEMPERATURE, temperature);
+                }
+            });
+            assert_eq!(status, Status::Done, "{heat_from}: {:?}", keys.said);
+            assert!(runner.released());
+            assert!(run.resting().is_some(), "{heat_from}: 뜨거운 줄은 안다");
+        }
+        let plain = format!("{ARM_SCRIPT}{steps}");
+        let mut runner = arm_runner(&plain, &settings);
+        let mut run = arm_loop(&settings);
+        let mut keys = Keys::default();
+        let status = drive(&mut run, &mut runner, &mut keys, 20_000, |run, _| {
+            for servo in &mut run.joints_for_test().wire().servos {
+                servo.set(reg::PRESENT_TEMPERATURE, hot);
+            }
+        });
+        assert!(
+            matches!(&status, Status::Stopped(text) if text.contains("뜨거워 쉬는 중")),
+            "{status:?}"
+        );
+    }
+
+    #[test]
+    fn a_cooling_script_only_goes_to_rest() {
+        let settings = arm_settings();
+        let cases = [
+            (
+                "name = \"t\"\njoints = [\"j3\"]\ncooling = true\n[[steps]]\nmove = { j3 = 60.0 }\n".to_owned(),
+                "여섯을 다 켠다",
+            ),
+            (
+                format!("{ARM_SCRIPT}cooling = true\n[[steps]]\nmove = \"rest\"\n[[steps]]\nhold_s = 5\n"),
+                "move, pause, release만",
+            ),
+            (
+                format!("{ARM_SCRIPT}cooling = true\n[[steps]]\nmove = \"rest\"\n[[steps]]\nmove = \"rest_above\"\n"),
+                "마지막 move가 쉬는 자세",
+            ),
+            (
+                format!("{ARM_SCRIPT}cooling = true\n[[steps]]\nmove = \"rest\"\nhot_return = true\n"),
+                "hot_return",
+            ),
+            (
+                format!("{ARM_SCRIPT}cooling = false\n[[steps]]\nmove = \"rest\"\n"),
+                "true만",
+            ),
+        ];
+        for (text, expected) in cases {
+            let error = Script::parse(&text, &settings).unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        let good = format!(
+            "{ARM_SCRIPT}cooling = true\n[[steps]]\nmove = \"rest_above\"\n[[steps]]\nmove = \"rest\"\n\
+             [[steps]]\npause = \"앉았으면\"\n[[steps]]\nrelease = true\n"
+        );
+        assert!(Script::parse(&good, &settings).unwrap().cooling);
+    }
+
     /// 토크 끄기만 있는 순서는 그리퍼를 실행 루프에 넣지 않는다 (보호가 걸렸거나 떼어 낸 그리퍼로도 돈다). 끝의
     /// 토크 끄기가 실행 루프 밖의 그리퍼에도 끄라고 보내는 것은 실행 명령이 맡는다 (`releases`).
     #[test]
@@ -2396,5 +2881,54 @@ mod tests {
             matches!(&status, Status::Stopped(text) if text.contains("고장")),
             "{status:?}"
         );
+    }
+
+    /// 시험 값(게인)을 쓴 채 식히기 단계가 토크를 꺼도 다시 켠다 (2026-12-04 검토): 켜기 전 점검은 이 관절 층이
+    /// 잠근 채 써 둔 값을 로봇 설정과 다르다고 막지 않는다. 그 값도 로봇 설정도 아닌 값이면 켜지 않는다.
+    #[test]
+    fn cooling_with_the_torque_off_turns_on_again_with_trial_gains_written() {
+        let settings = arm_settings();
+        let script = |trial: &str| {
+            format!(
+                "{ARM_SCRIPT}[[steps]]\ntrial = [\"{trial}\"]\n[[steps]]\ncool_c = 40\n[[steps]]\nmove = \"rest_above\"\n"
+            )
+        };
+        for (trial, tampered) in [
+            ("j1:d_gain=64", false),
+            ("j1:p_gain=24", false),
+            ("j1:d_gain=64", true),
+        ] {
+            let mut runner = arm_runner(&script(trial), &settings);
+            let mut run = arm_loop(&settings);
+            let mut keys = Keys::default();
+            let mut off_at: Option<f64> = None;
+            let status = drive(&mut run, &mut runner, &mut keys, 20_000, |run, now| {
+                if off_at.is_none() && all_torque(run, false) {
+                    off_at = Some(now);
+                    if tampered {
+                        // 끈 동안 누가 다른 값을 썼다 (시험 값 64도, 로봇 설정의 32도 아니다)
+                        run.joints_for_test().wire().servos[0].set(reg::D_GAIN, 80);
+                    }
+                }
+                let temperature = match off_at {
+                    Some(t) if now >= t + 5.0 => 39,
+                    _ => 45,
+                };
+                for servo in &mut run.joints_for_test().wire().servos {
+                    servo.set(reg::PRESENT_TEMPERATURE, temperature);
+                }
+            });
+            if tampered {
+                assert!(
+                    matches!(&status, Status::Stopped(text)
+                        if text.contains("토크를 다시 켜지 못했다") && text.contains("d_gain 80")),
+                    "{trial}: {status:?}"
+                );
+                assert!(all_torque(&mut run, false), "{trial}: 하나도 켜지 않는다");
+            } else {
+                assert_eq!(status, Status::Done, "{trial}: {:?}", keys.said);
+                assert!(all_torque(&mut run, true), "{trial}");
+            }
+        }
     }
 }

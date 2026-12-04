@@ -772,6 +772,26 @@ class CommandRef(BaseModel):
     """
 
 
+class HeatState(StrEnum):
+    """
+    열 상태.
+    """
+
+    normal = "normal"
+    """
+    정상: 가장 뜨거운 서보가 알림 기준 아래다
+    """
+    warn = "warn"
+    """
+    알림: 가장 뜨거운 서보가 알림 기준 이상이다. 꺼짐에서는 일어나기를 받지 않는다
+    """
+    rest = "rest"
+    """
+    쉬기: 서보가 쉬는 기준에 닿았고 아직 알림 기준 아래로 식지 않았다. 토크가 켜져 있으면 새 움직임을 받지
+    않는다 (쉬러 가기, 그리고 보호 정지 중이면 조종권을 쥔 사람 쪽의 조그와 그리퍼 열기만 받는다)
+    """
+
+
 class Pose(BaseModel):
     """
     자세: 베이스 좌표계에서 본 자리와 방향.
@@ -1643,6 +1663,21 @@ class CameraInfo(BaseModel):
     """
 
 
+class Heat(BaseModel):
+    """
+    열 (0032의 온도): 서보의 판단 온도(상태의 `temp_c`)를 기준(인사의 `limits`)에 댄 것.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    state: HeatState
+    hottest: Annotated[int | None, Field(ge=0, le=255)] = None
+    """
+    가장 뜨거운 관절의 번호 (1 ~ 6, 그리퍼는 7). 읽은 서보가 없으면 없다
+    """
+
+
 class GripperState(BaseModel):
     """
     그리퍼 상태.
@@ -1666,7 +1701,7 @@ class GripperState(BaseModel):
     """
     temp_c: int | None = None
     """
-    서보 온도 [°C]
+    서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)
     """
 
 
@@ -2199,7 +2234,8 @@ class State(BaseModel):
     """
     temp_c: Annotated[list[int | None], Field(max_length=6, min_length=6)]
     """
-    서보 온도 [°C]
+    서보 온도 [°C]: 컨트롤러가 판단에 쓰는 값이다 (최근에 읽은 값의 가운데 값, 0032의 온도. 서보 온도는 한두
+    번씩 튀어 읽힌다). 읽은 값 그대로는 기록에 남는다
     """
     voltage_v: Annotated[list[float | None], Field(max_length=6, min_length=6)]
     """
@@ -2208,6 +2244,10 @@ class State(BaseModel):
     servo_errors: Annotated[list[ServoError], Field(max_length=6, min_length=6)]
     """
     서보 오류 비트 (서보의 상태 칸, 0이면 없다)
+    """
+    heat: Heat
+    """
+    열: 서보 온도로 본 팔의 상태와 가장 뜨거운 관절 (0032의 온도)
     """
     tcp: Pose | None = None
     """
@@ -2522,5 +2562,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.9"
+API_VERSION = "0.10"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

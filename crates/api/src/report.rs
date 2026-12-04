@@ -223,12 +223,15 @@ pub struct State {
     pub target_deg: Option<[f64; 6]>,
     /// 서보 부하 [%]: 부호가 있다. 읽지 못한 서보는 null이다 (아래 셋도 같다)
     pub load_percent: [Option<f64>; 6],
-    /// 서보 온도 [°C]
+    /// 서보 온도 [°C]: 컨트롤러가 판단에 쓰는 값이다 (최근에 읽은 값의 가운데 값, 0032의 온도. 서보 온도는 한두
+    /// 번씩 튀어 읽힌다). 읽은 값 그대로는 기록에 남는다
     pub temp_c: [Option<i32>; 6],
     /// 서보 전압 [V]
     pub voltage_v: [Option<f64>; 6],
     /// 서보 오류 비트 (서보의 상태 칸, 0이면 없다)
     pub servo_errors: [Option<u8>; 6],
+    /// 열: 서보 온도로 본 팔의 상태와 가장 뜨거운 관절 (0032의 온도)
+    pub heat: Heat,
     /// 끝점 자세 (단 도구의 끝점). 여섯 관절을 다 읽었을 때만 있다 (링크와 플랜지도 같다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tcp: Option<Pose>,
@@ -254,6 +257,29 @@ pub struct State {
     pub records: RecordsStatus,
     /// 살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
     pub notices: Vec<Notice>,
+}
+
+/// 열 (0032의 온도): 서보의 판단 온도(상태의 `temp_c`)를 기준(인사의 `limits`)에 댄 것.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Heat {
+    pub state: HeatState,
+    /// 가장 뜨거운 관절의 번호 (1 ~ 6, 그리퍼는 7). 읽은 서보가 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hottest: Option<u8>,
+}
+
+/// 열 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeatState {
+    /// 정상: 가장 뜨거운 서보가 알림 기준 아래다
+    Normal,
+    /// 알림: 가장 뜨거운 서보가 알림 기준 이상이다. 꺼짐에서는 일어나기를 받지 않는다
+    Warn,
+    /// 쉬기: 서보가 쉬는 기준에 닿았고 아직 알림 기준 아래로 식지 않았다. 토크가 켜져 있으면 새 움직임을 받지
+    /// 않는다 (쉬러 가기, 그리고 보호 정지 중이면 조종권을 쥔 사람 쪽의 조그와 그리퍼 열기만 받는다)
+    Rest,
 }
 
 /// 까닭 하나 (0048의 3): 화면의 까닭 카드가 보인다. 상태에 실려 와서 새로 고치거나 다른 기기로 열어도 같은 카드가
@@ -447,7 +473,7 @@ pub struct GripperState {
     /// 서보 부하 [%]. 읽지 못했으면 없다 (온도도 같다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_percent: Option<f64>,
-    /// 서보 온도 [°C]
+    /// 서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_c: Option<i32>,
 }

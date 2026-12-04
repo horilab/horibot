@@ -15,6 +15,8 @@ pub mod check;
 pub mod collision;
 pub mod correction;
 pub mod gamepad;
+/// 열: 서보 온도와 전압의 판단 값(가운데 값 창)과 쉬는 까닭, 열 모형이 붙을 자리 (0032의 온도)
+pub mod heat;
 pub mod installation;
 pub mod jog;
 pub mod joints;

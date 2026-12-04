@@ -14,10 +14,11 @@
 //!   속도 한계보다 크게 바뀌거나 목표가 소프트 한계 밖이면 위층의 잘못으로 보고 쓰지 않는다 (고장).
 //! - 서보 보호 비트, 꺼진 토크(서보 전원이 꺼졌다 켜짐), 잇단 통신 실패는 고장이다: 새 목표를 쓰지 않고
 //!   (서보는 마지막 목표를 잡고 있다) 까닭을 남긴다. 사람이 [`RunLoop::resume`]으로 푼다.
-//! - 서보 온도가 쉬는 기준에 닿으면 정지해 버티고, 알림 기준 아래로 식을 때까지 새 궤적을 받지 않는다 (쉬는
-//!   자세가 정해지면 그리로 내린다, 0028). 알림 기준을 넘은 온도와 기준보다 낮은 전압은 알린다. 온도와 전압은 최근
+//! - 서보 온도가 쉬는 기준에 닿으면 정지해 버티고, 알림 기준 아래로 식을 때까지 새 궤적과 조그를 받지 않는다
+//!   (마지막 보호). 위층이 허락한 움직임(쉬러 가기, 과열 정지에서 사람이 손가락을 빼는 조그와 그리퍼 열기)만
+//!   지나간다 ([`RunLoop::pass_heat`]). 알림 기준을 넘은 온도와 기준보다 낮은 전압은 알린다. 온도와 전압은 최근
 //!   [`READING_TICKS`]박자에 읽은 값의 가운데 값으로 보고(한두 박자씩 튀어 읽힌다), 그 창이 다 찬 뒤에야 판단한다
-//!   ([`RunLoop::settled`]).
+//!   ([`RunLoop::settled`]). 판단 값과 쉬는 까닭은 [`crate::heat`]에 있다.
 //! - 처짐 보정: 목표가 서 있는 관절마다 서보가 읽은 위치와 목표의 차이를 쌓아 쓰는 목표를 고친다 (0012, 0042).
 //!   다른 관절이 움직이는 동안에도 쌓고, 그 관절이 움직이는 동안에는 쌓은 값을 그대로 쓴다. 다만 움직이기 시작한
 //!   관절이 목표를 따라오지 못하면, 그쪽으로 움직여 섰을 때 기억한 보정까지 보정을 옮긴다 (출발 밀어 주기, 아직
@@ -33,14 +34,14 @@
 //!   조그의 자세)은 실제 관절 각이고, 안(따르는 목표, 처짐 보정, 앞당김, 서보 값의 한계, 관절 조그)은 서보 각이다.
 //!   궤적은 받을 때 점마다 서보 각으로 바꾼다: 속도 한계는 바꾸기 전에, 첫 점과 서보 값의 한계는 바꾼 뒤에 본다.
 
-use std::collections::VecDeque;
-
 use horibot_kinematics::statics::Payload;
 use horibot_servo::feetech::ServoBus;
 use horibot_servo::feetech::registers::{self as reg, Register};
 use rsruckig::prelude::*;
 
 use crate::correction::Correction;
+pub use crate::heat::READING_TICKS;
+use crate::heat::{Level, Limits, Monitor};
 use crate::joints::{Joints, MAX_FAILURES, Snapshot};
 use crate::kinematics::Kinematics;
 use crate::settings::{GripperSettings, LoopSettings, RAD_PER_STEP};
@@ -87,20 +88,6 @@ const VERTICAL_JOINT: &str = "j1";
 /// 버티는 관절이 마찰 폭을 건널 때 그쪽 끝에서 이만큼 [서보 칸] 앞에서 멈추고 나머지는 처짐 보정이 쌓는다: 끝은
 /// 그때의 자세와 마찰에서 잰 값이라 조금 어긋날 수 있다
 const CROSS_MARGIN_STEPS: f64 = 2.0;
-/// 서보 온도와 전압은 최근 이만큼의 박자(100 Hz에서 약 1초)에 읽은 값의 가운데 값으로 보고, 창이 다 찬 뒤에야
-/// 판단한다. 둘 다 한두 박자씩 튀어 읽힌다:
-///
-/// - 온도: 2026-11-18 실물 J5는 실제 35~38°C인데 많게는 76°C로 읽혔다 (움직인 박자의 약 3 %, 잇달아 많아야 3박자,
-///   이만큼의 박자 안에 많아야 13번. 같은 박자의 위치, 전압, 전류, 상태 바이트는 멀쩡했다). 2026-11-13 맨 서보 확인
-///   기록에도 34°C가 많게는 128°C로 읽힌 줄이 있다. 2026-11-28 처음 전원(순서 셋, 서보 7개)에서는 버틸 때도 튀었고,
-///   잇달아 많아야 3박자, 이만큼의 박자 안에 많아야 13번이었다.
-/// - 전압: 2026-11-28 처음 전원에서 J4 ~ J6과 그리퍼(STS3215)가 12 V를 많게는 9.4 V로 읽었다 (잇달아 많아야 2박자,
-///   이만큼의 박자 안에 많아야 4번. 그 박자의 전류와 부하는 평소와 같았다). 가운데 값으로는 가장 낮아도 11.7 V였다.
-///
-/// 가운데 값이 틀리려면 창의 반 넘게(51번) 튀어야 한다. 실제 온도는 몇 분에 걸쳐 오르고 전압 알림은 오래 낮은
-/// 전원을 알리는 것이라, 창의 반(약 0.5초)만큼 늦게 알아도 된다. 읽은 값은 기록에 그대로 남는다.
-pub const READING_TICKS: usize = 101;
-
 /// 시간이 붙은 관절 궤적: 점마다 시작에서의 시각 [s]과 관절 각 [rad] (루프의 관절 순서).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trajectory {
@@ -143,6 +130,9 @@ pub enum Mode {
     Paused,
     /// 관절 조그 중
     Jogging,
+    /// 토크를 끈 채 식힌다 ([`RunLoop::cool_off`]): 서보를 읽어 온도만 보고, 목표를 쓰지 않고 꺼진 토크를 고장으로
+    /// 보지 않는다. 팔은 쉬는 자세의 선반에 앉아 있다. [`RunLoop::cool_on`]으로 다시 켜고 붙잡는다
+    Cooling,
     /// 고장: 새 목표를 쓰지 않는다. 사람이 풀기 전에는 궤적을 받지 않는다
     Fault(String),
 }
@@ -284,31 +274,6 @@ struct Ramp {
     target: f64,
 }
 
-/// 서보 하나의 최근에 읽은 온도 [°C]와 전압 [0.1 V] (오래된 것부터 [`READING_TICKS`]개까지).
-struct Readings {
-    id: u8,
-    temperature: VecDeque<i32>,
-    voltage: VecDeque<i32>,
-}
-
-impl Readings {
-    fn push(&mut self, state: &Snapshot) {
-        for (window, value) in [
-            (&mut self.temperature, state.temperature),
-            (&mut self.voltage, state.voltage),
-        ] {
-            if window.len() == READING_TICKS {
-                window.pop_front();
-            }
-            window.push_back(value);
-        }
-    }
-
-    fn full(&self) -> bool {
-        self.temperature.len() == READING_TICKS
-    }
-}
-
 /// 실행 루프.
 pub struct RunLoop<B: ServoBus> {
     joints: Joints<B>,
@@ -345,22 +310,17 @@ pub struct RunLoop<B: ServoBus> {
     lead: f64,
     /// 마지막 박자에 읽은 상태
     states: Vec<(u8, Snapshot)>,
-    /// 서보마다 최근에 읽은 온도와 전압
-    readings: Vec<Readings>,
-    /// 서보마다 판단에 쓰는 온도 [°C]: 최근 온도의 가운데 값 (읽은 상태와 같은 순서)
-    temperatures: Vec<(u8, i32)>,
-    /// 서보마다 판단에 쓰는 전압 [0.1 V]: 최근 전압의 가운데 값 (읽은 상태와 같은 순서)
-    voltages: Vec<(u8, i32)>,
-    /// 모든 서보의 판단 창이 찼다 (온도와 전압을 판단한다)
-    settled: bool,
+    /// 서보마다 온도와 전압의 판단 값(가운데 값 창)과 쉬는 까닭. 쉬는 까닭이 있으면 새 궤적과 조그를 받지 않는다
+    /// (위층이 허락한 움직임만 받는다, [`RunLoop::pass_heat`])
+    heat: Monitor,
+    /// 위층이 뜨거워도 가라고 허락했다 ([`RunLoop::pass_heat`])
+    heat_pass: bool,
     playing: Option<Playing>,
     /// 속도 비율 (0보다 크고 1 이하): 재생 빠르기의 위 끝 ([`RunLoop::set_speed`])
     speed: f64,
     mode: Mode,
     /// 고장이면 그 갈래와 서보 ID
     fault_kind: Option<(FaultKind, Option<u8>)>,
-    /// 서보가 뜨거워 쉬는 까닭. 있으면 새 궤적을 받지 않는다
-    hot: Option<String>,
     jog: Option<Jog>,
     /// 직교 조그에 쓰는 기구학 (팔 관절이 여섯일 때)
     kinematics: Option<Kinematics>,
@@ -459,15 +419,12 @@ impl<B: ServoBus> RunLoop<B> {
             leads: Vec::new(),
             lead: settings.lead,
             states: Vec::new(),
-            readings: Vec::new(),
-            temperatures: Vec::new(),
-            voltages: Vec::new(),
-            settled: false,
+            heat: Monitor::new(),
+            heat_pass: false,
             playing: None,
             speed: 1.0,
             mode: Mode::Holding,
             fault_kind: None,
-            hot: None,
             jog: None,
             kinematics: None,
             missed: 0,
@@ -647,7 +604,26 @@ impl<B: ServoBus> RunLoop<B> {
     /// 값이다. 한두 박자씩 튀어 읽힌 값으로는 알리거나 쉬지 않는다. 창이 차기 전에는 그때까지 읽은 값의 가운데
     /// 값이고, 실행 루프는 그 값으로 판단하지 않는다 ([`RunLoop::settled`]).
     pub fn temperatures(&self) -> &[(u8, i32)] {
-        &self.temperatures
+        self.heat.temperatures()
+    }
+
+    /// 판단 값과 쉬는 까닭 ([`crate::heat`]): 상태의 온도와 열 칸, 토크를 끈 뒤 꺼짐의 읽기가 이어받는다.
+    pub fn heat(&self) -> &Monitor {
+        &self.heat
+    }
+
+    /// 위층이 허락한 움직임은 뜨거워도 간다: 켜 둔 동안에는 서보가 뜨거워 쉬는 중에도 궤적, 이어서, 조그를 받고,
+    /// 가는 동안 쉬는 기준에 닿아도 팔과 그리퍼를 세우지 않는다. 버티는 짐이 큰 자세에서 서서 버티면 식지 않고 더
+    /// 오르므로 쉬는 자세로 내리는 것이 식히는 길이고(2026-12-04, 0032의 온도), 손가락이 물체 사이에 있으면 먼저
+    /// 빼야 한다. 무엇을 허락할지는 위층이 쥔다: 서비스의 쉬러 가기와 과열 정지에서 사람 쪽이 하는 조그·그리퍼 열기
+    /// (0047), 순서의 `cooling = true`와 식히기 단계(0034). 꺼 두면 실행 루프가 마지막 보호로 세우고 받지 않는다.
+    pub fn pass_heat(&mut self, on: bool) {
+        self.heat_pass = on;
+    }
+
+    /// 위층이 뜨거워도 가라고 허락해 두었다 ([`RunLoop::pass_heat`]).
+    pub fn passes_heat(&self) -> bool {
+        self.heat_pass
     }
 
     /// 모든 서보의 판단 창([`READING_TICKS`]박자, 약 1초)이 다 차서 온도와 전압을 판단한다. 그 전에는 쉬지도
@@ -655,20 +631,18 @@ impl<B: ServoBus> RunLoop<B> {
     /// 처음 읽은 J6이 45°C로 튀어, 그 값으로 창을 채우던 때 어깨 버티기가 시작하지 않았다). 시험 순서는 이것이
     /// 참이 될 때까지 버티며 기다렸다가 시작한다.
     pub fn settled(&self) -> bool {
-        self.settled
+        self.heat.settled()
     }
 
     /// 가장 뜨거운 서보와 판단에 쓰는 그 온도 [°C].
     pub fn hottest(&self) -> Option<(u8, i32)> {
-        self.temperatures
-            .iter()
-            .copied()
-            .max_by_key(|&(_, temperature)| temperature)
+        self.heat.hottest()
     }
 
-    /// 서보가 뜨거워 쉬는 까닭. 쉬는 동안에는 새 궤적과 조그를 받지 않는다.
+    /// 서보가 뜨거워 쉬는 까닭. 쉬는 동안에는 새 궤적과 조그를 받지 않는다 (위층이 허락한 움직임만 받는다,
+    /// [`RunLoop::pass_heat`]).
     pub fn resting(&self) -> Option<&str> {
-        self.hot.as_deref()
+        self.heat.resting()
     }
 
     /// 그리퍼의 열림 폭 [mm](마지막에 읽은 위치)과 상태. 그리퍼가 없으면 없다.
@@ -684,10 +658,17 @@ impl<B: ServoBus> RunLoop<B> {
     }
 
     /// 그리퍼를 열림 폭 `width` [mm]로 움직인다. 가는 길에 막혀 부하가 오르면 잡은 것이다 (박스를 안에서
-    /// 벌려 잡을 때도 같다, 0030). 고장이면 받지 않는다.
+    /// 벌려 잡을 때도 같다, 0030). 고장이거나 토크를 끄고 식히는 중이면 받지 않는다. 서보가 뜨거워 쉬는 동안에는
+    /// 세운다 (위층이 허락한 동안에는 세우지 않는다, [`RunLoop::pass_heat`]).
     pub fn grip(&mut self, width: f64) -> Result<(), String> {
-        if let Mode::Fault(reason) = &self.mode {
-            return Err(format!("고장이라 그리퍼를 움직이지 않는다: {reason}"));
+        match &self.mode {
+            Mode::Fault(reason) => {
+                return Err(format!("고장이라 그리퍼를 움직이지 않는다: {reason}"));
+            }
+            Mode::Cooling => {
+                return Err("토크를 끄고 식히는 중에는 그리퍼를 움직이지 않는다".to_owned());
+            }
+            _ => {}
         }
         let Some(gripper) = &mut self.gripper else {
             return Err("그리퍼가 없다".to_owned());
@@ -705,7 +686,7 @@ impl<B: ServoBus> RunLoop<B> {
     /// 지금 알릴 것: 쉬는 까닭, 조그를 세운 까닭, 최대에 닿은 처짐 보정, 알림 기준에 닿은 온도, 기준보다 낮은 전압.
     /// 온도와 전압은 판단 창이 찬 뒤에 가운데 값으로 본다 ([`RunLoop::settled`]).
     pub fn warnings(&self) -> Vec<String> {
-        let mut found: Vec<String> = self.hot.iter().cloned().collect();
+        let mut found: Vec<String> = self.heat.resting().map(str::to_owned).into_iter().collect();
         if let Some(reason) = &self.jog_latch {
             found.push(format!("{reason} (조그 명령을 한 번 뗀 뒤에 다시 받는다)"));
         }
@@ -720,10 +701,10 @@ impl<B: ServoBus> RunLoop<B> {
                 ));
             }
         }
-        if !self.settled {
+        if !self.heat.settled() {
             return found;
         }
-        for (&(id, temperature), &(_, voltage)) in self.temperatures.iter().zip(&self.voltages) {
+        for (id, temperature, voltage) in self.heat.judged() {
             let temperature = f64::from(temperature);
             if temperature >= self.settings.temperature_warn {
                 found.push(format!(
@@ -761,7 +742,7 @@ impl<B: ServoBus> RunLoop<B> {
             Ok(states) => {
                 self.missed = 0;
                 self.states = states;
-                self.remember_readings();
+                self.heat.observe(&self.states);
             }
             Err(e) => {
                 // 이번 박자는 쓰지 않는다: 서보는 마지막 목표를 잡고 있다
@@ -777,6 +758,11 @@ impl<B: ServoBus> RunLoop<B> {
             }
         }
         if matches!(self.mode, Mode::Fault(_)) {
+            return &self.mode;
+        }
+        if self.mode == Mode::Cooling {
+            // 토크를 끄고 식히는 중: 온도만 본다. 꺼진 토크를 고장으로 보지 않고, 목표를 쓰지 않는다
+            self.watch_heat();
             return &self.mode;
         }
         if let Some((kind, id, reason)) = self.check() {
@@ -833,8 +819,9 @@ impl<B: ServoBus> RunLoop<B> {
     }
 
     /// 궤적을 받는다. 붙잡고 있을 때만 받고, 첫 점이 지금 목표이고 모든 점이 한계 안이어야 한다. 아니면
-    /// 실행 전에 통째로 거부한다 (0009). 서보가 뜨거워 쉬는 동안에는 받지 않는다. 궤적은 지금 속도 비율로 재생한다
-    /// (궤적은 선 채로 시작하므로 처음부터 그 빠르기여도 튀지 않는다).
+    /// 실행 전에 통째로 거부한다 (0009). 서보가 뜨거워 쉬는 동안에는 받지 않는다 (위층이 허락한 동안에는 받는다,
+    /// [`RunLoop::pass_heat`]). 궤적은 지금 속도 비율로 재생한다 (궤적은 선 채로 시작하므로 처음부터 그 빠르기여도
+    /// 튀지 않는다).
     pub fn submit(&mut self, trajectory: Trajectory) -> Result<(), String> {
         match &self.mode {
             Mode::Holding => {}
@@ -847,8 +834,11 @@ impl<B: ServoBus> RunLoop<B> {
                     "멈춤 중에는 새 궤적을 받지 않는다 (이어서 하거나 정지한 뒤 보낸다)".to_owned(),
                 );
             }
+            Mode::Cooling => {
+                return Err("토크를 끄고 식히는 중에는 궤적을 받지 않는다".to_owned());
+            }
         }
-        if let Some(reason) = &self.hot {
+        if let Some(reason) = self.heat_block() {
             return Err(format!(
                 "서보가 뜨거워 쉬는 중이라 궤적을 받지 않는다: {reason}"
             ));
@@ -901,12 +891,14 @@ impl<B: ServoBus> RunLoop<B> {
         }
     }
 
-    /// 멈춤에서 이어 간다: 같은 길을 속도 비율까지 가속해 다시 재생한다.
+    /// 멈춤에서 이어 간다: 같은 길을 속도 비율까지 가속해 다시 재생한다. 서보가 뜨거워 쉬는 동안에는 이어 가지
+    /// 않는다 (위층이 허락한 동안에는 이어 간다: 쉬러 가다 멈춘 팔이 길 위에서 뜨거운 채 버티지 않게,
+    /// [`RunLoop::pass_heat`]).
     pub fn continue_motion(&mut self) -> Result<(), String> {
         if self.mode != Mode::Paused {
             return Err("멈춤 중이 아니라 이어 갈 것이 없다".to_owned());
         }
-        if let Some(reason) = &self.hot {
+        if let Some(reason) = self.heat_block() {
             return Err(format!(
                 "서보가 뜨거워 쉬는 중이라 이어 가지 않는다: {reason}"
             ));
@@ -920,6 +912,12 @@ impl<B: ServoBus> RunLoop<B> {
     /// 서는 대로, 이미 섰으면 바로). 조그 중이면 감속해 서고, 조그 명령을 한 번 뗄 때까지 다시 받지 않는다. 움직이던
     /// 그리퍼는 그 자리에 세운다 (쥔 것은 쥔 채 둔다). 붙잡고 있거나 고장이면 팔은 그대로다.
     pub fn stop(&mut self) {
+        self.stop_arm();
+        self.stop_gripper();
+    }
+
+    /// 정지의 팔 몫: 움직이는 중이면 감속해 서고, 조그 중이면 조그를 세운다.
+    fn stop_arm(&mut self) {
         match self.mode {
             Mode::Moving | Mode::Paused => self.begin_stopping(),
             Mode::Jogging => {
@@ -931,6 +929,10 @@ impl<B: ServoBus> RunLoop<B> {
             }
             _ => {}
         }
+    }
+
+    /// 정지의 그리퍼 몫: 움직이던 그리퍼를 그 자리에 세운다.
+    fn stop_gripper(&mut self) {
         if let Some(gripper) = &mut self.gripper
             && gripper.state == Grip::Moving
         {
@@ -1032,8 +1034,11 @@ impl<B: ServoBus> RunLoop<B> {
             Mode::Moving | Mode::Stopping | Mode::Paused => {
                 return Err("궤적을 따라가는 중에는 조그하지 않는다 (정지한 뒤 한다)".to_owned());
             }
+            Mode::Cooling => {
+                return Err("토크를 끄고 식히는 중에는 조그하지 않는다".to_owned());
+            }
         }
-        if let Some(reason) = &self.hot {
+        if let Some(reason) = self.heat_block() {
             return Err(format!(
                 "서보가 뜨거워 쉬는 중이라 조그하지 않는다: {reason}"
             ));
@@ -1190,7 +1195,7 @@ impl<B: ServoBus> RunLoop<B> {
     /// 모든 서보(그리퍼 포함)의 토크를 끈다: 시험 순서의 끝에서 사람이 팔을 받친 뒤에 부른다 (팔에 힘이 없어진다,
     /// 0034). 붙잡고 있거나 고장일 때만 받는다. 끈 뒤에는 박자를 더 돌리지 않는다: 꺼진 토크를 고장으로 본다.
     pub fn release_all(&mut self) -> Result<(), String> {
-        if !matches!(self.mode, Mode::Holding | Mode::Fault(_)) {
+        if !matches!(self.mode, Mode::Holding | Mode::Cooling | Mode::Fault(_)) {
             return Err("움직이는 중에는 토크를 끄지 않는다 (정지한 뒤 끈다)".to_owned());
         }
         let gripper = self.gripper.as_ref().map(|gripper| gripper.id);
@@ -1205,6 +1210,52 @@ impl<B: ServoBus> RunLoop<B> {
             let _ = self.joints.torque_off_unopened(id);
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// 토크를 끄고 식힌다 (0032의 온도, 2026-12-04): 쉬는 자세의 선반에 앉은 팔에서 부른다. 토크를 켜 둔 채 쉬면 끈
+    /// 채 쉬는 것보다 반쯤 늦게 식었다 (42°C에서 1분에 0.3 대 0.5 ~ 0.6°C). 붙잡고 있을 때만 받는다. 끈 동안에도
+    /// 서보를 읽어 온도를 본다. [`RunLoop::cool_on`]으로 다시 켠다.
+    pub fn cool_off(&mut self) -> Result<(), String> {
+        if self.mode != Mode::Holding {
+            return Err("붙잡고 있을 때만 토크를 끄고 식힌다".to_owned());
+        }
+        let gripper = self.gripper.as_ref().map(|gripper| gripper.id);
+        for id in self.ids.clone().into_iter().chain(gripper) {
+            self.joints.disable(id)?;
+        }
+        self.playing = None;
+        self.jog = None;
+        self.mode = Mode::Cooling;
+        Ok(())
+    }
+
+    /// 식히기를 끝내고 토크를 다시 켠다: 일어날 때와 같은 점검([`Joints::check_all_ready`])으로 모든 서보를 먼저
+    /// 보고(보호 비트, 위치 오프셋, EEPROM 값, 전압의 판단 값. 온도는 보지 않는다: 더 식지 않아 이어 갈 때도 켠다.
+    /// 몇 개만 켠 채 서지 않게, 0047의 2) 서보마다 목표를 읽은 위치로 맞춘 뒤 켜서, 읽은 자리를 붙잡는다.
+    /// 식히는 동안 늘어진 손목도 튀지 않는다. 점검에 걸리면 하나도 켜지 않는다 (팔은 앉은 채 토크가 꺼져 있다).
+    /// 켜기가 쓰는 서보 안 가속 상한은 끄기 전 값으로 되돌린다 (시험 값일 수 있다, 0042). 이 박자는 길다 (서보마다
+    /// 점검과 쓰기).
+    pub fn cool_on(&mut self) -> Result<(), String> {
+        if self.mode != Mode::Cooling {
+            return Err("토크를 끄고 식히는 중이 아니다".to_owned());
+        }
+        let gripper = self.gripper.as_ref().map(|gripper| gripper.id);
+        let ids: Vec<u8> = self.ids.iter().copied().chain(gripper).collect();
+        // 일어나기와 같이 전압도 본다: 식히는 동안 서보 전원이 빠졌으면 켜지 않는다
+        self.joints
+            .check_all_ready(self.settings.voltage_warn, None, Some(&self.heat))?;
+        let mut accelerations = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let read = self.joints.read(id, &[reg::ACCELERATION])?;
+            accelerations.push(read.first().map(|&(_, value)| value));
+        }
+        for (&id, acceleration) in ids.iter().zip(accelerations) {
+            self.joints.enable(id)?;
+            if let Some(value) = acceleration {
+                self.joints.set_acceleration(id, value)?;
+            }
+        }
+        self.hold_present_goals()
     }
 
     /// 토크 끄기([`RunLoop::release_all`])에서 실행 루프에 없는 서보 하나도 끄라고 보낸다. 그리퍼를 쓰지 않는 순서가
@@ -1279,7 +1330,7 @@ impl<B: ServoBus> RunLoop<B> {
         self.following = targets;
         self.refresh_joint_targets();
         self.states = states;
-        self.remember_readings();
+        self.heat.observe(&self.states);
         self.playing = None;
         self.jog = None;
         self.mode = Mode::Holding;
@@ -1399,56 +1450,42 @@ impl<B: ServoBus> RunLoop<B> {
         }
     }
 
-    /// 새로 읽은 상태의 온도와 전압을 쌓고, 서보마다 판단에 쓸 값(최근 값의 가운데 값)을 다시 낸다. 창은 실제로
-    /// 읽은 값으로만 채운다: 첫 값 하나로 창을 채우면 그 값이 튀었을 때 창 전체가 튄 값이 된다.
-    fn remember_readings(&mut self) {
-        let mut temperatures = Vec::with_capacity(self.states.len());
-        let mut voltages = Vec::with_capacity(self.states.len());
-        let mut settled = true;
-        for (id, state) in &self.states {
-            let index = match self.readings.iter().position(|known| known.id == *id) {
-                Some(index) => index,
-                None => {
-                    self.readings.push(Readings {
-                        id: *id,
-                        temperature: VecDeque::with_capacity(READING_TICKS),
-                        voltage: VecDeque::with_capacity(READING_TICKS),
-                    });
-                    self.readings.len() - 1
-                }
-            };
-            let readings = &mut self.readings[index];
-            readings.push(state);
-            temperatures.push((*id, median(&readings.temperature)));
-            voltages.push((*id, median(&readings.voltage)));
-            settled &= readings.full();
+    /// 서보가 뜨거워 쉬는 중이라 받지 않는 까닭. 위층이 허락해 두었으면([`RunLoop::pass_heat`]) 없다.
+    fn heat_block(&self) -> Option<&str> {
+        if self.heat_pass {
+            return None;
         }
-        self.temperatures = temperatures;
-        self.voltages = voltages;
-        self.settled = settled;
+        self.heat.resting()
     }
 
-    /// 가장 뜨거운 서보(판단에 쓰는 온도)가 쉬는 기준에 닿으면 정지해 쉬고, 알림 기준 아래로 식으면 쉬기를 푼다.
-    /// 판단 창이 차기 전에는 보지 않는다.
+    /// 가장 뜨거운 서보(판단에 쓰는 온도)가 쉬는 기준에 닿으면 쉬는 까닭을 걸고 정지한다 (마지막 보호). 알림 기준
+    /// 아래로 식으면 쉬기를 푼다. 위층이 허락해 둔 동안에는 세우지 않는다: 서서 버티면 식지 않는다
+    /// ([`RunLoop::pass_heat`]). 판단 창이 차기 전에는 보지 않는다.
     fn watch_heat(&mut self) {
-        if !self.settled {
-            return;
-        }
-        let Some((id, temperature)) = self.hottest() else {
+        let limits = Limits::of(&self.settings);
+        let Some((id, temperature, level)) = self.heat.level(&limits) else {
             return;
         };
-        let temperature = f64::from(temperature);
-        if temperature >= self.settings.temperature_rest {
-            if self.hot.is_none() {
-                self.hot = Some(format!(
-                    "{}: 온도 {temperature}°C가 쉬는 기준 {}°C에 닿았다",
-                    self.name(id),
-                    self.settings.temperature_rest
-                ));
+        match level {
+            Level::Rest => {
+                if self.mode == Mode::Cooling {
+                    // 토크를 끄고 식히는 중이다: 세울 것이 없다
+                    return;
+                }
+                if self.heat.resting().is_none() {
+                    self.heat.rest(format!(
+                        "{}: 온도 {temperature}°C가 쉬는 기준 {}°C에 닿았다",
+                        self.name(id),
+                        limits.rest
+                    ));
+                }
+                if !self.heat_pass {
+                    self.stop_arm();
+                    self.stop_gripper();
+                }
             }
-            self.stop();
-        } else if temperature < self.settings.temperature_warn {
-            self.hot = None;
+            Level::Warn => {}
+            Level::Normal => self.heat.recover(),
         }
     }
 
@@ -2069,16 +2106,6 @@ impl<B: ServoBus> RunLoop<B> {
         }
         Ok(())
     }
-}
-
-/// 가운데 값 (짝수 개면 위쪽 가운데). 비어 있으면 0이다.
-fn median(values: &VecDeque<i32>) -> i32 {
-    if values.is_empty() {
-        return 0;
-    }
-    let mut sorted: Vec<i32> = values.iter().copied().collect();
-    let middle = sorted.len() / 2;
-    *sorted.select_nth_unstable(middle).1
 }
 
 /// 궤적의 `time` 시각 관절 각 (점 사이는 곧게). 끝을 지났으면 마지막 점과 `true`.
@@ -3954,5 +3981,63 @@ mod tests {
         assert!(run.jog_cartesian(&[0.01, 0.0, 0.0, 0.0, 0.0, 0.0]).is_err());
         let kinematics = Settings::parse(TEST_J3).unwrap().kinematics;
         assert!(run.set_kinematics(kinematics).unwrap_err().contains("여섯"));
+    }
+
+    /// 위층이 허락한 움직임은 뜨거워도 간다 (0032의 온도): 쉬는 기준에 닿아도 세우지 않고, 쉬는 동안에도 궤적,
+    /// 이어서, 조그를 받는다. 허락을 거두면 마지막 보호대로 세우고 받지 않는다.
+    #[test]
+    fn a_permitted_motion_passes_the_heat_rest() {
+        let mut run = two_joints();
+        settle(&mut run);
+        run.pass_heat(true);
+        assert!(run.passes_heat());
+        run.submit(line([1.0, 0.5], 5.0)).unwrap();
+        heat_for(&mut run, 1, 56, READING_TICKS);
+        assert!(run.resting().is_some(), "뜨거운 줄은 안다");
+        assert_eq!(run.mode(), &Mode::Moving, "세우지 않는다");
+        // 멈췄다가 뜨거운 채로 이어 간다
+        run.pause().unwrap();
+        for _ in 0..200 {
+            run.tick(DT);
+        }
+        assert_eq!(run.mode(), &Mode::Paused);
+        run.continue_motion().unwrap();
+        until_holding(&mut run);
+        assert!((run.targets()[0] - 1.0).abs() < 1e-9, "{:?}", run.targets());
+        // 조그도 받고, 가는 동안 세우지 않는다
+        run.jog(&[0.1, 0.0]).unwrap();
+        for _ in 0..10 {
+            run.tick(DT);
+            run.jog(&[0.1, 0.0]).unwrap();
+        }
+        assert_eq!(run.mode(), &Mode::Jogging);
+        // 허락을 거두면 세우고 받지 않는다
+        run.pass_heat(false);
+        run.tick(DT);
+        assert!(run.jog(&[0.1, 0.0]).unwrap_err().contains("뜨거워"));
+        until_holding(&mut run);
+        let now = run.targets().to_vec();
+        let stay = Trajectory {
+            points: vec![(0.0, now.clone()), (1.0, now)],
+        };
+        assert!(run.submit(stay.clone()).unwrap_err().contains("뜨거워"));
+        run.pass_heat(true);
+        run.submit(stay).unwrap();
+    }
+
+    /// 허락이 없으면 멈춘 궤적도 쉬는 기준에 닿을 때 버린다: 이어 갈 것이 남지 않는다.
+    #[test]
+    fn a_paused_motion_is_dropped_when_the_heat_rest_begins() {
+        let mut run = two_joints();
+        settle(&mut run);
+        run.submit(line([1.0, 0.5], 5.0)).unwrap();
+        for _ in 0..50 {
+            run.tick(DT);
+        }
+        run.pause().unwrap();
+        heat_for(&mut run, 1, 56, READING_TICKS);
+        until_holding(&mut run);
+        assert!(run.resting().is_some());
+        assert!(run.continue_motion().is_err());
     }
 }

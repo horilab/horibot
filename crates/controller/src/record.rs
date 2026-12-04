@@ -48,7 +48,8 @@ pub fn servo_values(state: &Snapshot, target: Option<i32>) -> [i32; SERVO_FIELDS
     ]
 }
 
-/// 기록의 실행 루프 상태: 0 붙잡기, 1 궤적, 2 정지, 3 조그, 4 멈춤, 9 고장 (`tools/run_metrics.py`가 읽는다).
+/// 기록의 실행 루프 상태: 0 붙잡기, 1 궤적, 2 정지, 3 조그, 4 멈춤, 5 토크를 끄고 식히기, 9 고장
+/// (`tools/run_metrics.py`가 읽는다).
 pub fn mode_code(mode: &Mode) -> i32 {
     match mode {
         Mode::Holding => 0,
@@ -56,6 +57,7 @@ pub fn mode_code(mode: &Mode) -> i32 {
         Mode::Stopping => 2,
         Mode::Jogging => 3,
         Mode::Paused => 4,
+        Mode::Cooling => 5,
         Mode::Fault(_) => 9,
     }
 }

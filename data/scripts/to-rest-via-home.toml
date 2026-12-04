@@ -6,6 +6,7 @@
 name = "홈 자세를 거쳐 쉬는 자세로"
 joints = ["j1", "j2", "j3", "j4", "j5", "j6"]
 speed_percent = 50
+cooling = true # 서보가 뜨거워 선 뒤에도 돌고, 가는 동안 뜨거워도 서지 않는다 (0032의 온도)
 
 [[steps]]
 move = "home"

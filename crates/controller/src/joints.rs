@@ -9,7 +9,10 @@
 //! - 토크를 켤 때는 목표를 현재 위치로 맞추고 토크 한도·속도·가속을 쓴 뒤 켠다. 이미 켜져 있으면 서보에
 //!   남은 목표와 설정을 이어받고 다시 쓰지 않는다 (0009의 "컨트롤러만 다시 켜짐").
 //! - 서보 보호 비트가 켜져 있거나 로봇 관절의 위치 오프셋이 로봇 설정과 다르면 토크를 켜지도 이어받지도
-//!   않는다 (0024의 서보 보호와 영점).
+//!   않는다 (0024의 서보 보호와 영점). EEPROM 값도 로봇 설정과 견주되, 이 관절 층이 잠근 채 써 둔 시험 값
+//!   ([`Joints::trial`])은 그 값이어도 된다: 시험 값을 쓴 채 토크를 껐다 켜는 식히기 단계가 다시 켠다 (0034).
+//! - 여러 서보를 켜기 전에는 모두 먼저 점검한다 ([`Joints::check_all_ready`]): 일어나기와 식힌 뒤 다시 켜기가 같은
+//!   점검을 쓴다 (0047의 2).
 //! - 한 서보와의 통신이 정한 횟수만큼 잇달아 실패하면 멈춤이 되고, 사람이 풀기 전에는 목표를 쓰지 않는다.
 //! - 서보 하나와 주고받는 읽기와 같은 값 쓰기(점검, 덤프, 토크 켜기·끄기, 시험 값)는 응답이 없거나 깨지면 그
 //!   횟수에 닿을 때까지 다시 한다. 실행 루프의 박자(동기 읽기·쓰기)는 다시 하지 않고 다음 박자에 본다.
@@ -20,6 +23,7 @@ use horibot_servo::feetech::bus::Reply;
 use horibot_servo::feetech::registers::{self as reg, Fault, Register};
 use horibot_servo::feetech::{Error as BusError, ServoBus};
 
+use crate::heat::Monitor;
 use crate::prepare::{model_name, plan};
 use crate::settings::{Calibration, Joint, LoopSettings, RAD_PER_STEP, angle_limits};
 
@@ -289,6 +293,9 @@ pub struct Joints<B: ServoBus> {
     servos: Vec<Servo>,
     caps: Caps,
     stopped: Option<String>,
+    /// 잠근 채 써 둔 시험 값 (서보 ID, 레지스터, 마지막에 쓴 값): 켜기 전 점검이 로봇 설정과 다른 칸 가운데 이
+    /// 값인 것은 봐준다 ([`Joints::trial`])
+    trials: Vec<(u8, Register, i32)>,
 }
 
 impl<B: ServoBus> Joints<B> {
@@ -320,6 +327,7 @@ impl<B: ServoBus> Joints<B> {
             servos,
             caps,
             stopped: None,
+            trials: Vec::new(),
         })
     }
 
@@ -419,14 +427,6 @@ fn ping_again_if_garbled<B: ServoBus>(bus: &mut B, id: u8) -> Result<u16, BusErr
     }
 }
 
-/// 상태 읽기의 응답을 [`Snapshot`]으로 푼다.
-fn snapshot_of(reply: &Reply) -> Snapshot {
-    let get = |register: Register| reply.get(register).unwrap_or_default();
-    Snapshot {
-        torque_enable: get(reg::TORQUE_ENABLE),
-        acceleration: get(reg::ACCELERATION),
-        goal_position: get(reg::GOAL_POSITION),
-        goal_speed: get(reg::GOAL_SPEED),
 /// 관절 층을 열기 전에 서보 하나를 읽는다: 응답이 없거나 깨지면 [`MAX_FAILURES`]번까지 다시 읽는다 (관절 층의
 /// 읽기와 같은 규칙). 실행 명령이 움직이기 전에 팔 자세를 읽을 때 쓴다: 2026-12-04 hori1의 마른 실행에서 서비스를
 /// 멈춘 뒤의 첫 읽기가 J1의 "다른 응답이 왔다"로 섰다. 원인은 확인하지 못했다 (버스는 보내기 전에 받은 채 남은
@@ -445,6 +445,14 @@ pub fn read_again<B: ServoBus>(
     }
 }
 
+/// 상태 읽기의 응답을 [`Snapshot`]으로 푼다.
+fn snapshot_of(reply: &Reply) -> Snapshot {
+    let get = |register: Register| reply.get(register).unwrap_or_default();
+    Snapshot {
+        torque_enable: get(reg::TORQUE_ENABLE),
+        acceleration: get(reg::ACCELERATION),
+        goal_position: get(reg::GOAL_POSITION),
+        goal_speed: get(reg::GOAL_SPEED),
         torque_limit: get(reg::TORQUE_LIMIT),
         lock: get(reg::LOCK),
         position: get(reg::PRESENT_POSITION),
@@ -506,9 +514,49 @@ impl<B: ServoBus> Joints<B> {
         Ok(Enabled::TurnedOn)
     }
 
+    /// 토크를 켜기 전에 모든 서보를 먼저 점검한다 (아무것도 쓰지 않는다): 몇 개만 켠 채 멈추지 않게 (0047의 2).
+    /// 서보마다 [`Joints::check_ready`]를 지나고, 전압이 알림 기준 이상이고, `temperature_warn`을 주면 온도가 그
+    /// 아래여야 한다. 전압과 온도는 `judged`에 그 서보의 판단 값(가운데 값, [`crate::heat`])이 있으면 그것으로, 없으면
+    /// 지금 읽은 값으로 본다: 둘 다 한두 번씩 튀어 읽힌다. 서보마다 지금 상태를 돌려준다. 일어나기(온도도 본다)와
+    /// 식힌 뒤 다시 켜기(온도는 보지 않는다)가 쓴다.
+    pub fn check_all_ready(
+        &mut self,
+        voltage_warn: f64,
+        temperature_warn: Option<f64>,
+        judged: Option<&Monitor>,
+    ) -> Result<Vec<(u8, Snapshot)>, String> {
+        let mut states = Vec::with_capacity(self.servos.len());
+        for id in self.ids() {
+            let (state, servo) = self.check_ready(id)?;
+            let temperature = judged
+                .and_then(|monitor| monitor.temperature_of(id))
+                .unwrap_or(state.temperature);
+            let voltage = judged
+                .and_then(|monitor| monitor.voltage_of(id))
+                .unwrap_or(state.voltage);
+            if let Some(warn) = temperature_warn
+                && f64::from(temperature) >= warn
+            {
+                return Err(format!(
+                    "{}: 온도 {temperature}°C가 알림 기준 {warn}°C 이상이다 (식힌 뒤 일어난다)",
+                    servo.name
+                ));
+            }
+            let volts = f64::from(voltage) / 10.0;
+            if volts < voltage_warn {
+                return Err(format!(
+                    "{}: 전압 {volts} V가 알림 기준 {voltage_warn} V보다 낮다 (서보 전원을 본다)",
+                    servo.name
+                ));
+            }
+            states.push((id, state));
+        }
+        Ok(states)
+    }
+
     /// 토크를 켜거나 이어받기 전의 점검 ([`Joints::enable`]이 보는 것과 같다, 아무것도 쓰지 않는다): 서보 보호 비트가
-    /// 꺼져 있고, 로봇 관절의 위치 오프셋과 EEPROM 값이 로봇 설정과 같다. 지금 상태와 서보를 돌려준다. 컨트롤러
-    /// 서비스가 일어나기 전에 모든 서보를 먼저 본다: 몇 개만 켠 채 멈추지 않게 (0047의 2).
+    /// 꺼져 있고, 로봇 관절의 위치 오프셋과 EEPROM 값이 로봇 설정과 같다 (이 관절 층이 잠근 채 써 둔 시험 값은 그
+    /// 값이어도 된다). 지금 상태와 서보를 돌려준다.
     pub fn check_ready(&mut self, id: u8) -> Result<(Snapshot, Servo), String> {
         let state = self.snapshot(id)?;
         let servo = self.servo(id)?.clone();
@@ -530,7 +578,14 @@ impl<B: ServoBus> Joints<B> {
             }
             if !servo.eeprom.is_empty() {
                 let memory = self.dump(id)?;
-                let changes = plan(&servo.eeprom, &memory)?;
+                let mut changes = plan(&servo.eeprom, &memory)?;
+                // 이 관절 층이 잠근 채 써 둔 시험 값은 로봇 설정과 달라도 된다 (서보 전원을 껐다 켜 처음 값으로
+                // 돌아갔어도 된다)
+                changes.retain(|change| {
+                    !self.trials.iter().any(|&(known, register, value)| {
+                        known == id && register == change.register && value == change.current
+                    })
+                });
                 if !changes.is_empty() {
                     let listed: Vec<String> = changes.iter().map(|c| c.describe()).collect();
                     return Err(format!(
@@ -628,7 +683,8 @@ impl<B: ServoBus> Joints<B> {
     }
 
     /// 잠근 채 바꿔 보기 (EEPROM, 전원을 끄면 사라진다). 서보를 움직이지 않는다. 로봇 관절은 게인과 응답
-    /// 지연만 받는다.
+    /// 지연만 받는다. 쓴 값은 적어 둔다: 켜기 전 점검이 그 칸의 그 값을 로봇 설정과 다르다고 막지 않는다
+    /// ([`Joints::check_ready`]). 처음 값으로 되돌려 쓰면 그 값이 적힌다.
     pub fn trial(&mut self, id: u8, values: &[(Register, i32)]) -> Result<(), String> {
         let servo = self.servo(id)?;
         let name = servo.name.clone();
@@ -641,7 +697,13 @@ impl<B: ServoBus> Joints<B> {
             ));
         }
         self.exchange(id, |bus| bus.write_trial(id, values))
-            .map_err(|e| format!("{name}: 잠근 채 쓰지 못했다: {e}"))
+            .map_err(|e| format!("{name}: 잠근 채 쓰지 못했다: {e}"))?;
+        for &(register, value) in values {
+            self.trials
+                .retain(|&(known, written, _)| !(known == id && written == register));
+            self.trials.push((id, register, value));
+        }
+        Ok(())
     }
 
     fn write(&mut self, id: u8, register: Register, value: i32) -> Result<(), String> {
@@ -1025,6 +1087,20 @@ mod tests {
     }
 
     #[test]
+    fn a_garbled_read_before_opening_is_tried_again() {
+        // 2026-12-04 hori1의 마른 실행: 서비스를 멈춘 뒤 팔 자세를 읽는 첫 응답이 깨졌다
+        let mut bus = open_fake_bus([FakeServo::new(20)]);
+        bus.wire().garble_next = 1;
+        assert!(read_again(&mut bus, 20, &[reg::PRESENT_POSITION]).is_ok());
+        assert_eq!(bus.stats()[&20].bad_reply, 1);
+        // 잇달아 깨지면 정한 횟수만큼만 다시 하고 알린다
+        let mut bus = open_fake_bus([FakeServo::new(20)]);
+        bus.wire().garble_next = u32::try_from(MAX_FAILURES).unwrap();
+        assert!(read_again(&mut bus, 20, &[reg::PRESENT_POSITION]).is_err());
+        assert_eq!(bus.stats()[&20].bad_reply, MAX_FAILURES);
+    }
+
+    #[test]
     fn a_garbled_ping_at_open_is_tried_again() {
         let mut bus = open_fake_bus([FakeServo::new(20)]);
         bus.wire().garble_next = 1;
@@ -1086,20 +1162,6 @@ mod tests {
         assert_eq!(joints.snapshot(3).unwrap().acceleration, 0);
         assert!(joints.snapshot(3).unwrap().torque_on());
         assert!(
-    #[test]
-    fn a_garbled_read_before_opening_is_tried_again() {
-        // 2026-12-04 hori1의 마른 실행: 서비스를 멈춘 뒤 팔 자세를 읽는 첫 응답이 깨졌다
-        let mut bus = open_fake_bus([FakeServo::new(20)]);
-        bus.wire().garble_next = 1;
-        assert!(read_again(&mut bus, 20, &[reg::PRESENT_POSITION]).is_ok());
-        assert_eq!(bus.stats()[&20].bad_reply, 1);
-        // 잇달아 깨지면 정한 횟수만큼만 다시 하고 알린다
-        let mut bus = open_fake_bus([FakeServo::new(20)]);
-        bus.wire().garble_next = u32::try_from(MAX_FAILURES).unwrap();
-        assert!(read_again(&mut bus, 20, &[reg::PRESENT_POSITION]).is_err());
-        assert_eq!(bus.stats()[&20].bad_reply, MAX_FAILURES);
-    }
-
             joints
                 .set_acceleration(3, 255)
                 .unwrap_err()

@@ -2574,6 +2574,10 @@ fn drive_script<B: ServoBus + Send + 'static>(
             }
         }
     }
+    // 식히기 단계는 팔이 쉬는 자세에 앉아 있으면 토크를 끄고 식힌다 (끄면 켜 둔 채보다 빨리 식는다, 0032의 온도)
+    if let Some(rest) = source.settings.pose("rest") {
+        runner.set_rest(*rest, source.settings.seat_within());
+    }
     let mut settings = source.settings.clone();
     if let Some(gain) = source.trials.sag_gain {
         settings.run_loop.sag_gain = gain;
@@ -2923,10 +2927,11 @@ fn drive_loop<B: ServoBus>(
             break status;
         }
     };
-    // 멈췄으면 감속이 끝나 붙잡을 때까지 박자를 더 돌린다 (그 전에 끝내면 마지막 목표에서 갑자기 선다)
+    // 멈췄으면 감속이 끝나 붙잡을 때까지 박자를 더 돌린다 (그 전에 끝내면 마지막 목표에서 갑자기 선다). 토크를 끄고
+    // 식히던 팔은 앉은 채 꺼진 대로 둔다
     if matches!(status, Status::Stopped(_)) {
         for _ in 0..1000 {
-            if matches!(run.mode(), Mode::Holding | Mode::Fault(_)) {
+            if matches!(run.mode(), Mode::Holding | Mode::Fault(_) | Mode::Cooling) {
                 break;
             }
             last_t = tick(&mut run, "settle", &mut stats);
@@ -2960,7 +2965,7 @@ fn drive_loop<B: ServoBus>(
     }
     Ok(LoopEnd {
         status,
-        released: runner.released(),
+        released: runner.released() || *run.mode() == Mode::Cooling,
         mode: format!("{:?}", run.mode()),
         stats,
         restored,

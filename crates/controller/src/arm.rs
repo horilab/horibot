@@ -16,6 +16,11 @@
 //! - 이동 명령은 계획과 부딪힘 검사를 마친 뒤에 답한다. 줄의 다음 이동은 앞 이동의 끝에서 계획한다.
 //! - 정지는 누가 보내도 받고 조종권을 푼다. 보호 정지와 고장에는 줄을 버리고 조종권을 컨트롤러로 돌리고 수동
 //!   모드가 된다. 사람 쪽 손님이 확인해야 다시 움직인다.
+//! - 뜨거운 팔 (0032의 온도): 서보가 쉬는 기준에 닿으면 실행 루프가 세우고(마지막 보호) 이 층이 보호 정지(과열)로
+//!   둔다. 확인은 알림 기준 아래로 식은 뒤에만 받는다. 뜨겁고 보호 정지 중인 팔([`Arm::hot_stop`], 멈춘 까닭은
+//!   따지지 않는다)에서는 조종권을 쥔 사람 쪽 손님이 확인 전에도 쉬러 보내고, 조그하고, 그리퍼를 열 수 있다 (닫지는
+//!   않는다): 짐이 큰 자세에서 서서 버티면 식지 않고 더 오르고, 손가락이 물체 사이에 있으면 먼저 빼야 한다. 무엇을
+//!   허락할지는 이 층이 쥐고, 허락한 동안만 실행 루프가 뜨거워도 간다 ([`Arm::heat_pass`]).
 //! - 게임패드는 컨트롤러 안의 손님이다: LT를 쥐는 순간 조종권을 가져가고, 준비에서는 조그 단계([`JogSession`])가
 //!   돈다. 켜고 끄는 키는 0047의 5다.
 //! - 허용 (0048의 2): API 손님은 허용 신호를 50 ms마다 보내고, 0.2초 안에 오지 않으면 뗀 것으로 본다. 누르기
@@ -37,6 +42,7 @@ use horibot_servo::feetech::ServoBus;
 
 use crate::check::Console;
 use crate::gamepad::{Buzz, PadState, button};
+use crate::heat::{Level, Limits, Monitor};
 use crate::installation::Installation;
 use crate::jog::{
     self, Command as JogCommand, DEADMAN, JogInput, JogKit, JogOutcome, JogReport, JogSession,
@@ -62,8 +68,6 @@ pub const QUEUE_LIMIT: usize = 32;
 const GRIP_TIMEOUT: f64 = 10.0;
 /// 쉬는 자세에 닿은 뒤 앉았는지 보기 전에 기다리는 시간 [s] (처짐 보정과 서보가 자리를 잡는다)
 const SEAT_SETTLE: f64 = 0.5;
-/// 앉았다고 보는 폭 [°]: 로봇 설정의 앉는 닿음(`rest_contact.within_deg`)이 없을 때
-const DEFAULT_SEAT_DEG: f64 = 2.0;
 /// 게임패드 A를 이만큼 [s] 쥐면 확인이다 (멈춤 뒤)
 const RECOVER_HOLD: f64 = 1.0;
 /// 게임패드 +를 이만큼 [s] 쥐면 파이를 끈다 (꺼짐에서)
@@ -145,6 +149,12 @@ pub struct View {
     pub targets: [f64; 6],
     /// 마지막에 읽은 서보 상태 (ID 순서는 관절 층의 순서)
     pub servos: Vec<(u8, Snapshot)>,
+    /// 서보마다 판단에 쓰는 온도 [°C]: 최근에 읽은 값의 가운데 값 ([`crate::heat`]). 읽은 적이 없는 서보는 없다
+    pub temperatures: Vec<(u8, i32)>,
+    /// 열 상태: 쉬는 까닭이 걸렸거나 쉬는 기준 이상이면 쉬기, 알림 기준 이상이면 알림
+    pub heat: Level,
+    /// 가장 뜨거운 서보의 ID (판단 온도로). 읽은 서보가 없으면 없다
+    pub hottest: Option<u8>,
     pub gripper: Option<GripperView>,
     pub jog: JogStatus,
     /// API 조그의 지금 입력 (축마다 -1 ~ 1). 조그 중이 아니면 없다
@@ -502,7 +512,7 @@ fn ok() -> Reply {
 }
 
 /// 서보 ID → API의 관절 번호 (팔은 ID가 관절 번호, 그리퍼는 7).
-fn joint_number(id: u8) -> Option<u8> {
+pub fn joint_number(id: u8) -> Option<u8> {
     match id {
         1..=6 => Some(id),
         id if GRIPPER_IDS.contains(&id) => Some(7),
@@ -575,6 +585,8 @@ pub struct Arm<B: ServoBus> {
     now: f64,
     next_read: f64,
     states: Vec<(u8, Snapshot)>,
+    /// 꺼짐에서 읽은 온도와 전압의 판단 창. 토크를 끌 때 실행 루프의 창과 쉬는 까닭을 이어받는다 ([`Arm::seat`])
+    heat: Monitor,
     warned: BTreeSet<String>,
     /// 기록에 남긴 마지막 깨진 서보 응답의 때 [유닉스 s]
     garbled_seen: f64,
@@ -668,6 +680,7 @@ impl<B: ServoBus> Arm<B> {
             now,
             next_read: now,
             states: Vec::new(),
+            heat: Monitor::new(),
             warned: BTreeSet::new(),
             garbled_seen: f64::NEG_INFINITY,
             garbled_noted: f64::NEG_INFINITY,
@@ -893,8 +906,10 @@ impl<B: ServoBus> Arm<B> {
     /// 끊겼거나 없다)다.
     pub fn tick(&mut self, now: f64, dt: f64, pad: Option<&PadState>) {
         self.now = now;
+        let heat_pass = self.heat_pass();
         match &mut self.power {
             Power::On(run) => {
+                run.pass_heat(heat_pass);
                 run.tick(dt);
             }
             Power::Off(_) | Power::Bus(_) => self.watch_off(),
@@ -1066,7 +1081,14 @@ impl<B: ServoBus> Arm<B> {
             }
             Power::Bus(_) | Power::Taken => {}
         }
+        let monitor = match &self.power {
+            Power::On(run) => run.heat(),
+            _ => &self.heat,
+        };
         View {
+            temperatures: monitor.temperatures().to_vec(),
+            heat: monitor.state(&Limits::of(&self.settings.run_loop)),
+            hottest: monitor.hottest().map(|(id, _)| id),
             phase: self.phase,
             safety: self.safety,
             motion: self.motion(),
@@ -1253,16 +1275,19 @@ impl<B: ServoBus> Arm<B> {
     /// 허용으로(또는 멈춤 명령으로) 선 흐름을 이어 간다 (게임패드는 LT를 쥔 채 홈, API는 허용을 누른 채 이어서나
     /// 같은 명령).
     fn continue_procedure(&mut self) -> Result<(), String> {
-        let Some(Procedure::Wake { waiting, .. } | Procedure::Rest { waiting, .. }) =
-            &mut self.procedure
-        else {
+        if self.procedure.is_none() {
             return Err("이어 갈 흐름이 없다".to_owned());
-        };
-        *waiting = false;
+        }
+        // 실행 루프가 이어 가지 못하면 선 채로 둔다 (기다림을 먼저 풀면 다시 이어 갈 길이 없어진다)
         if let Power::On(run) = &mut self.power
             && run.mode() == &LoopMode::Paused
         {
             run.continue_motion()?;
+        }
+        if let Some(Procedure::Wake { waiting, .. } | Procedure::Rest { waiting, .. }) =
+            &mut self.procedure
+        {
+            *waiting = false;
         }
         self.paused = false;
         self.clear_reason(&[ReasonKind::EnableReleased, ReasonKind::EnableLost]);
@@ -1527,6 +1552,54 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
+    /// 지금 뜨겁고 보호 정지 중이다 (확인 전): 서보가 쉬는 기준에 닿아 알림 기준 아래로 식지 않았고, 팔은 보호
+    /// 정지로 서 있다. 멈춘 까닭은 따지지 않는다: 끊김이나 다시 뜸으로 선 뒤에 뜨거워진 팔도 같다.
+    pub fn hot_stop(&self) -> bool {
+        self.safety == Safety::Stopped
+            && matches!(&self.power, Power::On(run) if run.resting().is_some())
+    }
+
+    /// 쉬러 가는 중이다 (쉬러 가기의 흐름이 돈다).
+    fn retreating(&self) -> bool {
+        matches!(self.procedure, Some(Procedure::Rest { .. }))
+    }
+
+    /// 실행 루프에 뜨거워도 가라고 허락하는가 ([`RunLoop::pass_heat`], 박자마다 넘긴다): 쉬러 가는 동안, 그리고
+    /// 뜨겁고 보호 정지 중인 팔의 조종권을 사람 쪽 손님이 쥔 동안이다 (그동안 받는 것은 쉬러 가기, 조그, 그리퍼
+    /// 열기뿐이다, [`Arm::check_hot_escape`]). 그 밖에는 실행 루프가 쉬는 기준에서 세우고 받지 않는다.
+    fn heat_pass(&self) -> bool {
+        self.retreating()
+            || (self.hot_stop()
+                && self
+                    .control
+                    .as_ref()
+                    .is_some_and(|owner| human_side(owner.kind)))
+    }
+
+    /// 뜨겁고 보호 정지 중인 팔을 사람 쪽이 움직이는 조건 (쉬러 가기, 조그, 그리퍼 열기): 사람 쪽이고, 하는 흐름이
+    /// 없고, 조종권을 쥐었고, 허용이 걸린 손님이면 허용을 누르고 있다 (확인 전이라 응용은 움직이지 못한다).
+    fn check_hot_escape(&self, client: &Client) -> Result<(), Refusal> {
+        if !human_side(client.kind) {
+            return Err((
+                ReplyCode::BadState,
+                "뜨거워 선 팔은 사람 쪽만 움직인다 (쉬러 가기, 조그, 그리퍼 열기)".to_owned(),
+            ));
+        }
+        if self.procedure.is_some() {
+            return Err((
+                ReplyCode::BadState,
+                "일어나거나 쉬러 가는 중이다".to_owned(),
+            ));
+        }
+        if !self.holds_control(client) {
+            return Err((
+                ReplyCode::NoControl,
+                "조종권이 없다 (조종권 받기 먼저)".to_owned(),
+            ));
+        }
+        self.check_enable(client)
+    }
+
     /// 켜고 끄는 명령의 공통 조건: 정상이고, 하는 흐름이 없고, 조종권을 쥐었고, 응용이면 자동 모드이고, 허용이 걸린
     /// 손님이면 허용을 누르고 있다.
     fn check_lifecycle(&self, client: &Client) -> Result<(), Refusal> {
@@ -1571,7 +1644,14 @@ impl<B: ServoBus> Arm<B> {
         if self.phase == Phase::Resting && self.procedure_waiting() {
             return Some(self.continue_by(client));
         }
-        if let Err((code, why)) = self.check_lifecycle(client) {
+        // 뜨겁고 보호 정지 중인 팔은 사람이 확인하기 전에도 쉬러 보낸다: 식은 뒤에야 확인을 받는데, 짐이 큰 자세에서
+        // 서서 버티면 식지 않고 더 오른다 (2026-12-04). 컨트롤러는 바깥 물체를 몰라, 보내는 것은 팔을 보는 사람 쪽이다
+        let check = if self.hot_stop() {
+            self.check_hot_escape(client)
+        } else {
+            self.check_lifecycle(client)
+        };
+        if let Err((code, why)) = check {
             return Some(reply(code, why));
         }
         if self.phase != Phase::Ready {
@@ -1741,7 +1821,21 @@ impl<B: ServoBus> Arm<B> {
         grasp: bool,
         queued: bool,
     ) -> Option<Reply> {
-        if let Err((code, why)) = self.accept_motion(client) {
+        // 뜨겁고 보호 정지 중인 팔: 사람 쪽은 그리퍼를 열 수 있다 (쥔 물건을 놓고 쉬러 보낸다). 닫지는 않는다
+        let escape = self.hot_stop();
+        let accepted = if !escape {
+            self.accept_motion(client)
+        } else if grasp {
+            Err((
+                ReplyCode::BadState,
+                "뜨거워 선 팔은 그리퍼를 열기만 한다 (닫지 않는다)".to_owned(),
+            ))
+        } else if self.phase != Phase::Ready {
+            Err((ReplyCode::BadState, "준비가 아니다".to_owned()))
+        } else {
+            self.check_hot_escape(client)
+        };
+        if let Err((code, why)) = accepted {
             return Some(reply(code, why));
         }
         if cmd.is_none() {
@@ -1760,6 +1854,9 @@ impl<B: ServoBus> Arm<B> {
                 ReplyCode::BadValue,
                 format!("그리퍼 폭은 0 ~ {max} mm다: {width}"),
             ));
+        }
+        if escape {
+            return Some(self.open_while_hot(width, queued));
         }
         self.clear_passing_reason();
         if queued {
@@ -1810,6 +1907,39 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
+    /// 뜨겁고 보호 정지 중인 팔의 그리퍼를 연다 ([`Arm::grip_by`]가 조건을 본 뒤): 지금 폭보다 넓게, 바로만 연다
+    /// (줄은 보호 정지 동안 돌지 않는다). 도는 명령으로 두지 않아 끝 이벤트는 없다: 폭과 상태는 상태에 보인다.
+    fn open_while_hot(&mut self, width: f64, queued: bool) -> Reply {
+        if queued {
+            return reply(
+                ReplyCode::BadState,
+                "뜨거워 선 팔의 그리퍼는 바로 연다 (줄에 세우지 않는다)",
+            );
+        }
+        let Power::On(run) = &mut self.power else {
+            return reply(ReplyCode::BadState, "토크가 꺼져 있다");
+        };
+        let Some((now, _)) = run.gripper() else {
+            return reply(ReplyCode::BadState, "그리퍼가 없다");
+        };
+        if width < now {
+            return reply(
+                ReplyCode::BadState,
+                format!(
+                    "뜨거워 선 팔은 그리퍼를 열기만 한다: {width} mm는 지금 폭 {now:.1} mm보다 좁다"
+                ),
+            );
+        }
+        if let Err(why) = run.grip(width) {
+            return reply(ReplyCode::Failed, why);
+        }
+        self.grip_target = width;
+        reply(
+            ReplyCode::Ok,
+            "뜨거워 선 팔의 그리퍼를 열었다 (끝 이벤트는 없다)",
+        )
+    }
+
     fn pause_by(&mut self, client: &Client) -> Reply {
         if !self.holds_control(client) {
             return reply(ReplyCode::NoControl, "조종권이 없다");
@@ -1827,7 +1957,8 @@ impl<B: ServoBus> Arm<B> {
         if !self.holds_control(client) {
             return reply(ReplyCode::NoControl, "조종권이 없다");
         }
-        if self.safety != Safety::Normal {
+        // 뜨겁고 보호 정지 중인 팔을 쉬러 보내다 멈춘 흐름은 확인 전에도 이어 간다
+        if self.safety != Safety::Normal && !(self.hot_stop() && self.retreating()) {
             return reply(
                 ReplyCode::BadState,
                 "멈춤이나 고장: 사람이 확인한 뒤에 받는다",
@@ -1860,7 +1991,8 @@ impl<B: ServoBus> Arm<B> {
     // ===== API 조그 (0048의 8, 0047의 4) =====
 
     /// API의 조그와 걸음을 받아도 되는지: 사람 쪽이고, 준비(정상)에서 흐름이 없고, 조종권을 쥐었고, 허용이 걸린
-    /// 손님이면 허용을 누르고 있고, 이동 줄이 돌지 않는다 (그리퍼는 돌아도 된다).
+    /// 손님이면 허용을 누르고 있고, 이동 줄이 돌지 않는다 (그리퍼는 돌아도 된다). 뜨겁고 보호 정지 중인 팔도
+    /// 받는다 (확인 전에 손가락을 물체 밖으로 빼고 쉬러 보낸다. 한계와 부딪힘 지킴이는 그대로다).
     fn check_jog(&self, client: &Client) -> Result<(), Refusal> {
         if !human_side(client.kind) {
             return Err((
@@ -1874,7 +2006,11 @@ impl<B: ServoBus> Arm<B> {
                 "이 컨트롤러는 조그를 쓰지 못한다 (조그 설정이 없다)".to_owned(),
             ));
         }
-        self.check_lifecycle(client)?;
+        if self.hot_stop() {
+            self.check_hot_escape(client)?;
+        } else {
+            self.check_lifecycle(client)?;
+        }
         if self.phase != Phase::Ready {
             return Err((
                 ReplyCode::BadState,
@@ -1968,7 +2104,8 @@ impl<B: ServoBus> Arm<B> {
         let Some(owner) = self.control.clone() else {
             return;
         };
-        if self.phase != Phase::Ready || self.safety != Safety::Normal || self.procedure.is_some() {
+        let stopped = self.safety != Safety::Normal && !self.hot_stop();
+        if self.phase != Phase::Ready || stopped || self.procedure.is_some() {
             self.end_jog();
             self.api_jog.last = None;
             self.api_jog.steps.clear();
@@ -2511,7 +2648,10 @@ impl<B: ServoBus> Arm<B> {
                     ),
                 };
                 self.trip(safety, cause, event, reason);
-            } else if let Some(reason) = hot {
+            } else if let Some(reason) = hot
+                && !self.retreating()
+            {
+                // 쉬러 가는 중에 뜨거워지면 세우지 않고 마저 앉는다: 쉬는 자세가 식히는 자리다 (2026-12-04)
                 self.trip(
                     Safety::Stopped,
                     Some(StopCause::Overheat),
@@ -2523,6 +2663,15 @@ impl<B: ServoBus> Arm<B> {
                     reason,
                 );
             }
+        } else if self.safety == Safety::Stopped
+            && let Some(reason) = hot
+            && self
+                .reason
+                .as_ref()
+                .is_none_or(|entry| entry.reason.kind != ReasonKind::Overheat)
+        {
+            // 다른 까닭으로 선 뒤에 뜨거워졌다: 까닭을 과열로 바꿔, 사람 쪽이 쉬러 보낼 수 있음을 보인다
+            self.set_reason(ReasonKind::Overheat, reason, None, None);
         }
         for warning in warnings {
             if self.warned.insert(warning.clone()) {
@@ -2616,12 +2765,19 @@ impl<B: ServoBus> Arm<B> {
         match &mut self.power {
             Power::Off(joints) => match joints.read_all() {
                 Ok(states) => {
+                    // 꺼진 동안에도 같은 창에 넣는다. 걸려 있던 쉬는 까닭은 알림 기준 아래로 식으면 푼다
+                    self.heat.observe(&states);
+                    let limits = Limits::of(&self.settings.run_loop);
+                    if matches!(self.heat.level(&limits), Some((_, _, Level::Normal))) {
+                        self.heat.recover();
+                    }
                     self.states = states;
                     // 서보가 다시 답한다 (일어나지 못한 까닭 같은 다른 까닭은 다음 일어나기까지 둔다)
                     self.clear_reason(&[ReasonKind::NoServoPower]);
                 }
                 Err(why) => {
                     self.states.clear();
+                    self.heat.forget_readings();
                     self.set_reason(
                         ReasonKind::NoServoPower,
                         format!("{NO_ANSWER}: {why}"),
@@ -2632,6 +2788,7 @@ impl<B: ServoBus> Arm<B> {
             },
             Power::Bus(_) => {
                 self.states.clear();
+                self.heat.forget_readings();
                 if self.reason.is_none() {
                     self.set_reason(ReasonKind::NoServoPower, NO_ANSWER.to_owned(), None, None);
                 }
@@ -2725,28 +2882,15 @@ impl<B: ServoBus> Arm<B> {
         let caps = Caps::for_loop(&self.settings.run_loop);
         let mut joints = Joints::try_open(bus, servos, caps)?;
         if !takeover {
+            // 온도와 전압은 꺼짐에서 읽어 온 판단 값으로 본다 (꺼짐에서 열지 않는 그리퍼 서보는 지금 읽은 값)
             let limits = self.settings.run_loop;
-            for id in joints.ids() {
-                let checked = joints.check_ready(id).and_then(|(state, servo)| {
-                    if f64::from(state.temperature) >= limits.temperature_warn {
-                        Err(format!(
-                            "{}: 온도 {}°C가 알림 기준 {}°C 이상이다 (식힌 뒤 일어난다)",
-                            servo.name, state.temperature, limits.temperature_warn
-                        ))
-                    } else if f64::from(state.voltage) / 10.0 < limits.voltage_warn {
-                        Err(format!(
-                            "{}: 전압 {} V가 알림 기준 {} V보다 낮다 (서보 전원을 본다)",
-                            servo.name,
-                            f64::from(state.voltage) / 10.0,
-                            limits.voltage_warn
-                        ))
-                    } else {
-                        Ok(())
-                    }
-                });
-                if let Err(why) = checked {
-                    return Err((joints.into_bus(), why));
-                }
+            let checked = joints.check_all_ready(
+                limits.voltage_warn,
+                Some(limits.temperature_warn),
+                Some(&self.heat),
+            );
+            if let Err(why) = checked {
+                return Err((joints.into_bus(), why));
             }
         }
         match RunLoop::try_start(joints, self.settings.run_loop, gripper) {
@@ -2998,6 +3142,7 @@ impl<B: ServoBus> Arm<B> {
                     let legs: VecDeque<Trajectory> = planned.legs.into();
                     let step = match &mut self.power {
                         Power::On(run) if run.gripper().is_some() => {
+                            // 쉬러 가며 닫는 그리퍼는 뜨거워도 세우지 않는다 (0032의 온도, [`Arm::heat_pass`])
                             let _ = run.grip(0.0);
                             self.grip_target = 0.0;
                             RestStep::Closing {
@@ -3156,6 +3301,8 @@ impl<B: ServoBus> Arm<B> {
                         let go = legs.is_empty() || !(waiting || paused);
                         if run.mode() == &LoopMode::Holding && go {
                             match legs.pop_front() {
+                                // 쉬러 가는 길은 뜨거워도 간다: 서서 버티면 식지 않는다 (0032의 온도,
+                                // [`Arm::heat_pass`])
                                 Some(next) => match run.submit(next) {
                                     Ok(()) => Some(RestStep::Moving(legs)),
                                     Err(why) => {
@@ -3201,12 +3348,7 @@ impl<B: ServoBus> Arm<B> {
 
     /// 쉬는 자세에 닿았다: 앉았으면(J2, J3이 앉는 폭 안) 토크를 끄고 꺼짐이 된다.
     fn seat(&mut self, _by: Client, shutdown: bool) {
-        let within = self
-            .settings
-            .collision
-            .as_ref()
-            .and_then(|c| c.rest_contact.as_ref())
-            .map_or(DEFAULT_SEAT_DEG.to_radians(), |contact| contact.within);
+        let within = self.settings.seat_within();
         let q = self.view().q;
         let off = [1, 2].map(|k| (q[k] - self.rest[k]).abs());
         if off.iter().any(|d| !(d.is_finite() && *d <= within)) {
@@ -3228,6 +3370,8 @@ impl<B: ServoBus> Arm<B> {
             self.abort_rest(ReasonKind::Other, format!("토크를 끄지 못했다: {why}"));
             return;
         }
+        // 꺼짐의 읽기가 판단 창과 쉬는 까닭을 이어받는다
+        self.heat = run.heat().clone();
         let bus = (*run).into_joints().into_bus();
         self.power = self.reopen(bus);
         self.next_read = self.now;
@@ -3438,7 +3582,7 @@ impl<B: ServoBus> Arm<B> {
 
     fn motion(&self) -> Motion {
         match self.loop_mode() {
-            None | Some(LoopMode::Fault(_)) => Motion::Still,
+            None | Some(LoopMode::Fault(_) | LoopMode::Cooling) => Motion::Still,
             Some(LoopMode::Holding) => {
                 if self.paused && (self.running.is_some() || !self.queue.is_empty()) {
                     Motion::Paused
@@ -4129,6 +4273,67 @@ mod tests {
         assert!(!rig.shutdown);
     }
 
+    /// 서보가 쉬는 기준에 닿아 서면(과열 정지) 사람 쪽은 확인 없이 쉬러 보낼 수 있다: 짐이 큰 자세에서 서서 버티면
+    /// 식지 않고 더 오른다 (2026-12-04, 0032의 온도). 가는 동안 뜨거워도 서지 않고 앉아 토크를 끈다. 응용은 보내지
+    /// 못하고, 멈춤은 꺼진 뒤 사람이 확인해 푼다.
+    #[test]
+    fn an_overheat_stop_still_lets_a_person_send_the_arm_to_rest() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        let hot = settings().run_loop.temperature_rest as i32 + 2;
+        rig.fake(2).set(reg::PRESENT_TEMPERATURE, hot);
+        rig.until(300, "과열 정지", |rig| {
+            rig.arm.safety() == Safety::Stopped
+        });
+        assert!(rig.has(|e| matches!(
+            e,
+            Event::ProtectiveStop {
+                cause: StopCause::Overheat,
+                ..
+            }
+        )));
+        rig.send(&app(), 1, ToController::Rest);
+        assert_eq!(rig.code(2, 1), ReplyCode::BadState);
+        rig.send(&who, 3, ToController::TakeControl);
+        assert_eq!(rig.code(1, 3), ReplyCode::Ok);
+        rig.send(&who, 4, ToController::Rest);
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 4), ReplyCode::Ok);
+        rig.until(4000, "쉬러 가기", |rig| rig.arm.phase() == Phase::Off);
+        for id in [1, 2, 3, 4, 5, 6] {
+            assert!(!rig.torque(id), "{id}");
+        }
+        let q = rig.arm.view().q;
+        assert!((q[1].to_degrees() - REST[1]).abs() < 0.2, "{q:?}");
+        assert_eq!(rig.arm.safety(), Safety::Stopped);
+        rig.fake(2).set(reg::PRESENT_TEMPERATURE, 30);
+        rig.send(&who, 5, ToController::Recover);
+        assert_eq!(rig.code(1, 5), ReplyCode::Ok);
+        assert_eq!(rig.arm.safety(), Safety::Normal);
+    }
+
+    /// 쉬러 가는 동안 뜨거워져도 세우지 않고 마저 앉는다 (쉬는 자세가 식히는 자리다).
+    #[test]
+    fn getting_hot_on_the_way_to_rest_does_not_stop_the_arm() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(&who, 3, ToController::Rest);
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 3), ReplyCode::Ok);
+        rig.ticks(20);
+        assert_eq!(rig.arm.phase(), Phase::Resting);
+        let hot = settings().run_loop.temperature_rest as i32 + 2;
+        rig.fake(3).set(reg::PRESENT_TEMPERATURE, hot);
+        rig.until(4000, "쉬러 가기", |rig| rig.arm.phase() == Phase::Off);
+        assert_eq!(rig.arm.safety(), Safety::Normal);
+        assert!(!rig.has(|e| matches!(e, Event::ProtectiveStop { .. })));
+        for id in [1, 2, 3, 4, 5, 6] {
+            assert!(!rig.torque(id), "{id}");
+        }
+    }
+
     #[test]
     fn shutdown_rests_first_and_then_asks_the_service_to_power_off() {
         let mut rig = rig();
@@ -4579,6 +4784,247 @@ mod tests {
         assert!(
             rig.arm.control().is_none(),
             "응용의 허용은 조종권을 가져오지 않는다"
+        );
+    }
+
+    /// 서보 하나를 쉬는 기준 위로 데운다.
+    fn heat(rig: &mut Rig, id: u8) -> i32 {
+        let hot = settings().run_loop.temperature_rest as i32 + 2;
+        rig.fake(id).set(reg::PRESENT_TEMPERATURE, hot);
+        hot
+    }
+
+    fn resting_and_moving(rig: &Rig) -> bool {
+        rig.arm.phase() == Phase::Resting && rig.arm.view().motion == Motion::Moving
+    }
+
+    /// 과열 정지 뒤 펜던트가 쉬러 보내다 허용을 놓으면 길 위에 서고, 허용을 누른 채 이어서나 같은 명령을 보내면
+    /// 뜨거운 채로도 이어 가 앉는다 (2026-12-04 검토: 전에는 "뜨거워 이어 가지 않는다"로 길 위에 남았다).
+    #[test]
+    fn a_rest_from_an_overheat_stop_continues_after_the_enable_was_released() {
+        let mut rig = rig();
+        let who = pendant();
+        rig.flow(&who, enable(true));
+        rig.send(&who, 2, ToController::Wake);
+        assert_eq!(rig.code(3, 2), ReplyCode::Ok);
+        rig.held_until(&who, 6000, "일어나기", |rig| {
+            rig.arm.phase() == Phase::Ready
+        });
+        heat(&mut rig, 2);
+        rig.until(300, "과열 정지", |rig| {
+            rig.arm.safety() == Safety::Stopped
+        });
+        rig.flow(&who, enable(true));
+        rig.send(&who, 4, ToController::Rest);
+        rig.held_until(&who, 3000, "쉬러 가며 움직임", resting_and_moving);
+        assert_eq!(rig.code(3, 4), ReplyCode::Ok);
+        // 허용을 놓으면 길 위에 선다
+        rig.flow(&who, enable(false));
+        rig.until(300, "길 위에 섬", |rig| {
+            rig.arm.view().motion == Motion::Paused
+        });
+        assert!(rig.paused_by(PauseCause::Released));
+        // 허용 없이는 이어 가지 않고, 흐름은 기다리는 채로 남는다
+        rig.send(&who, 5, ToController::Rest);
+        assert_eq!(rig.code(3, 5), ReplyCode::BadState);
+        rig.ticks(50);
+        assert_eq!(rig.arm.view().motion, Motion::Paused);
+        // 허용을 누른 채 이어서: 확인 전이고 뜨거운 채여도 간다
+        rig.flow(&who, enable(true));
+        rig.send(&who, 6, ToController::Resume);
+        assert_eq!(rig.code(3, 6), ReplyCode::Ok);
+        for k in 0..30 {
+            if k % 5 == 0 {
+                rig.flow(&who, enable(true));
+            }
+            rig.tick_with(None);
+        }
+        assert!(resting_and_moving(&rig));
+        // 한 번 더 놓았다가, 이번에는 같은 명령(쉬러 가기)으로 이어 간다
+        rig.flow(&who, enable(false));
+        rig.until(300, "다시 길 위에 섬", |rig| {
+            rig.arm.view().motion == Motion::Paused
+        });
+        rig.flow(&who, enable(true));
+        rig.send(&who, 7, ToController::Rest);
+        assert_eq!(rig.code(3, 7), ReplyCode::Ok);
+        rig.held_until(&who, 6000, "앉기", |rig| rig.arm.phase() == Phase::Off);
+        assert_eq!(rig.arm.safety(), Safety::Stopped, "확인은 꺼짐에서 한다");
+        for id in [1, 2, 3, 4, 5, 6] {
+            assert!(!rig.torque(id), "{id}");
+        }
+    }
+
+    /// 보통 쉬러 가기가 가는 동안 뜨거워진 뒤 멈춤 명령을 받아도, 이어서로 마저 앉는다.
+    #[test]
+    fn a_rest_that_got_hot_on_the_way_resumes_after_a_pause() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(&who, 3, ToController::Rest);
+        rig.until(3000, "쉬러 가며 움직임", resting_and_moving);
+        rig.ticks(20);
+        heat(&mut rig, 3);
+        rig.ticks(150);
+        assert_eq!(rig.arm.safety(), Safety::Normal);
+        rig.send(&who, 4, ToController::Pause);
+        assert_eq!(rig.code(1, 4), ReplyCode::Ok);
+        rig.until(300, "멈춤", |rig| rig.arm.view().motion == Motion::Paused);
+        rig.send(&who, 5, ToController::Resume);
+        assert_eq!(rig.code(1, 5), ReplyCode::Ok);
+        rig.until(6000, "앉기", |rig| rig.arm.phase() == Phase::Off);
+        assert_eq!(rig.arm.safety(), Safety::Normal);
+    }
+
+    /// 다른 까닭(끊김)으로 선 뒤에 뜨거워진 팔도 사람 쪽이 확인 전에 쉬러 보낸다: 멈춘 까닭은 따지지 않는다
+    /// (2026-12-04 검토: 전에는 확인은 "아직 뜨겁다", 쉬러 가기는 "확인한 뒤"로 둘 다 거절됐다). 꺼진 뒤의 상태도
+    /// 판단 온도와 쉬기를 내고, 식으면 풀린다.
+    #[test]
+    fn an_arm_that_got_hot_after_another_stop_can_be_sent_to_rest() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(&who, 3, move_to(named("rest_above"), Some(20.0)));
+        rig.ticks(50);
+        rig.arm.disconnected(1);
+        rig.until(300, "끊김 정지", |rig| {
+            rig.arm.safety() == Safety::Stopped && rig.arm.still()
+        });
+        assert!(!rig.arm.hot_stop());
+        let again = client(ClientKind::Tool, 5);
+        rig.send(&again, 1, ToController::TakeControl);
+        assert_eq!(rig.code(5, 1), ReplyCode::Ok);
+        // 뜨겁지 않은 보호 정지는 확인이 먼저다
+        rig.send(&again, 2, ToController::Rest);
+        assert_eq!(rig.code(5, 2), ReplyCode::BadState);
+        let hot = heat(&mut rig, 2);
+        rig.until(300, "뜨거워짐", |rig| rig.arm.hot_stop());
+        rig.ticks(2);
+        let view = rig.arm.view();
+        assert_eq!(
+            view.reason.as_ref().map(|reason| reason.kind),
+            Some(ReasonKind::Overheat),
+            "까닭이 과열로 바뀐다"
+        );
+        assert_eq!(view.heat, Level::Rest);
+        assert_eq!(view.hottest, Some(2));
+        assert!(
+            view.temperatures.contains(&(2, hot)),
+            "{:?}",
+            view.temperatures
+        );
+        rig.send(&again, 3, ToController::Recover);
+        assert_eq!(
+            rig.code(5, 3),
+            ReplyCode::BadState,
+            "식은 뒤에만 확인을 받는다"
+        );
+        // 응용은 보내지 못한다
+        rig.send(&app(), 1, ToController::Rest);
+        assert_eq!(rig.code(2, 1), ReplyCode::BadState);
+        rig.send(&again, 4, ToController::Rest);
+        rig.tick_with(None);
+        assert_eq!(rig.code(5, 4), ReplyCode::Ok);
+        rig.until(6000, "앉기", |rig| rig.arm.phase() == Phase::Off);
+        // 꺼짐의 읽기가 판단 창과 쉬는 까닭을 이어받는다
+        let view = rig.arm.view();
+        assert_eq!(view.heat, Level::Rest);
+        assert!(
+            view.temperatures.contains(&(2, hot)),
+            "{:?}",
+            view.temperatures
+        );
+        // 식으면 풀린다 (꺼짐은 0.1초마다 읽어 가운데 값이 바뀌는 데 5초쯤 걸린다)
+        rig.fake(2).set(reg::PRESENT_TEMPERATURE, 30);
+        rig.until(1000, "식음", |rig| rig.arm.view().heat == Level::Normal);
+        assert!(rig.arm.view().temperatures.contains(&(2, 30)));
+    }
+
+    /// 뜨겁고 보호 정지 중인 팔에서 사람 쪽은 그리퍼를 열 수 있다: 쥔 물건을 놓고 쉬러 보낸다. 닫기, 더 좁게 열기,
+    /// 줄에 세우기, 응용의 명령은 받지 않는다 (2026-12-04: 전에는 쥔 채 서면 쉬러 가기도 열기도 확인도 거절됐다).
+    #[test]
+    fn a_hot_stopped_arm_opens_the_gripper_for_a_person_but_does_not_close() {
+        let open = |width_mm: Option<f64>, queued: bool| {
+            ToController::GripperOpen(GripperOpen { width_mm, queued })
+        };
+        let grasp = |width_mm: f64| {
+            ToController::GripperGrasp(GripperGrasp {
+                width_mm,
+                queued: false,
+            })
+        };
+        let grip = |rig: &Rig| rig.arm.view().gripper.map(|gripper| gripper.grip);
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(&who, 3, open(Some(40.0), false));
+        rig.ticks(400);
+        rig.send(&who, 4, grasp(5.0));
+        rig.ticks(60);
+        rig.fake(11).held = true; // 손가락이 물건에 닿았다
+        rig.until(600, "잡음", |rig| grip(rig) == Some(ApiGrip::Grasped));
+        heat(&mut rig, 2);
+        rig.until(300, "과열 정지", |rig| rig.arm.hot_stop());
+        rig.send(&who, 5, ToController::TakeControl);
+        assert_eq!(rig.code(1, 5), ReplyCode::Ok);
+        // 쥔 채로는 쉬러 가지 않는다 (부딪힘 검사가 그 물건을 모른다)
+        rig.send(&who, 6, ToController::Rest);
+        assert_eq!(rig.code(1, 6), ReplyCode::BadState);
+        // 닫기, 지금보다 좁게 열기, 줄에 세운 열기는 받지 않는다
+        rig.send(&who, 7, grasp(5.0));
+        assert_eq!(rig.code(1, 7), ReplyCode::BadState);
+        rig.send(&who, 8, open(Some(10.0), false));
+        assert_eq!(rig.code(1, 8), ReplyCode::BadState);
+        rig.send(&who, 9, open(None, true));
+        assert_eq!(rig.code(1, 9), ReplyCode::BadState);
+        // 응용은 열지 못한다
+        rig.send(&app(), 2, open(None, false));
+        assert_eq!(rig.code(2, 2), ReplyCode::BadState);
+        assert_eq!(grip(&rig), Some(ApiGrip::Grasped));
+        // 사람 쪽이 연다: 뜨거운 채로 끝까지 열린다
+        rig.fake(11).held = false;
+        rig.send(&who, 10, open(None, false));
+        assert_eq!(rig.code(1, 10), ReplyCode::Ok);
+        rig.until(1000, "열림", |rig| grip(rig) == Some(ApiGrip::Reached));
+        let width = rig.arm.view().gripper.unwrap().width;
+        assert!(width > 39.0, "{width}");
+        assert!(rig.arm.hot_stop());
+        // 이제 쉬러 간다
+        rig.send(&who, 11, ToController::Rest);
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 11), ReplyCode::Ok);
+        rig.until(6000, "앉기", |rig| rig.arm.phase() == Phase::Off);
+    }
+
+    /// 꺼짐에서 한 번 튀어 읽힌 온도로는 일어나기를 막지 않는다: 점검은 꺼짐에서 읽어 온 판단 값(가운데 값)을 본다.
+    /// 판단 값이 알림 기준 이상이면 막는다.
+    #[test]
+    fn waking_judges_the_temperature_by_the_readings_while_off() {
+        let mut rig = rig();
+        let who = tool();
+        rig.ticks(300);
+        let warn = settings().run_loop.temperature_warn as i32;
+        // 일어나기 점검이 읽는 바로 그때 한 번 튄다
+        rig.send(&who, 1, ToController::TakeControl);
+        rig.fake(4).set(reg::PRESENT_TEMPERATURE, 76);
+        rig.send(&who, 2, ToController::Wake);
+        rig.fake(4).set(reg::PRESENT_TEMPERATURE, 30);
+        assert_eq!(rig.code(1, 2), ReplyCode::Ok, "{:?}", rig.events);
+        rig.until(3000, "일어나기", |rig| rig.arm.phase() == Phase::Ready);
+        rig.send(&who, 3, ToController::Rest);
+        rig.until(6000, "앉기", |rig| rig.arm.phase() == Phase::Off);
+        // 정말 뜨거우면(가운데 값이 알림 기준 이상) 일어나지 않는다
+        rig.fake(4).set(reg::PRESENT_TEMPERATURE, warn + 1);
+        rig.ticks(1000);
+        rig.send(&who, 4, ToController::Wake);
+        let answer = rig.reply(1, 4).unwrap();
+        assert_eq!(answer.code, ReplyCode::BadState);
+        assert!(
+            answer
+                .detail
+                .as_deref()
+                .is_some_and(|why| why.contains("식힌 뒤")),
+            "{answer:?}"
         );
     }
 }

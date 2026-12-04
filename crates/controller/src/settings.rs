@@ -38,6 +38,8 @@ pub const MAX_LEAD_S: f64 = 0.3;
 /// 움직였다고 알기까지 몇 박자가 들고(2026-11-29 실물 J2는 7박자), 그동안 아는 마찰의 끝까지 옮긴다: 30°/s면
 /// 박자마다 3.4칸이다
 pub const MAX_SAG_BREAKAWAY_DEG_S: f64 = 30.0;
+/// 쉬는 자세에 앉았다고 보는 폭 [°]: 로봇 설정의 앉는 닿음(`rest_contact.within_deg`)이 없을 때
+pub const DEFAULT_SEAT_DEG: f64 = 2.0;
 
 /// 서보 값의 끝. 위치 모드는 0~4095 안에서 움직인다.
 const MAX_RAW: f64 = (STEPS_PER_TURN - 1) as f64;
@@ -559,6 +561,15 @@ impl Settings {
     /// 이름 붙은 자세 [rad] (J1 ~ J6).
     pub fn pose(&self, name: &str) -> Option<&[f64; 6]> {
         self.poses.get(name)
+    }
+
+    /// 쉬는 자세에 앉았다고 보는 폭 [rad]: 앉는 닿음의 `rest_contact.within_deg`, 없으면 [`DEFAULT_SEAT_DEG`].
+    /// 쉬러 가기가 토크를 끄기 전에, 식히기 단계가 토크를 끄고 식히기 전에 본다.
+    pub fn seat_within(&self) -> f64 {
+        self.collision
+            .as_ref()
+            .and_then(|c| c.rest_contact.as_ref())
+            .map_or(DEFAULT_SEAT_DEG.to_radians(), |contact| contact.within)
     }
 
     pub fn joint(&self, name: &str) -> Option<&Joint> {

@@ -50,15 +50,16 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, CameraInfo, Client, ClientKind, Enable, Envelope, Event,
-    FromController, Geometry, GripperState, Hello, JogFrame, JogKind, JogMode, JogSpeed,
-    JogStatus as ApiJog, Limits, Near as ApiNear, Pose as ApiPose, ReasonKind, RecordsStatus,
-    Reply, ReplyCode, State, StepSize, Subscribe, ToController, compatible,
+    FromController, Geometry, GripperState, Heat, HeatState, Hello, JogFrame, JogKind, JogMode,
+    JogSpeed, JogStatus as ApiJog, Limits, Near as ApiNear, Pose as ApiPose, ReasonKind,
+    RecordsStatus, Reply, ReplyCode, State, StepSize, Subscribe, ToController, compatible,
 };
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::time::MissedTickBehavior;
 use tower_http::services::ServeDir;
 
-use crate::arm::{Request, View};
+use crate::arm::{Request, View, joint_number};
+use crate::heat::Level;
 use crate::jog::{self, JogStatus};
 use crate::kinematics::{Kinematics, Pose, quaternion};
 use crate::record;
@@ -1456,6 +1457,13 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
     let target_deg = (view.torque_on && view.targets.iter().all(|v| v.is_finite()))
         .then(|| view.targets.map(degrees));
     let percent = |load: i32| f64::from(load) / 10.0;
+    // 온도는 판단 값(가운데 값)을 낸다: 읽은 값은 한두 번씩 튄다 (0032의 온도)
+    let judged = |id: u8| {
+        view.temperatures
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|&(_, temperature)| temperature)
+    };
     let mut load_percent = [None; 6];
     let mut temp_c = [None; 6];
     let mut voltage_v = [None; 6];
@@ -1465,11 +1473,11 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
         match usize::from(*id) {
             k @ 1..=6 => {
                 load_percent[k - 1] = Some(percent(snapshot.load));
-                temp_c[k - 1] = Some(snapshot.temperature);
+                temp_c[k - 1] = judged(*id);
                 voltage_v[k - 1] = Some(f64::from(snapshot.voltage) / 10.0);
                 servo_errors[k - 1] = Some(snapshot.status.0);
             }
-            _ if GRIPPER_IDS.contains(id) => gripper_servo = Some(snapshot),
+            _ if GRIPPER_IDS.contains(id) => gripper_servo = Some((*id, snapshot)),
             _ => {}
         }
     }
@@ -1492,6 +1500,14 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
         temp_c,
         voltage_v,
         servo_errors,
+        heat: Heat {
+            state: match view.heat {
+                Level::Normal => HeatState::Normal,
+                Level::Warn => HeatState::Warn,
+                Level::Rest => HeatState::Rest,
+            },
+            hottest: view.hottest.and_then(joint_number),
+        },
         tcp: tool.as_ref().map(pose_of),
         links: known.then(|| kinematics.link_frames(&view.q).map(|frame| pose_of(&frame))),
         flange: known.then(|| pose_of(&kinematics.forward(&view.q))),
@@ -1499,8 +1515,8 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
             width_mm: round(gripper.width, 1e-3),
             target_mm: round(gripper.target, 1e-3),
             grip: gripper.grip,
-            load_percent: gripper_servo.map(|s| percent(s.load)),
-            temp_c: gripper_servo.map(|s| s.temperature),
+            load_percent: gripper_servo.map(|(_, s)| percent(s.load)),
+            temp_c: gripper_servo.and_then(|(id, _)| judged(id)),
         }),
         jog: ApiJog {
             input: view.jog_input,
@@ -2432,6 +2448,12 @@ mod tests {
             q,
             targets: q,
             servos: (1..=6).map(|id| (id, snapshot)).collect(),
+            // 판단 온도는 읽은 값(33)과 다를 수 있다: J2가 가장 뜨겁다
+            temperatures: (1..=6)
+                .map(|id| (id, if id == 2 { 46 } else { 34 }))
+                .collect(),
+            heat: Level::Warn,
+            hottest: Some(2),
             gripper: None,
             jog: JogStatus {
                 kind: jog::Kind::Joint,
@@ -2457,7 +2479,11 @@ mod tests {
         assert_eq!(state.target_deg.map(|t| t[3]), Some(145.0));
         assert_eq!(state.load_percent[0], Some(-12.5));
         assert_eq!(state.voltage_v[5], Some(12.1));
-        assert_eq!(state.temp_c[2], Some(33));
+        // 온도는 읽은 값(33)이 아니라 판단 값이고, 열 칸에 상태와 가장 뜨거운 관절이 온다
+        assert_eq!(state.temp_c[2], Some(34));
+        assert_eq!(state.temp_c[1], Some(46));
+        assert_eq!(state.heat.state, HeatState::Warn);
+        assert_eq!(state.heat.hottest, Some(2));
         assert_eq!(state.servo_errors[4], Some(0));
         let q = view().q;
         let tcp = state.tcp.as_ref().unwrap();
@@ -2473,6 +2499,9 @@ mod tests {
         unknown.q[2] = f64::NAN;
         unknown.torque_on = false;
         unknown.servos.clear();
+        unknown.temperatures.clear();
+        unknown.heat = Level::Normal;
+        unknown.hottest = None;
         let reason = Reason {
             kind: ReasonKind::NoServoPower,
             detail: "서보가 답하지 않는다".to_owned(),
@@ -2492,6 +2521,8 @@ mod tests {
         assert!(state.target_deg.is_none());
         assert!(state.tcp.is_none() && state.links.is_none() && state.flange.is_none());
         assert_eq!(state.temp_c, [None; 6]);
+        assert_eq!(state.heat.state, HeatState::Normal);
+        assert_eq!(state.heat.hottest, None);
         // 같이 쓰는 본문에 차례 번호를 붙인 봉투는 API의 메시지로 읽힌다
         let frame = StateFrame {
             t_ms: 5,

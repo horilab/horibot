@@ -1594,7 +1594,7 @@
           },
           "minItems": 6,
           "maxItems": 6,
-          "description": "서보 온도 [°C]"
+          "description": "서보 온도 [°C]: 컨트롤러가 판단에 쓰는 값이다 (최근에 읽은 값의 가운데 값, 0032의 온도. 서보 온도는 한두\n번씩 튀어 읽힌다). 읽은 값 그대로는 기록에 남는다"
         },
         "voltage_v": {
           "type": "array",
@@ -1623,6 +1623,10 @@
           "minItems": 6,
           "maxItems": 6,
           "description": "서보 오류 비트 (서보의 상태 칸, 0이면 없다)"
+        },
+        "heat": {
+          "$ref": "#/$defs/Heat",
+          "description": "열: 서보 온도로 본 팔의 상태와 가장 뜨거운 관절 (0032의 온도)"
         },
         "tcp": {
           "anyOf": [
@@ -1716,6 +1720,7 @@
         "temp_c",
         "voltage_v",
         "servo_errors",
+        "heat",
         "jog",
         "tool",
         "kinematics_hash",
@@ -1867,6 +1872,52 @@
       ],
       "description": "명령 하나를 가리킨다: 보낸 연결과 그 명령의 번호 (이벤트가 어느 손님의 어느 명령인지 알린다)."
     },
+    "Heat": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/HeatState"
+        },
+        "hottest": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "가장 뜨거운 관절의 번호 (1 ~ 6, 그리퍼는 7). 읽은 서보가 없으면 없다"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "description": "열 (0032의 온도): 서보의 판단 온도(상태의 `temp_c`)를 기준(인사의 `limits`)에 댄 것."
+    },
+    "HeatState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "normal",
+          "description": "정상: 가장 뜨거운 서보가 알림 기준 아래다",
+          "default": "normal"
+        },
+        {
+          "type": "string",
+          "const": "warn",
+          "description": "알림: 가장 뜨거운 서보가 알림 기준 이상이다. 꺼짐에서는 일어나기를 받지 않는다",
+          "default": "warn"
+        },
+        {
+          "type": "string",
+          "const": "rest",
+          "description": "쉬기: 서보가 쉬는 기준에 닿았고 아직 알림 기준 아래로 식지 않았다. 토크가 켜져 있으면 새 움직임을 받지\n않는다 (쉬러 가기, 그리고 보호 정지 중이면 조종권을 쥔 사람 쪽의 조그와 그리퍼 열기만 받는다)",
+          "default": "rest"
+        }
+      ],
+      "description": "열 상태."
+    },
     "Pose": {
       "type": "object",
       "additionalProperties": false,
@@ -1929,7 +1980,7 @@
             "null"
           ],
           "format": "int32",
-          "description": "서보 온도 [°C]"
+          "description": "서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)"
         }
       },
       "required": [
@@ -3208,5 +3259,5 @@
       "description": "그린 장."
     }
   },
-  "x-api-version": "0.9"
+  "x-api-version": "0.10"
 }

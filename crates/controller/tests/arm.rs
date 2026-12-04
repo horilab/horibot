@@ -3,6 +3,7 @@
 //! - 길 고르기: 쉬러 가는 길과 일어나는 길의 후보(지금 순서 파일 셋의 길) 가운데 자세마다 맞는 길을 고른다
 //!   (0044의 만들 때: 순서 파일 시험의 쉬러 가기 자세들을 길 고르기 시험으로 옮긴다).
 //! - 시뮬레이션 서버에서 일어나기 → 직선 이동 → 관절 이동 → 쉬러 가기를 끝까지 돌린다.
+//! - 뜨겁고 보호 정지 중인 팔을 사람 쪽이 조그로 빼낸 뒤 쉬러 보낸다 (가짜 서보: 온도를 정해 둔다).
 
 mod common;
 
@@ -11,13 +12,20 @@ use std::time::Duration;
 
 use common::start_server;
 use horibot_api::{
-    Client, ClientKind, Event, Frame, MoveJoint, MoveLine, Phase, ReplyCode, Target, ToController,
+    Client, ClientKind, Event, Frame, Jog, JogFrame, JogKind, JogSpeed, Motion, MoveJoint,
+    MoveLine, Phase, ReasonKind, ReplyCode, Safety, Target, ToController,
 };
 use horibot_controller::arm::{Arm, Parts, Request, rest_routes, wake_routes};
 use horibot_controller::collision::{self, Fingers, Model};
+use horibot_controller::heat::Level;
 use horibot_controller::installation::Installation;
+use horibot_controller::jog::{Guard, JogKit};
 use horibot_controller::motion::{Context, Job, Worker, plan};
-use horibot_controller::settings::{JOINT_NAMES, Settings};
+use horibot_controller::plan::{MotionLimits, Planner};
+use horibot_controller::settings::{JOINT_NAMES, Joint, Settings};
+use horibot_servo::feetech::ServoBus;
+use horibot_servo::feetech::fake::{FakeServo, open_fake_bus};
+use horibot_servo::feetech::registers as reg;
 use horibot_servo::sim::{SimBus, SimServo};
 
 const DT: f64 = 0.01;
@@ -126,15 +134,25 @@ fn sim_servos(settings: &Settings) -> Vec<SimServo> {
         .collect()
 }
 
-struct Sim {
-    arm: Arm<SimBus>,
+struct Sim<B: ServoBus = SimBus> {
+    arm: Arm<B>,
     t: f64,
     replies: Vec<(u64, u64, horibot_api::Reply)>,
     events: Vec<Event>,
     notes: Vec<String>,
 }
 
-impl Sim {
+impl<B: ServoBus> Sim<B> {
+    /// 번호 없이 보낸다 (조그 같은 흐름 입력)
+    fn flow(&mut self, client: &Client, command: ToController) {
+        self.arm.command(Request {
+            client: client.clone(),
+            id: None,
+            command,
+        });
+        self.collect();
+    }
+
     fn tick(&mut self) {
         self.t += DT;
         self.arm.tick(self.t, DT, None);
@@ -292,6 +310,133 @@ fn the_arm_wakes_moves_and_rests_on_the_simulation() {
             e,
             Event::Failed { .. } | Event::ProtectiveStop { .. } | Event::Fault { .. }
         )),
+        "{:?}",
+        sim.events
+    );
+}
+
+/// 뜨겁고 보호 정지 중인 팔 (0047의 멈춤과 고장): 조종권을 쥔 사람 쪽은 확인 전에도 조그로 팔을 빼내고 쉬러 보낸다.
+/// 멈춘 까닭은 따지지 않는다: 여기서는 토크가 켜진 채 다시 뜬 컨트롤러가 이어받은 팔(까닭: 그 밖)이 뜨겁다. 뜨겁지
+/// 않은 동안과 응용의 조그는 받지 않는다. 한계와 부딪힘 지킴이는 보통 조그와 같은 조그 단계다.
+#[test]
+fn a_person_jogs_a_hot_stopped_arm_out_and_sends_it_to_rest() {
+    let settings = settings();
+    let hot = settings.run_loop.temperature_rest as i32 + 2;
+    let home = pose(&settings, "home");
+    let servo_home = settings.servo_angles(&home).unwrap();
+    // 홈 자세에서 토크가 켜진 채 버티는 뜨거운 서보
+    let fake = |joint: &Joint, angle: f64| {
+        let calibration = joint.calibration.expect("영점");
+        let raw = calibration.raw_at(angle).round() as i32;
+        let mut fake = FakeServo::with(joint.id, joint.model_number, raw);
+        fake.set(reg::POSITION_OFFSET, calibration.position_offset);
+        fake.set(reg::GOAL_POSITION, raw);
+        fake.set(reg::TORQUE_ENABLE, reg::TORQUE_ON);
+        fake.set_voltage(121);
+        fake.set(reg::PRESENT_TEMPERATURE, hot);
+        fake
+    };
+    let mut fakes: Vec<FakeServo> = JOINT_NAMES
+        .iter()
+        .zip(servo_home)
+        .map(|(name, angle)| fake(settings.joint(name).unwrap(), angle))
+        .collect();
+    fakes.push(fake(&settings.gripper.as_ref().unwrap().joint, 0.0));
+    let context = Context::from_settings(&settings, Some(model(&settings)), DT).unwrap();
+    let kit = JogKit {
+        settings: settings.jog,
+        kinematics: settings.kinematics.clone(),
+        rest: pose(&settings, "rest"),
+        rest_above: pose(&settings, "rest_above"),
+        home,
+        seat_within: 5f64.to_radians(),
+        home_speed: 0.5,
+        guard: Guard::inline(model(&settings), settings.run_loop.max_acceleration),
+    };
+    let planner = Planner::inline(MotionLimits::from_settings(&settings.run_loop, 6), DT);
+    let parts = Parts {
+        installation: Installation::load(&data().join("installation.toml")).unwrap(),
+        worker: Worker::inline(context),
+        jog: Some((kit, planner)),
+        auto: false,
+        // 가짜 서보의 EEPROM은 로봇 설정의 값이 아니다 (견주지 않는다)
+        sim: true,
+        settings: settings.clone(),
+    };
+    let arm = Arm::new(open_fake_bus(fakes), parts, 0.0).unwrap_or_else(|e| panic!("{e}"));
+    let mut sim = Sim {
+        arm,
+        t: 0.0,
+        replies: Vec::new(),
+        events: Vec::new(),
+        notes: Vec::new(),
+    };
+    sim.collect();
+    assert_eq!(sim.arm.phase(), Phase::Ready, "{:?}", sim.events);
+    assert_eq!(sim.arm.safety(), Safety::Stopped);
+    let who = Client {
+        kind: ClientKind::Test,
+        name: "시험".to_owned(),
+        session: Some(1),
+    };
+    let app = Client {
+        kind: ClientKind::RobotModule,
+        name: "응용".to_owned(),
+        session: Some(2),
+    };
+    let jog = |j1: f64| {
+        ToController::Jog(Jog {
+            kind: JogKind::Joint,
+            frame: JogFrame::Base,
+            axes: [j1, 0.0, 0.0, 0.0, 0.0, 0.0],
+            speed: JogSpeed::Slow,
+        })
+    };
+    sim.send(&who, 1, ToController::TakeControl);
+    assert_eq!(sim.answered(1), Some(ReplyCode::Ok));
+    // 판단 창이 차기 전(아직 뜨거운 줄 모른다)의 보호 정지: 확인이 먼저라 조그를 받지 않는다
+    assert!(!sim.arm.hot_stop());
+    sim.send(&who, 2, jog(1.0));
+    assert_eq!(sim.answered(2), Some(ReplyCode::BadState));
+    sim.until(300, "뜨거운 줄 앎", |sim| sim.arm.hot_stop());
+    sim.tick();
+    let view = sim.arm.view();
+    assert_eq!(view.heat, Level::Rest);
+    assert_eq!(
+        view.reason.as_ref().map(|reason| reason.kind),
+        Some(ReasonKind::Overheat)
+    );
+    // 응용의 조그는 받지 않는다
+    sim.send(&app, 3, jog(1.0));
+    assert_eq!(sim.answered(3), Some(ReplyCode::BadState));
+    // 사람 쪽의 조그: J1을 + 쪽으로 민다 (50 ms마다 보낸다)
+    let before = sim.arm.view().targets;
+    for k in 0..150 {
+        if k % 5 == 0 {
+            sim.flow(&who, jog(1.0));
+        }
+        sim.tick();
+    }
+    assert_eq!(sim.arm.view().motion, Motion::Jogging, "{:?}", sim.events);
+    let after = sim.arm.view().targets;
+    assert!(
+        (after[0] - before[0]).to_degrees() > 1.0,
+        "J1이 움직인다: {:.2}° → {:.2}°",
+        before[0].to_degrees(),
+        after[0].to_degrees()
+    );
+    assert!(sim.arm.hot_stop(), "뜨거운 채, 확인 전이다");
+    // 놓으면 선다
+    sim.flow(&who, jog(0.0));
+    sim.until(300, "조그가 섬", |sim| sim.arm.still());
+    // 쉬러 보낸다: 뜨거운 채로 앉아 토크를 끈다
+    sim.send(&who, 4, ToController::Rest);
+    sim.until(6000, "쉬러 가기", |sim| sim.arm.phase() == Phase::Off);
+    assert_eq!(sim.answered(4), Some(ReplyCode::Ok), "{:?}", sim.replies);
+    assert!(
+        !sim.events
+            .iter()
+            .any(|e| matches!(e, Event::Fault { .. } | Event::Failed { .. })),
         "{:?}",
         sim.events
     );
