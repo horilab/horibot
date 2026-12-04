@@ -104,8 +104,8 @@ fn precision() -> Vec<(String, String)> {
     scripts_in("precision")
 }
 
-/// 손목 D405 캘리브레이션의 순서 (0049): 셋째 판(studies/calibration.py)과 넷째 판(studies/calibration_torque.py)이
-/// 만든다. ±5° 판은 손으로 짰다
+/// 손목 D405 캘리브레이션의 순서 (0049): 셋째 판(studies/calibration.py), 넷째 판(studies/calibration_torque.py),
+/// 확인 판(studies/calibration_check.py)이 만든다. ±5° 판은 손으로 짰다
 fn calibration() -> Vec<(String, String)> {
     scripts_in("calibration")
 }
@@ -144,7 +144,12 @@ fn the_script_folders_hold_the_known_scripts() {
     assert_eq!(names(&precision), ["height.toml"], "정밀도 재기 순서");
     assert_eq!(
         names(&calibration),
-        ["joint-pm5.toml", "torque-d405.toml", "wrist-d405.toml"],
+        [
+            "check-d405.toml",
+            "joint-pm5.toml",
+            "torque-d405.toml",
+            "wrist-d405.toml"
+        ],
         "캘리브레이션 순서"
     );
     assert_eq!(

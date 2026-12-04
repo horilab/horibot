@@ -13,8 +13,8 @@ from horibot_design.studies import wrist_rest as ws
 # 부품 형상 시험: 평소에는 돌리지 않고, 부품 형상을 고쳤거나 뽑기 전에 --shapes로 돌린다 (루트 conftest.py)
 pytestmark = pytest.mark.shapes
 
-# 쉬는 자세를 고친 뒤(2026-12-03, J4 329°, J5 17.5°, 0037) 원통이 기울어 아직 뽑지 않은 받침이 맞지 않는다 (내릴 여유
-# 1.7 mm, 테 사이 0.3 mm, 떠나는 길에서 2.1 mm³ 겹침). 받침을 새 자세에 다시 맞추면 뗀다 (docs/status.md)
+# 쉬는 자세를 고친 뒤(2026-12-03, J4 329°, J5 17.5°, 0037) 원통이 기울어, 2026-12-01에 블록과 같이 뽑은 받침이 맞지
+# 않는다 (내릴 여유 1.7 mm, 테 사이 0.3 mm, 떠나는 길에서 2.1 mm³ 겹침). 받침을 새 자세에 다시 맞추면 뗀다 (docs/status.md)
 NEW_REST_POSE = pytest.mark.xfail(
     strict=True, reason="쉬는 자세를 고친 뒤 손목 받침을 아직 다시 맞추지 않았다"
 )
