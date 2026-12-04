@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import tomllib
@@ -101,20 +102,22 @@ def test_knots_follow_the_form() -> None:
 
 
 def test_tilts_turn_the_links_after_them() -> None:
-    """축 기울기는 그 링크부터 끝까지를 돌린다 (컨트롤러의 기구학과 같다). 버팀 토크는 기울기를 보지 않는다."""
+    """축 기울기는 그 링크부터 끝까지를 돌린다 (컨트롤러의 기구학과 같다): 링크 k = 링크 k − 1 · 원점으로 옮김 · 기울기 ·
+    관절 회전이고, 처음 기운 관절 앞의 링크는 그대로다. 버팀 토크는 기울기를 보지 않는다."""
     m = model()
     q = np.array([0.3, 0.4, 1.2, 0.5, 1.1, 0.2])
     tilted, plain = m.links(q), m.links(q, tilted=False)
-    for k in range(3):
+    leaning = [k for k in range(6) if float(np.linalg.norm(m.tilts[k])) > 0.0]
+    assert leaning  # data/calibration.toml에 축 기울기가 있다
+    for k in range(leaning[0]):
         assert np.allclose(tilted[k], plain[k])
-    turn = plain[3][:3, :3].T @ tilted[3][:3, :3]
-    size = float(np.linalg.norm(m.tilts[3]))
-    assert size > 0.0
-    # 링크 4의 회전 = 링크 3 · 기울기 · 관절 회전: 기울기만큼 다르다
-    expected = (
-        axis_rotation(m.axes[3], -q[3])
-        @ axis_rotation(m.tilts[3] / size, size)
-        @ axis_rotation(m.axes[3], q[3])
-    )
-    assert np.allclose(turn, expected, atol=1e-12)
-    assert np.allclose(tilted[3][:3, 3], plain[3][:3, 3])
+    parent = np.eye(4)
+    for k in range(6):
+        size = float(np.linalg.norm(m.tilts[k]))
+        tilt = axis_rotation(m.tilts[k] / size, size) if size > 0.0 else np.eye(3)
+        expected = parent @ transform(tilt @ axis_rotation(m.axes[k], q[k]), m.origins[k])
+        assert np.allclose(tilted[k], expected, atol=1e-12)
+        parent = tilted[k]
+    masses = c.Masses.load()
+    upright = dataclasses.replace(m, tilts=np.zeros((6, 3)))
+    assert np.allclose(c.holding_torques(m, masses, q), c.holding_torques(upright, masses, q))
