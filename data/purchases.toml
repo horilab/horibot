@@ -301,6 +301,7 @@ qty = 1
 stage = 5
 ordered = 2026-12-04
 arrive = [2026-12-05, 2026-12-05]
+received = 2026-12-05
 vendor = "쿠팡 (아이리스 브랜드샵, 로켓배송)"
 search = "아이리스 PCF-HD15"
 lead_days = [1, 1]
