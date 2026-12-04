@@ -1517,6 +1517,8 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
             grip: gripper.grip,
             load_percent: gripper_servo.map(|(_, s)| percent(s.load)),
             temp_c: gripper_servo.and_then(|(id, _)| judged(id)),
+            // 잡은 쪽은 0050의 만드는 순서 3(벌려 잡기)에서 채운다
+            held: None,
         }),
         jog: ApiJog {
             input: view.jog_input,
@@ -1545,6 +1547,8 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
         kinematics_hash: info.kinematics_hash.clone(),
         records,
         notices,
+        // 사람 확인 잠금은 0050의 만드는 순서 3에서 채운다
+        lock: None,
     }
 }
 

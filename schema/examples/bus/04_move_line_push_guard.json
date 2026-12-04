@@ -1,0 +1,45 @@
+{
+  "sender": "jenga-game",
+  "id": 8,
+  "seq": 7,
+  "t": 1796010004800,
+  "type": "move",
+  "body": {
+    "motion": {
+      "kind": "line",
+      "to": {
+        "kind": "offset",
+        "frame": "tool",
+        "offset_mm": [
+          0.0,
+          0.0,
+          38.0
+        ]
+      },
+      "speed_mm_s": 5.0,
+      "guard": {
+        "load_change_percent": 4.0,
+        "then": {
+          "kind": "hold"
+        }
+      }
+    },
+    "touch": [
+      {
+        "arm": "손가락",
+        "object": "블록-5-1"
+      }
+    ],
+    "margins": [
+      {
+        "object": "블록-4-1",
+        "margin_mm": 1.0
+      },
+      {
+        "object": "블록-6-1",
+        "margin_mm": 1.0
+      }
+    ],
+    "precise": false
+  }
+}

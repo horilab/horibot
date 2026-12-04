@@ -257,6 +257,22 @@ pub struct State {
     pub records: RecordsStatus,
     /// 살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
     pub notices: Vec<Notice>,
+    /// 사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<LockState>,
+}
+
+/// 사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.
+/// 사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LockState {
+    /// 건 까닭 (사람이 읽는 글: 사람 차례, 블록 채우기, 사람이 끼어들었다)
+    pub reason: String,
+    /// 건 쪽 (사람이 읽는 이름: 응용 모듈, 또는 조종권을 가져간 사람 쪽 손님)
+    pub by: String,
+    /// 건 때 [ms]: 봉투의 `t`와 같은 시계
+    pub since_ms: u64,
 }
 
 /// 열 (0032의 온도): 서보의 판단 온도(상태의 `temp_c`)를 기준(인사의 `limits`)에 댄 것.
@@ -476,6 +492,19 @@ pub struct GripperState {
     /// 서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_c: Option<i32>,
+    /// 잡고 있는 것: 잡았을 때만 있다 (0050의 8)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldGrip>,
+}
+
+/// 잡고 있는 것 (0050의 8): 잡은 쪽과 폭. 쥔 것 풀기는 잡은 쪽의 반대로 간다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeldGrip {
+    /// 벌려 잡았다 (홈에 손가락을 넣고 벌렸다). 거짓이면 닫아 잡았다
+    pub outward: bool,
+    /// 잡은 폭 [mm]
+    pub width_mm: f64,
 }
 
 /// 그리퍼의 움직임 (0023).
@@ -666,6 +695,33 @@ pub enum Event {
         cameras: Vec<CameraOffResult>,
         /// 사람이 읽는 글
         detail: String,
+    },
+    /// 사람 확인 잠금이 걸렸다 (0050의 7): 응용이 걸었거나, 사람 쪽이 응용에게서 조종권을 가져갔다
+    #[schemars(title = "LockedEvent")]
+    Locked {
+        /// 건 까닭 (사람이 읽는 글)
+        reason: String,
+        /// 건 쪽 (사람이 읽는 이름)
+        by: String,
+    },
+    /// 사람 확인 잠금이 풀렸다: 게임패드, 펜던트, 버스의 사람 확인 키 가운데 하나로
+    #[schemars(title = "UnlockedEvent")]
+    Unlocked {
+        /// 푼 손님 (버스의 사람 확인 키면 로봇 모듈)
+        by: Client,
+        /// 사람이 누른 곳: 버스의 사람 확인 키면 그 키에 실린 이름 ("젠가 화면")
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
+    },
+    /// 응용 자세가 바뀌었다 (0050의 6): 넣기, 고치기, 지우기
+    #[schemars(title = "PoseChangedEvent")]
+    PoseChanged {
+        /// 자세 이름 (`<응용>/<자세>`)
+        name: String,
+        /// 지웠다
+        deleted: bool,
+        /// 바꾼 손님
+        by: Client,
     },
 }
 

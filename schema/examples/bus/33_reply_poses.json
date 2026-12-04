@@ -1,0 +1,54 @@
+{
+  "sender": "robot-module/horibot",
+  "id": 6,
+  "seq": 5,
+  "t": 1796010001810,
+  "type": "reply",
+  "body": {
+    "code": "ok",
+    "result": {
+      "kind": "poses",
+      "poses": [
+        {
+          "name": "rest",
+          "q_deg": [
+            -55.0,
+            52.0,
+            154.0,
+            329.0,
+            17.5,
+            0.0
+          ],
+          "common": true
+        },
+        {
+          "name": "ready",
+          "q_deg": [
+            -90.0,
+            5.0,
+            0.0,
+            200.0,
+            90.0,
+            0.0
+          ],
+          "common": true
+        },
+        {
+          "name": "jenga/대기",
+          "q_deg": [
+            -90.0,
+            5.0,
+            0.0,
+            200.0,
+            90.0,
+            0.0
+          ],
+          "common": false,
+          "by": "jenga-game",
+          "at_ms": 1796010000100,
+          "calibration_hash": "5b1e07c2"
+        }
+      ]
+    }
+  }
+}

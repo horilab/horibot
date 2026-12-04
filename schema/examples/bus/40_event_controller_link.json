@@ -1,0 +1,11 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 45,
+  "t": 1796010041000,
+  "type": "event",
+  "body": {
+    "kind": "controller_link",
+    "connected": false,
+    "detail": "컨트롤러 연결이 끊겼다: 다시 붙는 중"
+  }
+}

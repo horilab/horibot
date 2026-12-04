@@ -1,0 +1,20 @@
+{
+  "sender": "jenga-game",
+  "id": 7,
+  "seq": 6,
+  "t": 1796010002100,
+  "type": "move",
+  "body": {
+    "motion": {
+      "kind": "joint",
+      "to": {
+        "kind": "named",
+        "name": "jenga/보기-앞-5"
+      },
+      "speed_percent": 60.0
+    },
+    "touch": [],
+    "margins": [],
+    "precise": true
+  }
+}

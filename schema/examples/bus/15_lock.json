@@ -1,0 +1,10 @@
+{
+  "sender": "jenga-game",
+  "id": 20,
+  "seq": 19,
+  "t": 1796010020000,
+  "type": "lock",
+  "body": {
+    "reason": "사람 차례"
+  }
+}

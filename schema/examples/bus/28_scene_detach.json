@@ -1,0 +1,10 @@
+{
+  "sender": "jenga-game",
+  "id": 22,
+  "seq": 21,
+  "t": 1796010025000,
+  "type": "scene_detach",
+  "body": {
+    "name": "집은-블록"
+  }
+}

@@ -1706,6 +1706,17 @@
             "$ref": "#/$defs/Notice"
           },
           "description": "살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다"
+        },
+        "lock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LockState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다"
         }
       },
       "required": [
@@ -1981,6 +1992,17 @@
           ],
           "format": "int32",
           "description": "서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)"
+        },
+        "held": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldGrip"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "잡고 있는 것: 잡았을 때만 있다 (0050의 8)"
         }
       },
       "required": [
@@ -2018,6 +2040,26 @@
         }
       ],
       "description": "그리퍼의 움직임 (0023)."
+    },
+    "HeldGrip": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "outward": {
+          "type": "boolean",
+          "description": "벌려 잡았다 (홈에 손가락을 넣고 벌렸다). 거짓이면 닫아 잡았다"
+        },
+        "width_mm": {
+          "type": "number",
+          "format": "double",
+          "description": "잡은 폭 [mm]"
+        }
+      },
+      "required": [
+        "outward",
+        "width_mm"
+      ],
+      "description": "잡고 있는 것 (0050의 8): 잡은 쪽과 폭. 쥔 것 풀기는 잡은 쪽의 반대로 간다."
     },
     "JogStatus": {
       "type": "object",
@@ -2475,6 +2517,32 @@
       ],
       "description": "살필 것의 급한 정도."
     },
+    "LockState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "건 까닭 (사람이 읽는 글: 사람 차례, 블록 채우기, 사람이 끼어들었다)"
+        },
+        "by": {
+          "type": "string",
+          "description": "건 쪽 (사람이 읽는 이름: 응용 모듈, 또는 조종권을 가져간 사람 쪽 손님)"
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "건 때 [ms]: 봉투의 `t`와 같은 시계"
+        }
+      },
+      "required": [
+        "reason",
+        "by",
+        "since_ms"
+      ],
+      "description": "사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.\n사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다."
+    },
     "Event": {
       "oneOf": [
         {
@@ -2913,6 +2981,91 @@
           ],
           "title": "PowerOffEvent",
           "description": "꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을\n닫고 컴퓨터를 끈다. 사람은 서보 전원의 + 플러그를 빼고 멀티탭을 끈다 (0026의 7). 컴퓨터를 끄지 않는\n시뮬레이션에서는 오지 않는다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "locked",
+              "default": "locked"
+            },
+            "reason": {
+              "type": "string",
+              "description": "건 까닭 (사람이 읽는 글)"
+            },
+            "by": {
+              "type": "string",
+              "description": "건 쪽 (사람이 읽는 이름)"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "by"
+          ],
+          "title": "LockedEvent",
+          "description": "사람 확인 잠금이 걸렸다 (0050의 7): 응용이 걸었거나, 사람 쪽이 응용에게서 조종권을 가져갔다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unlocked",
+              "default": "unlocked"
+            },
+            "by": {
+              "$ref": "#/$defs/Client",
+              "description": "푼 손님 (버스의 사람 확인 키면 로봇 모듈)"
+            },
+            "via": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "사람이 누른 곳: 버스의 사람 확인 키면 그 키에 실린 이름 (\"젠가 화면\")"
+            }
+          },
+          "required": [
+            "kind",
+            "by"
+          ],
+          "title": "UnlockedEvent",
+          "description": "사람 확인 잠금이 풀렸다: 게임패드, 펜던트, 버스의 사람 확인 키 가운데 하나로"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pose_changed",
+              "default": "pose_changed"
+            },
+            "name": {
+              "type": "string",
+              "description": "자세 이름 (`<응용>/<자세>`)"
+            },
+            "deleted": {
+              "type": "boolean",
+              "description": "지웠다"
+            },
+            "by": {
+              "$ref": "#/$defs/Client",
+              "description": "바꾼 손님"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "deleted",
+            "by"
+          ],
+          "title": "PoseChangedEvent",
+          "description": "응용 자세가 바뀌었다 (0050의 6): 넣기, 고치기, 지우기"
         }
       ],
       "description": "이벤트 (`kind`로 가른다, 0023의 2).",
@@ -3259,5 +3412,5 @@
       "description": "그린 장."
     }
   },
-  "x-api-version": "0.10"
+  "x-api-version": "0.11"
 }

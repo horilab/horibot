@@ -1,0 +1,9 @@
+{
+  "sender": "jenga-backend",
+  "seq": 4,
+  "t": 1796010031000,
+  "type": "confirm",
+  "body": {
+    "by": "젠가 화면"
+  }
+}

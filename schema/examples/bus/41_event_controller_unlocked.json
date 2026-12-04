@@ -1,0 +1,18 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 46,
+  "t": 1796010031020,
+  "type": "event",
+  "body": {
+    "kind": "controller",
+    "event": {
+      "kind": "unlocked",
+      "by": {
+        "kind": "robot_module",
+        "name": "robot-module/horibot",
+        "session": 4
+      },
+      "via": "젠가 화면"
+    }
+  }
+}

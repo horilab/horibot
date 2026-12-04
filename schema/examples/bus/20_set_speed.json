@@ -1,0 +1,10 @@
+{
+  "sender": "jenga-game",
+  "id": 14,
+  "seq": 13,
+  "t": 1796010009700,
+  "type": "set_speed",
+  "body": {
+    "percent": 30.0
+  }
+}

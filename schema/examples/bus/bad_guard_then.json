@@ -1,0 +1,30 @@
+{
+  "sender": "jenga-game",
+  "id": 1,
+  "seq": 0,
+  "t": 1796010000000,
+  "type": "move",
+  "body": {
+    "motion": {
+      "kind": "line",
+      "to": {
+        "kind": "offset",
+        "frame": "tool",
+        "offset_mm": [
+          0.0,
+          0.0,
+          5.0
+        ]
+      },
+      "guard": {
+        "lag_deg": 1.0,
+        "then": {
+          "kind": "bounce"
+        }
+      }
+    },
+    "touch": [],
+    "margins": [],
+    "precise": false
+  }
+}

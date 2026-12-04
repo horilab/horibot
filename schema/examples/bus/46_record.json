@@ -1,0 +1,23 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 77,
+  "t": 1796010020003,
+  "type": "record",
+  "body": {
+    "key": "robot/horibot/request",
+    "request": {
+      "sender": "jenga-game",
+      "id": 20,
+      "seq": 19,
+      "t": 1796010020000,
+      "type": "lock",
+      "body": {
+        "reason": "사람 차례"
+      }
+    },
+    "reply": {
+      "code": "ok"
+    },
+    "reply_t": 1796010020003
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "sender": "jenga-game",
+  "id": 9,
+  "seq": 8,
+  "t": 1796010005200,
+  "type": "gripper",
+  "body": {
+    "kind": "grasp",
+    "width_mm": 24.0,
+    "outward": true,
+    "queued": true
+  }
+}

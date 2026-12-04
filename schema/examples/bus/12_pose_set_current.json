@@ -1,0 +1,10 @@
+{
+  "sender": "jenga-game",
+  "id": 3,
+  "seq": 2,
+  "t": 1796010000200,
+  "type": "pose_set",
+  "body": {
+    "name": "jenga/집기-출발"
+  }
+}

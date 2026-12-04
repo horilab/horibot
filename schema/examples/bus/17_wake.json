@@ -1,0 +1,13 @@
+{
+  "sender": "jenga-game",
+  "id": 31,
+  "seq": 30,
+  "t": 1796010900000,
+  "type": "wake",
+  "body": {
+    "to": {
+      "kind": "named",
+      "name": "jenga/대기"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "sender": "jenga-game",
+  "id": 1,
+  "seq": 0,
+  "t": 1796010000000,
+  "type": "scene_add",
+  "body": {
+    "objects": [
+      {
+        "name": "블록",
+        "margin_mm": 2.0,
+        "pose": {
+          "xyz_mm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "quat_xyzw": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "shape": {
+          "kind": "box"
+        }
+      }
+    ]
+  }
+}

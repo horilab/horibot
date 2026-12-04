@@ -13,13 +13,17 @@
 //! - 단위는 이름 끝에 붙인다: 각 `_deg` [°], 길이 `_mm`, 빠르기 `_mm_s`, 몫 `_percent`, 온도 `_c`, 전압 `_v`.
 //!   자세는 베이스 좌표계의 자리 [mm]와 방향(단위 사원수 x, y, z, w)이다 ([`Pose`]). 관절은 늘 J1 ~ J6 차례다.
 //! - 판([`API_VERSION`])은 둘째 자리까지다 (0046의 9). 더하기만 하면 뒷자리, 지우거나 이름을 바꾸면 앞자리를
-//!   올린다. 앞자리가 0인 동안은 컨트롤러 서비스를 만드는 중이라 뒷자리만 올리며 바꾼다.
+//!   올린다. 앞자리가 0인 동안은 컨트롤러 서비스를 만드는 중이라 뒷자리만 올리며 바꾼다. 응용 길의 첫 묶음을 낼 때
+//!   1.0으로 올린다 (0050의 14).
+//! - 응용 모듈과 로봇 모듈이 Zenoh로 주고받는 버스 메시지는 [`bus`]다. 정의 파일은 따로(`schema/horibot-bus.json`,
+//!   [`bus_schema`])이고 판은 같다.
 
 use schemars::generate::SchemaSettings;
 use schemars::transform::{Transform, transform_subschemas};
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
+pub mod bus;
 mod camera;
 mod command;
 mod common;
@@ -31,7 +35,7 @@ pub use common::*;
 pub use report::*;
 
 /// API 판. 정의 파일의 `x-api-version`과 인사([`Hello`], [`Answer::Welcome`])에 실린다.
-pub const API_VERSION: &str = "0.10";
+pub const API_VERSION: &str = "0.11";
 
 /// 두 판이 같이 쓸 수 있는가: 앞자리가 같아야 한다. 앞자리가 0인 동안은 뒷자리를 올리며 바꾸므로(0046의 9)
 /// 뒷자리까지 같아야 한다. 판의 꼴이 틀리면 쓸 수 없다.
@@ -99,5 +103,24 @@ pub fn schema() -> serde_json::Value {
         .into_generator();
     let mut root = generator.into_root_schema_for::<Message>();
     root.insert("x-api-version".into(), API_VERSION.into());
+    root.to_value()
+}
+
+/// 버스 정의 파일 (JSON Schema 2020-12, 0050): 버스의 두 쪽 봉투와 그 안의 모든 타입. 판(`x-api-version`), 키 표
+/// (`x-bus-keys`), 임대와 셀 시계의 시간 값도 싣는다: Python 쪽(`horibot_bus.bus`)이 같은 값을 쓴다.
+pub fn bus_schema() -> serde_json::Value {
+    let generator = SchemaSettings::draft2020_12()
+        .with_transform(ConstDefault)
+        .into_generator();
+    let mut root = generator.into_root_schema_for::<bus::BusMessage>();
+    root.insert("x-api-version".into(), API_VERSION.into());
+    let keys: serde_json::Map<String, serde_json::Value> = bus::keys::ALL
+        .iter()
+        .map(|(name, pattern)| ((*name).to_owned(), (*pattern).into()))
+        .collect();
+    root.insert("x-bus-keys".into(), keys.into());
+    root.insert("x-lease-period-ms".into(), bus::LEASE_PERIOD_MS.into());
+    root.insert("x-lease-timeout-ms".into(), bus::LEASE_TIMEOUT_MS.into());
+    root.insert("x-clock-period-ms".into(), bus::CLOCK_PERIOD_MS.into());
     root.to_value()
 }

@@ -1,0 +1,10 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 44,
+  "t": 1796010040000,
+  "type": "event",
+  "body": {
+    "kind": "lease_lost",
+    "module": "jenga-game"
+  }
+}

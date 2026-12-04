@@ -1,0 +1,10 @@
+{
+  "sender": "jenga-game",
+  "id": 1,
+  "seq": 0,
+  "t": 1796010000000,
+  "type": "take_control",
+  "body": {
+    "app": "jenga"
+  }
+}

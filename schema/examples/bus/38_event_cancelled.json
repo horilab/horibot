@@ -1,0 +1,11 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 43,
+  "t": 1796010009310,
+  "type": "event",
+  "body": {
+    "kind": "cancelled",
+    "module": "jenga-game",
+    "request": 13
+  }
+}

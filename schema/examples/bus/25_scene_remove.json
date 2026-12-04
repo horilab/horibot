@@ -1,0 +1,12 @@
+{
+  "sender": "jenga-game",
+  "id": 18,
+  "seq": 17,
+  "t": 1796010010200,
+  "type": "scene_remove",
+  "body": {
+    "names": [
+      "집는자리"
+    ]
+  }
+}

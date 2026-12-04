@@ -1,0 +1,40 @@
+{
+  "sender": "robot-module/horibot",
+  "id": 7,
+  "seq": 6,
+  "t": 1796010002180,
+  "type": "reply",
+  "body": {
+    "code": "ok",
+    "result": {
+      "kind": "move",
+      "plan": {
+        "duration_s": 2.84,
+        "waypoints_deg": [
+          [
+            -25.1,
+            31.0,
+            95.2,
+            174.0,
+            86.0,
+            0.0
+          ],
+          [
+            -21.1,
+            35.0,
+            99.2,
+            178.0,
+            90.0,
+            0.0
+          ]
+        ],
+        "nearest": {
+          "arm": "그리퍼/손가락 1",
+          "other": "블록-5-0",
+          "slack_mm": 6.4
+        },
+        "bands": []
+      }
+    }
+  }
+}

@@ -151,7 +151,10 @@ export type Event =
   | ModeChangedEvent
   | PhaseChangedEvent
   | WarningEvent
-  | PowerOffEvent;
+  | PowerOffEvent
+  | LockedEvent
+  | UnlockedEvent
+  | PoseChangedEvent;
 /**
  * 보호 정지의 까닭.
  */
@@ -959,6 +962,10 @@ export interface State {
    * 살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
    */
   notices: Notice[];
+  /**
+   * 사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다
+   */
+  lock?: LockState | null;
 }
 /**
  * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
@@ -1037,6 +1044,23 @@ export interface GripperState {
    * 서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)
    */
   temp_c?: number | null;
+  /**
+   * 잡고 있는 것: 잡았을 때만 있다 (0050의 8)
+   */
+  held?: HeldGrip | null;
+}
+/**
+ * 잡고 있는 것 (0050의 8): 잡은 쪽과 폭. 쥔 것 풀기는 잡은 쪽의 반대로 간다.
+ */
+export interface HeldGrip {
+  /**
+   * 벌려 잡았다 (홈에 손가락을 넣고 벌렸다). 거짓이면 닫아 잡았다
+   */
+  outward: boolean;
+  /**
+   * 잡은 폭 [mm]
+   */
+  width_mm: number;
 }
 /**
  * 조그 상태
@@ -1189,6 +1213,24 @@ export interface Notice {
   detail: string;
   /**
    * 생긴 때: 유닉스 시각 [ms] (컨트롤러가 도는 컴퓨터의 벽시계)
+   */
+  since_ms: number;
+}
+/**
+ * 사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.
+ * 사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다.
+ */
+export interface LockState {
+  /**
+   * 건 까닭 (사람이 읽는 글: 사람 차례, 블록 채우기, 사람이 끼어들었다)
+   */
+  reason: string;
+  /**
+   * 건 쪽 (사람이 읽는 이름: 응용 모듈, 또는 조종권을 가져간 사람 쪽 손님)
+   */
+  by: string;
+  /**
+   * 건 때 [ms]: 봉투의 `t`와 같은 시계
    */
   since_ms: number;
 }
@@ -1486,6 +1528,74 @@ export interface CameraOffResult {
   result: CameraOff;
 }
 /**
+ * 사람 확인 잠금이 걸렸다 (0050의 7): 응용이 걸었거나, 사람 쪽이 응용에게서 조종권을 가져갔다
+ */
+export interface LockedEvent {
+  kind: "locked";
+  /**
+   * 건 까닭 (사람이 읽는 글)
+   */
+  reason: string;
+  /**
+   * 건 쪽 (사람이 읽는 이름)
+   */
+  by: string;
+}
+/**
+ * 사람 확인 잠금이 풀렸다: 게임패드, 펜던트, 버스의 사람 확인 키 가운데 하나로
+ */
+export interface UnlockedEvent {
+  kind: "unlocked";
+  by: Client5;
+  /**
+   * 사람이 누른 곳: 버스의 사람 확인 키면 그 키에 실린 이름 ("젠가 화면")
+   */
+  via?: string | null;
+}
+/**
+ * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+ */
+export interface Client5 {
+  kind: ClientKind;
+  /**
+   * 사람이 읽는 이름 (인사에서 준 이름)
+   */
+  name: string;
+  /**
+   * 연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+   */
+  session?: number | null;
+}
+/**
+ * 응용 자세가 바뀌었다 (0050의 6): 넣기, 고치기, 지우기
+ */
+export interface PoseChangedEvent {
+  kind: "pose_changed";
+  /**
+   * 자세 이름 (`<응용>/<자세>`)
+   */
+  name: string;
+  /**
+   * 지웠다
+   */
+  deleted: boolean;
+  by: Client6;
+}
+/**
+ * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
+ */
+export interface Client6 {
+  kind: ClientKind;
+  /**
+   * 사람이 읽는 이름 (인사에서 준 이름)
+   */
+  name: string;
+  /**
+   * 연결 번호. 컨트롤러 안의 손님(게임패드, 순서 파일)은 없다
+   */
+  session?: number | null;
+}
+/**
  * 장 하나의 머리: 바이너리 메시지에서 JPEG 앞에 온다
  */
 export interface CameraFrameMsg {
@@ -1549,4 +1659,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.10";
+export const API_VERSION = "0.11";

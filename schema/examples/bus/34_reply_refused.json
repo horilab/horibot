@@ -1,0 +1,11 @@
+{
+  "sender": "robot-module/horibot",
+  "id": 3,
+  "seq": 7,
+  "t": 1796010002200,
+  "type": "reply",
+  "body": {
+    "code": "no_control",
+    "detail": "조종권(임대)을 쥔 모듈이 아니다: jenga-game이 쥐었다"
+  }
+}

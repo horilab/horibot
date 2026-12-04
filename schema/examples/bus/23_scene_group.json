@@ -1,0 +1,64 @@
+{
+  "sender": "jenga-game",
+  "id": 16,
+  "seq": 15,
+  "t": 1796010010000,
+  "type": "scene_group",
+  "body": {
+    "group": "탑",
+    "objects": [
+      {
+        "name": "블록-1-0",
+        "group": "탑",
+        "margin_mm": 2.0,
+        "pose": {
+          "xyz_mm": [
+            170.0,
+            155.0,
+            9.0
+          ],
+          "quat_xyzw": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "shape": {
+          "kind": "box",
+          "size_mm": [
+            75.0,
+            25.0,
+            18.0
+          ]
+        }
+      },
+      {
+        "name": "블록-1-1",
+        "group": "탑",
+        "margin_mm": 2.0,
+        "pose": {
+          "xyz_mm": [
+            170.0,
+            180.0,
+            9.0
+          ],
+          "quat_xyzw": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "shape": {
+          "kind": "box",
+          "size_mm": [
+            75.0,
+            25.0,
+            18.0
+          ]
+        }
+      }
+    ]
+  }
+}

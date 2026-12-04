@@ -1,0 +1,18 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 40,
+  "t": 1796010006100,
+  "type": "event",
+  "body": {
+    "kind": "done",
+    "module": "jenga-game",
+    "request": 8,
+    "guard": {
+      "cause": "load",
+      "joint": 2,
+      "value": 4.6,
+      "limit": 4.0,
+      "traveled_mm": 6.2
+    }
+  }
+}

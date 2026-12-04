@@ -942,6 +942,15 @@ fn describe(event: &Event) -> String {
                 angles.join(" ")
             )
         }
+        Event::Locked { reason, by } => format!("사람 확인 잠금이 걸렸다 ({by}): {reason}"),
+        Event::Unlocked { by, via } => match via {
+            Some(via) => format!("사람 확인 잠금이 풀렸다 ({}, {via})", by.name),
+            None => format!("사람 확인 잠금이 풀렸다 ({})", by.name),
+        },
+        Event::PoseChanged { name, deleted, by } => {
+            let what = if *deleted { "지웠다" } else { "넣었다" };
+            format!("응용 자세 {name}를 {what} ({})", by.name)
+        }
     }
 }
 

@@ -1,0 +1,12 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 42,
+  "t": 1796010009300,
+  "type": "event",
+  "body": {
+    "kind": "failed",
+    "module": "jenga-game",
+    "request": 12,
+    "detail": "보호 정지 (부딪힘): J3 따라가기 오차"
+  }
+}

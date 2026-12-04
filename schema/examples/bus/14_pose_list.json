@@ -1,0 +1,10 @@
+{
+  "sender": "jenga-game",
+  "id": 6,
+  "seq": 5,
+  "t": 1796010001800,
+  "type": "pose_list",
+  "body": {
+    "app": "jenga"
+  }
+}

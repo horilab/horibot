@@ -1,0 +1,18 @@
+{
+  "sender": "jenga-game",
+  "id": 1,
+  "seq": 0,
+  "t": 1796010000000,
+  "type": "move",
+  "body": {
+    "motion": {
+      "kind": "joint",
+      "to": {
+        "kind": "named",
+        "name": "home"
+      }
+    },
+    "touch": [],
+    "margins": []
+  }
+}

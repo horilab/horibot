@@ -833,6 +833,24 @@ class Grip(StrEnum):
     """
 
 
+class HeldGrip(BaseModel):
+    """
+    잡고 있는 것 (0050의 8): 잡은 쪽과 폭. 쥔 것 풀기는 잡은 쪽의 반대로 간다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    outward: bool
+    """
+    벌려 잡았다 (홈에 손가락을 넣고 벌렸다). 거짓이면 닫아 잡았다
+    """
+    width_mm: float
+    """
+    잡은 폭 [mm]
+    """
+
+
 type ToolAx = Annotated[list[float], Field(max_length=3, min_length=3)]
 
 
@@ -1016,6 +1034,29 @@ class Urgency(StrEnum):
     """
 
 
+class LockState(BaseModel):
+    """
+    사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.
+    사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    reason: str
+    """
+    건 까닭 (사람이 읽는 글: 사람 차례, 블록 채우기, 사람이 끼어들었다)
+    """
+    by: str
+    """
+    건 쪽 (사람이 읽는 이름: 응용 모듈, 또는 조종권을 가져간 사람 쪽 손님)
+    """
+    since_ms: Annotated[int, Field(ge=0)]
+    """
+    건 때 [ms]: 봉투의 `t`와 같은 시계
+    """
+
+
 class DoneEvent(BaseModel):
     """
     이동이 끝났다
@@ -1181,6 +1222,67 @@ class PhaseChangedEvent(BaseModel):
     detail: str | None = None
     """
     사람이 읽는 까닭 (일어나지 못한 까닭 등)
+    """
+
+
+class LockedEvent(BaseModel):
+    """
+    사람 확인 잠금이 걸렸다 (0050의 7): 응용이 걸었거나, 사람 쪽이 응용에게서 조종권을 가져갔다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["locked"] = "locked"
+    reason: str
+    """
+    건 까닭 (사람이 읽는 글)
+    """
+    by: str
+    """
+    건 쪽 (사람이 읽는 이름)
+    """
+
+
+class UnlockedEvent(BaseModel):
+    """
+    사람 확인 잠금이 풀렸다: 게임패드, 펜던트, 버스의 사람 확인 키 가운데 하나로
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["unlocked"] = "unlocked"
+    by: Client
+    """
+    푼 손님 (버스의 사람 확인 키면 로봇 모듈)
+    """
+    via: str | None = None
+    """
+    사람이 누른 곳: 버스의 사람 확인 키면 그 키에 실린 이름 ("젠가 화면")
+    """
+
+
+class PoseChangedEvent(BaseModel):
+    """
+    응용 자세가 바뀌었다 (0050의 6): 넣기, 고치기, 지우기
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["pose_changed"] = "pose_changed"
+    name: str
+    """
+    자세 이름 (`<응용>/<자세>`)
+    """
+    deleted: bool
+    """
+    지웠다
+    """
+    by: Client
+    """
+    바꾼 손님
     """
 
 
@@ -1702,6 +1804,10 @@ class GripperState(BaseModel):
     temp_c: int | None = None
     """
     서보 온도 [°C]: 판단 값이다 (상태의 `temp_c`와 같다)
+    """
+    held: HeldGrip | None = None
+    """
+    잡고 있는 것: 잡았을 때만 있다 (0050의 8)
     """
 
 
@@ -2289,6 +2395,10 @@ class State(BaseModel):
     """
     살필 것: 켰을 때 꺼짐 화면이 한 줄씩 보인다 (0048의 6). 없으면 빈 목록이다
     """
+    lock: LockState | None = None
+    """
+    사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다
+    """
 
 
 class PowerOffEvent(BaseModel):
@@ -2404,7 +2514,10 @@ class EventMsg(BaseModel):
         | ModeChangedEvent
         | PhaseChangedEvent
         | WarningEvent
-        | PowerOffEvent,
+        | PowerOffEvent
+        | LockedEvent
+        | UnlockedEvent
+        | PoseChangedEvent,
         Field(discriminator="kind"),
     ]
     """
@@ -2562,5 +2675,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.10"
+API_VERSION = "0.11"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

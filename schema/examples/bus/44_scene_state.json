@@ -1,0 +1,74 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 12,
+  "t": 1796010021010,
+  "type": "scene",
+  "body": {
+    "objects": [
+      {
+        "name": "블록-1-0",
+        "group": "탑",
+        "margin_mm": 2.0,
+        "pose": {
+          "xyz_mm": [
+            170.0,
+            155.0,
+            9.0
+          ],
+          "quat_xyzw": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "shape": {
+          "kind": "box",
+          "size_mm": [
+            75.0,
+            25.0,
+            18.0
+          ]
+        }
+      },
+      {
+        "name": "집은-블록",
+        "margin_mm": 2.0,
+        "pose": {
+          "xyz_mm": [
+            240.0,
+            10.0,
+            60.0
+          ],
+          "quat_xyzw": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "shape": {
+          "kind": "box",
+          "size_mm": [
+            75.0,
+            25.0,
+            18.0
+          ]
+        }
+      }
+    ],
+    "attached": [
+      {
+        "name": "집은-블록",
+        "robot": "horibot",
+        "mass_g": 12.7,
+        "center_mm": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "fingerprint": "c03f5a9d"
+  }
+}

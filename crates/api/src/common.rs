@@ -120,3 +120,59 @@ pub enum StepSize {
     Medium,
     Large,
 }
+
+/// 지킴이 (docs/decisions/0050-application-path.md의 9): 지킴이 있는 직선이 가는 동안 이 기준을 넘으면 같은 길에서
+/// 감속해 선다. 기준은 적어도 하나 준다. 밀기, 빼기, 홈에 넣기, 놓을 때 닿을 때까지 내려가기에 쓴다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Guard {
+    /// 팔 관절 하나라도 부하가 직선을 시작할 때보다 이만큼 [%] 넘게 바뀌면(어느 쪽이든) 선다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_change_percent: Option<f64>,
+    /// 팔 관절 하나라도 목표보다 이만큼 [°] 넘게 뒤처지면 선다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag_deg: Option<f64>,
+    /// 선 뒤에 할 일
+    pub then: GuardThen,
+}
+
+/// 지킴이에 걸려 선 뒤에 할 일.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("discriminator" = {"propertyName": "kind"}))]
+pub enum GuardThen {
+    /// 선 자리에서 버틴다. 처짐 보정은 멈춘다: 더 밀지 않는다
+    #[schemars(title = "GuardHold")]
+    Hold,
+    /// 들어온 길로 이만큼 물러나 선다
+    #[schemars(title = "GuardRetreat")]
+    Retreat {
+        /// 물러날 거리 [mm]
+        distance_mm: f64,
+    },
+}
+
+/// 지킴이에 걸려 선 까닭: 끝 이벤트에 싣는다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GuardTrip {
+    pub cause: GuardCause,
+    /// 기준을 넘은 관절 (1 ~ 6)
+    pub joint: u8,
+    /// 넘은 값: 부하면 [%], 뒤처짐이면 [°]
+    pub value: f64,
+    /// 그 기준: 단위는 값과 같다
+    pub limit: f64,
+    /// 직선을 시작한 자리에서 지킴이에 걸린 자리까지 끝점이 간 거리 [mm]
+    pub traveled_mm: f64,
+}
+
+/// 지킴이의 기준 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardCause {
+    /// 부하가 바뀌었다
+    Load,
+    /// 목표보다 뒤처졌다
+    Lag,
+}

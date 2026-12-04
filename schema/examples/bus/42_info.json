@@ -1,0 +1,44 @@
+{
+  "sender": "robot-module/horibot",
+  "seq": 0,
+  "t": 1796010000000,
+  "type": "info",
+  "body": {
+    "robot": "horibot",
+    "api_version": "0.11",
+    "schema_hash": "e4c48eae",
+    "module": "horibot-robot-module 0.1.0 (1a8d111)",
+    "connected": true,
+    "controller": {
+      "controller": "horibot-controller 0.1.0 (1a8d111)",
+      "backend": "sim",
+      "base": {
+        "xyz_mm": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "kinematics_hash": "3f9a1c07",
+      "collision_hash": "a41c9e30",
+      "installation_hash": "77d0b2e1",
+      "calibration_hash": "none",
+      "tool": "평행 그리퍼",
+      "poses": [
+        "rest",
+        "rest_above",
+        "home",
+        "ready"
+      ],
+      "temp_warn_c": 45.0,
+      "temp_rest_c": 50.0,
+      "gripper_max_width_mm": 58.6
+    }
+  }
+}

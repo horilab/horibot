@@ -1,0 +1,26 @@
+{
+  "sender": "robot-module/horibot",
+  "id": 23,
+  "seq": 22,
+  "t": 1796010026000,
+  "type": "reply",
+  "body": {
+    "code": "blocked",
+    "detail": "그리퍼/랙 집 ↔ 블록-9-2: 1.2 mm (여유 2.0 mm), 길의 63%",
+    "blocked": {
+      "arm": "그리퍼/랙 집",
+      "other": "블록-9-2",
+      "distance_mm": 1.2,
+      "margin_mm": 2.0,
+      "q_deg": [
+        -30.2,
+        40.1,
+        80.5,
+        170.0,
+        75.3,
+        10.0
+      ],
+      "along": 0.63
+    }
+  }
+}
