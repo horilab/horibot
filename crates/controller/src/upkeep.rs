@@ -17,6 +17,8 @@
 //! - 인증서 (0048의 7, [`crate::tls`]): HTTPS를 열지 못했거나, 인증서가 갱신 때를 한참 지나도록 그대로거나(남은
 //!   기간이 기간의 [`CERT_LATE_FRACTION`] 아래), 만료됐다. 만료되면 폰의 브라우저가 화면을 아예 열지 않아서, 그
 //!   전에 PC의 평문 화면이나 명령 줄 도구로 보이게 한다. 시계가 맞지 않으면 세지 않는다.
+//! - 응용 자세 파일 (0050의 6, [`crate::poses`]): 뜰 때 읽지 못해 옆으로 옮겼거나, 바뀐 자세를 쓰지 못했다 (저장
+//!   스레드가 알린다).
 //!
 //! 살필 것은 그 일이 풀리면 목록에서 빠지고, 이어지는 동안은 처음 생긴 때를 지킨다. 새 종류는 [`derive`]에 더한다.
 
@@ -204,6 +206,10 @@ pub struct Status {
     pub boot: Option<String>,
     /// HTTPS와 인증서
     pub tls: Standing,
+    /// 응용 자세 파일을 읽지 못한 까닭 (뜰 때, [`crate::poses`])
+    pub poses_read: Option<String>,
+    /// 응용 자세 파일을 쓰지 못한 까닭 (다음에 쓰면 지운다)
+    pub poses_write: Option<String>,
 }
 
 /// 언제를 사람이 읽는 말로 ("40분 전", "3시간 전", "6일 전").
@@ -356,6 +362,14 @@ pub fn derive(
     if let Some((urgency, detail)) = certificate(&status.tls, status.clock, now_ms) {
         found.push((NoticeKind::Certificate, urgency, detail));
     }
+    let poses: Vec<&str> = [&status.poses_read, &status.poses_write]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    if !poses.is_empty() {
+        found.push((NoticeKind::Poses, Urgency::Warning, poses.join(". ")));
+    }
     // 급한 것이 먼저
     found.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     found
@@ -477,6 +491,16 @@ impl Upkeep {
     /// HTTPS의 모양을 둔다 (서비스가 뜰 때).
     pub fn https(&self, standing: Standing) {
         self.change(|s| s.tls = standing);
+    }
+
+    /// 응용 자세 파일을 읽지 못했다 (서비스가 뜰 때): 서비스가 끝날 때까지 남는다.
+    pub fn poses_unreadable(&self, why: &str) {
+        self.change(|s| s.poses_read = Some(why.to_owned()));
+    }
+
+    /// 응용 자세 파일을 쓴 결과 (저장 스레드): 쓰지 못한 까닭은 다음에 쓰면 지운다.
+    pub fn poses_saved(&self, result: Result<(), String>) {
+        self.change(|s| s.poses_write = result.err());
     }
 
     /// 기록 파일을 열었다. `marked`면 시계가 맞기 전에 열어 폴더 이름에 표시했다.
@@ -680,6 +704,36 @@ mod tests {
             clock: Arc::new(move || clock),
             free_space: Arc::new(move |_| free),
         }
+    }
+
+    /// 응용 자세 파일 (0050의 6): 쓰지 못한 것은 다음에 쓰면 내리고, 뜰 때 읽지 못한 것은 끝까지 남는다.
+    #[test]
+    fn a_poses_file_problem_is_noticed_until_it_is_written() {
+        let upkeep = Upkeep::new(None, None, None, probes(None, None));
+        let poses = |upkeep: &Upkeep| -> Vec<(Urgency, String)> {
+            upkeep
+                .snapshot()
+                .1
+                .into_iter()
+                .filter(|n| n.kind == NoticeKind::Poses)
+                .map(|n| (n.urgency, n.detail))
+                .collect()
+        };
+        assert!(poses(&upkeep).is_empty());
+        upkeep.poses_saved(Err("쓰지 못했다".to_owned()));
+        assert_eq!(
+            poses(&upkeep),
+            [(Urgency::Warning, "쓰지 못했다".to_owned())]
+        );
+        upkeep.poses_saved(Ok(()));
+        assert!(poses(&upkeep).is_empty());
+        upkeep.poses_unreadable("옆으로 옮겼다");
+        upkeep.poses_saved(Err("또 쓰지 못했다".to_owned()));
+        upkeep.poses_saved(Ok(()));
+        assert_eq!(
+            poses(&upkeep),
+            [(Urgency::Warning, "옆으로 옮겼다".to_owned())]
+        );
     }
 
     #[test]

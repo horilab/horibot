@@ -29,14 +29,17 @@
 //!   ([`Arm::enable_held`]). API의 조그와 걸음도 게임패드와 같은 조그 단계를 지난다.
 //! - 까닭 (0048의 3): 섰거나, 받지 않았거나, 기다리는 까닭을 상태에 싣는다. 그 일이 풀리면 빠지고, 손님이 한 일은
 //!   10초 뒤 빠진다.
+//! - 응용 자세 (0050의 6, [`crate::poses`]): 이 층이 메모리에 들고 이동의 이름 붙은 자세를 푼다 (공통 자세가
+//!   먼저다). 넣고 고치고 지우는 것은 조종권을 쥔 손님만 하고 목록은 누구나 묻는다. 파일은 저장 스레드가 쓴다.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use horibot_api::{
     Answer, Client, ClientKind, CommandRef, Enable, Event, FaultCause, Frame, Grip as ApiGrip,
     GripperGrasp, GripperOpen, Jog, JogStep, Mode as ControlMode, Motion, MoveJoint, MoveLine,
-    PauseCause, Phase, Plan, PlanMotion, Reason, ReasonKind, Reply, ReplyCode, RunPlan, Safety,
-    SetMode, SetSpeed, StopCause, Target, ToController, TorqueBand, WarningCause,
+    NamedPose, PauseCause, Phase, Plan, PlanMotion, PoseList, PoseName, PoseSet, Reason,
+    ReasonKind, Reply, ReplyCode, RunPlan, Safety, SetMode, SetSpeed, StopCause, Target,
+    ToController, TorqueBand, WarningCause,
 };
 use horibot_servo::feetech::ServoBus;
 
@@ -52,6 +55,7 @@ use crate::joints::{Caps, Joints, Servo, Snapshot};
 use crate::kinematics::{Pose, precise, quaternion, rotation};
 use crate::motion::{Goal, Job, Leg, Outcome, Planned, Refused, Worker};
 use crate::plan::Planner;
+use crate::poses::{self, AppPose, AppPoses};
 use crate::record::{self, SERVO_FIELDS};
 use crate::runloop::{FaultKind, Grip, Mode as LoopMode, RunLoop, Trajectory};
 use crate::settings::{GRIPPER_IDS, JOINT_NAMES, Settings};
@@ -126,6 +130,8 @@ pub struct Parts {
     /// 서보 자리에 시뮬레이션이 붙었다: 시뮬레이션은 서보 메모리 표를 흉내 내지 않아 EEPROM 값을 견주지 않는다
     /// (실행 명령의 `--sim`과 같다)
     pub sim: bool,
+    /// 응용 자세 (0050의 6): 파일에서 읽은 것과 저장 스레드로 가는 줄, 또는 메모리에만
+    pub poses: AppPoses,
 }
 
 /// 상태로 낼 날 값 (손끝·링크 자리와 JSON은 부르는 쪽이 만든다, 0047의 1).
@@ -645,6 +651,8 @@ pub struct Arm<B: ServoBus> {
     next_plan: u64,
     /// 마지막으로 시킨 그리퍼 폭 [mm]
     grip_target: f64,
+    /// 응용 자세 (0050의 6)
+    poses: AppPoses,
     procedure: Option<Procedure>,
     pad: PadKeys,
     next_job: u64,
@@ -742,6 +750,7 @@ impl<B: ServoBus> Arm<B> {
             plans: VecDeque::new(),
             next_plan: 0,
             grip_target: 0.0,
+            poses: parts.poses,
             procedure: None,
             pad: PadKeys::default(),
             next_job: 0,
@@ -755,6 +764,8 @@ impl<B: ServoBus> Arm<B> {
             garbled_noted: f64::NEG_INFINITY,
             garbled_skipped: 0,
         };
+        let poses = format!("응용 자세 {}개: {}", arm.poses.len(), arm.poses.source());
+        arm.outputs.notes.push(poses);
         arm.power = arm.reopen(bus);
         arm.read_off();
         let torque_on = arm.states.iter().any(|(_, state)| state.torque_on());
@@ -908,6 +919,11 @@ impl<B: ServoBus> Arm<B> {
                 self.plan_by(&client, cmd, motion, precise)
             }
             ToController::RunPlan(RunPlan { plan }) => self.run_plan_by(&client, cmd, plan),
+            ToController::PoseSet(set) => Some(self.pose_set_by(&client, set)),
+            ToController::PoseDelete(PoseName { name }) => {
+                Some(self.pose_delete_by(&client, &name))
+            }
+            ToController::PoseList(PoseList { app }) => Some(self.pose_list(app.as_deref())),
         };
         if let (Some(answer), Some(cmd)) = (answer, cmd) {
             self.answer(cmd, answer);
@@ -998,6 +1014,7 @@ impl<B: ServoBus> Arm<B> {
         self.advance_procedure();
         self.advance_queue();
         self.expire_reason();
+        self.poses.flush();
     }
 
     /// 모인 답, 이벤트, 떨림, 글을 가져간다.
@@ -2122,12 +2139,15 @@ impl<B: ServoBus> Arm<B> {
             Target::Named { name } => self
                 .settings
                 .pose(&name)
-                .map(|q| Goal::Joints(*q))
+                .copied()
+                .or_else(|| self.poses.get(&name).map(AppPose::q))
+                .map(Goal::Joints)
                 .ok_or_else(|| {
                     let names: Vec<&str> = self.settings.poses.keys().map(String::as_str).collect();
                     format!(
-                        "모르는 자세 이름이다: {name} (있는 것: {})",
-                        names.join(", ")
+                        "모르는 자세 이름이다: {name} (공통 자세: {}, 응용 자세 {}개: 자세 목록으로 본다)",
+                        names.join(", "),
+                        self.poses.len()
                     )
                 }),
             Target::Offset { frame, offset_mm } => Ok(Goal::Offset {
@@ -2597,6 +2617,169 @@ impl<B: ServoBus> Arm<B> {
             return reply(ReplyCode::BadValue, why);
         }
         ok()
+    }
+
+    // ===== 응용 자세 (0050의 6) =====
+
+    /// 응용 자세 넣기·고치기: 움직이지 않지만 조종권을 쥔 손님만 한다. 관절 각을 주지 않으면 지금 자세(자세 적어
+    /// 두기와 같은 값)를 0.0001° 단위로 둔다.
+    fn pose_set_by(&mut self, client: &Client, PoseSet { name, q_deg }: PoseSet) -> Reply {
+        if !self.holds_control(client) {
+            return reply(ReplyCode::NoControl, "조종권이 없다 (조종권 받기 먼저)");
+        }
+        if let Err(why) = self.check_app_pose_name(&name) {
+            return reply(ReplyCode::BadValue, why);
+        }
+        let q_deg = match q_deg {
+            Some(q_deg) => q_deg,
+            None => {
+                let q = self.view().targets;
+                if q.iter().any(|v| !v.is_finite()) {
+                    return reply(
+                        ReplyCode::BadState,
+                        "관절 각을 다 읽지 못해 지금 자세를 두지 않았다 (서보 전원?)",
+                    );
+                }
+                self.rounded_inside(&q)
+            }
+        };
+        if let Err(why) = self.check_soft_limits(&q_deg) {
+            return reply(ReplyCode::BadValue, why);
+        }
+        let pose = AppPose {
+            q_deg,
+            by: client.name.clone(),
+            at_ms: poses::now_ms(),
+            calibration_hash: self.settings.correction.fingerprint().to_owned(),
+        };
+        let named = pose.named(&name);
+        let text = format!(
+            "{name} = {} ({}, 보정 {})",
+            poses::degrees_text(&pose.q_deg),
+            client.name,
+            pose.calibration_hash
+        );
+        let replaced = self.poses.set(name.clone(), pose);
+        let verb = if replaced { "고침" } else { "넣음" };
+        self.outputs.notes.push(format!("응용 자세 {verb}: {text}"));
+        self.outputs.events.push(Event::PoseChanged {
+            name,
+            deleted: false,
+            by: client.clone(),
+        });
+        Reply {
+            code: ReplyCode::Ok,
+            detail: None,
+            result: Some(Box::new(Answer::Poses { poses: vec![named] })),
+        }
+    }
+
+    /// 응용 자세 지우기: 조종권을 쥔 손님만 한다.
+    fn pose_delete_by(&mut self, client: &Client, name: &str) -> Reply {
+        if !self.holds_control(client) {
+            return reply(ReplyCode::NoControl, "조종권이 없다 (조종권 받기 먼저)");
+        }
+        if let Err(why) = self.check_app_pose_name(name) {
+            return reply(ReplyCode::BadValue, why);
+        }
+        let Some(old) = self.poses.remove(name) else {
+            return reply(
+                ReplyCode::BadValue,
+                format!("그런 응용 자세가 없다: {name}"),
+            );
+        };
+        self.outputs.notes.push(format!(
+            "응용 자세 지움: {name} (있던 값 {}, {})",
+            poses::degrees_text(&old.q_deg),
+            client.name
+        ));
+        self.outputs.events.push(Event::PoseChanged {
+            name: name.to_owned(),
+            deleted: true,
+            by: client.clone(),
+        });
+        ok()
+    }
+
+    /// 자세 목록: 움직이지 않으므로 조종권 없이 받는다. 응용을 주면 그 응용의 자세만 (공통 자세는 빠진다).
+    fn pose_list(&self, app: Option<&str>) -> Reply {
+        if let Some(app) = app
+            && let Err(why) = poses::check_app(app)
+        {
+            return reply(ReplyCode::BadValue, why);
+        }
+        let mut list: Vec<NamedPose> = Vec::new();
+        if app.is_none() {
+            list.extend(self.settings.poses.iter().map(|(name, q)| NamedPose {
+                name: name.clone(),
+                q_deg: q.map(|v| (v.to_degrees() * 1e4).round() / 1e4),
+                common: true,
+                by: None,
+                at_ms: None,
+                calibration_hash: None,
+            }));
+        }
+        list.extend(
+            self.poses
+                .iter()
+                .filter(|(name, _)| {
+                    app.is_none_or(|app| name.split_once('/').is_some_and(|(a, _)| a == app))
+                })
+                .map(|(name, pose)| pose.named(name)),
+        );
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        Reply {
+            code: ReplyCode::Ok,
+            detail: None,
+            result: Some(Box::new(Answer::Poses { poses: list })),
+        }
+    }
+
+    /// 응용 자세 이름: 규칙([`poses::check_name`])에 맞고 공통 자세가 아니다.
+    fn check_app_pose_name(&self, name: &str) -> Result<(), String> {
+        if self.settings.pose(name).is_some() {
+            return Err(format!("공통 자세와 준비 자세는 바꾸지 않는다: {name}"));
+        }
+        poses::check_name(name)
+    }
+
+    /// 관절 각 [°]이 소프트 한계 안이다 (계획과 같은 어긋남까지 받는다).
+    fn check_soft_limits(&self, q_deg: &[f64; 6]) -> Result<(), String> {
+        if q_deg.iter().any(|v| !v.is_finite()) {
+            return Err(format!("관절 각에 수가 아닌 값이 있다: {q_deg:?}"));
+        }
+        for (name, angle) in JOINT_NAMES.iter().zip(q_deg) {
+            let joint = self.settings.joint(name).expect("뜰 때 여섯 관절을 봤다");
+            let q = angle.to_radians();
+            if q < joint.lower - 1e-9 || q > joint.upper + 1e-9 {
+                return Err(format!(
+                    "{name} {angle:.1}°가 소프트 한계 {:.1}° ~ {:.1}° 밖이다",
+                    joint.lower.to_degrees(),
+                    joint.upper.to_degrees()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 지금 관절 각 [rad] → 0.0001° 단위의 각 [°]. 반올림이 소프트 한계를 넘기면 한계 안쪽으로 자른다 (조그로 한계에
+    /// 댄 자세).
+    fn rounded_inside(&self, q: &[f64; 6]) -> [f64; 6] {
+        let mut q_deg = [0.0; 6];
+        for ((out, name), v) in q_deg.iter_mut().zip(JOINT_NAMES).zip(q) {
+            let degrees = v.to_degrees();
+            let mut rounded = (degrees * 1e4).round() / 1e4;
+            if let Some(joint) = self.settings.joint(name) {
+                if rounded.to_radians() > joint.upper {
+                    rounded = (degrees * 1e4).floor() / 1e4;
+                }
+                if rounded.to_radians() < joint.lower {
+                    rounded = (degrees * 1e4).ceil() / 1e4;
+                }
+            }
+            *out = rounded;
+        }
+        q_deg
     }
 
     // ===== 줄 =====
@@ -4093,6 +4276,7 @@ mod tests {
             jog: None,
             auto,
             sim: false,
+            poses: AppPoses::memory(),
         };
         let arm = Arm::new(open_fake_bus(fakes), parts, 0.0).unwrap();
         let mut rig = Rig {
@@ -4318,6 +4502,177 @@ mod tests {
         assert!(!rig.torque(2));
     }
 
+    fn pose_set(name: &str, q_deg: Option<[f64; 6]>) -> ToController {
+        ToController::PoseSet(PoseSet {
+            name: name.to_owned(),
+            q_deg,
+        })
+    }
+
+    fn pose_delete(name: &str) -> ToController {
+        ToController::PoseDelete(PoseName {
+            name: name.to_owned(),
+        })
+    }
+
+    fn pose_list(app: Option<&str>) -> ToController {
+        ToController::PoseList(PoseList {
+            app: app.map(str::to_owned),
+        })
+    }
+
+    /// 답에 실린 자세들
+    fn poses_of(answer: Option<Reply>) -> Vec<NamedPose> {
+        match answer
+            .and_then(|answer| answer.result)
+            .map(|result| *result)
+        {
+            Some(Answer::Poses { poses }) => poses,
+            other => panic!("자세 목록이 아니다: {other:?}"),
+        }
+    }
+
+    /// 응용 자세 바뀜 이벤트: (이름, 지웠나)
+    fn pose_changes(rig: &Rig) -> Vec<(String, bool)> {
+        rig.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PoseChanged { name, deleted, .. } => Some((name.clone(), *deleted)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 응용 자세 (0050의 6): 넣고 고치고 지우는 것은 조종권을 쥔 손님만 하고(꺼짐에서도: 움직이지 않는다), 목록은
+    /// 누구나 묻는다. 공통 자세는 바꾸지 않고, 이름 규칙과 소프트 한계 밖은 받지 않는다. 바뀌면 이벤트와 기록의
+    /// 글이 남는다.
+    #[test]
+    fn app_poses_are_set_by_the_controlling_client_and_listed_by_anyone() {
+        let mut rig = rig();
+        let (who, other) = (pendant(), tool());
+        let q = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+        rig.send(&who, 1, pose_set("jenga/대기", Some(q)));
+        assert_eq!(rig.code(3, 1), ReplyCode::NoControl);
+        rig.send(&who, 2, ToController::TakeControl);
+        assert_eq!(rig.code(3, 2), ReplyCode::Ok);
+        rig.send(&who, 3, pose_set("jenga/대기", Some(q)));
+        let set = poses_of(rig.reply(3, 3));
+        assert_eq!(set.len(), 1);
+        assert_eq!(
+            (set[0].name.as_str(), set[0].q_deg, set[0].common),
+            ("jenga/대기", q, false)
+        );
+        assert_eq!(set[0].by.as_deref(), Some("Pendant"));
+        assert_eq!(set[0].calibration_hash.as_deref(), Some("none"));
+        assert!(set[0].at_ms.is_some_and(|ms| ms > 1_700_000_000_000));
+        assert_eq!(pose_changes(&rig), [("jenga/대기".to_owned(), false)]);
+        assert!(
+            rig.notes
+                .iter()
+                .any(|n| n.starts_with("응용 자세 넣음: jenga/대기 = [10.000, 20.000")),
+            "{:?}",
+            rig.notes
+        );
+        rig.send(&who, 4, pose_set("jenga/대기", Some([0.0; 6])));
+        assert_eq!(rig.code(3, 4), ReplyCode::Ok);
+        assert!(
+            rig.notes
+                .iter()
+                .any(|n| n.starts_with("응용 자세 고침: jenga/대기"))
+        );
+        // 받지 않는 것: 공통 자세, 이름 규칙, 소프트 한계(j3은 -30° ~ 118°), 수가 아닌 값
+        let wrong = [
+            (5, "home", [0.0; 6]),
+            (6, "jenga//a", [0.0; 6]),
+            (7, "Jenga/a", [0.0; 6]),
+            (8, "jenga/a", [0.0, 0.0, 120.0, 0.0, 0.0, 0.0]),
+            (9, "jenga/a", [f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ];
+        for (id, name, q) in wrong {
+            rig.send(&who, id, pose_set(name, Some(q)));
+            assert_eq!(rig.code(3, id), ReplyCode::BadValue, "{name} {q:?}");
+        }
+        rig.send(&who, 10, pose_set("other/b", Some([1.0; 6])));
+        assert_eq!(rig.code(3, 10), ReplyCode::Ok);
+        // 목록: 조종권 없이, 이름 차례
+        rig.send(&other, 1, pose_list(None));
+        let all = poses_of(rig.reply(1, 1));
+        let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["home", "jenga/대기", "other/b", "rest", "rest_above"]
+        );
+        let home = all.iter().find(|p| p.name == "home").unwrap();
+        assert!(home.common && home.by.is_none());
+        assert_eq!(home.q_deg, HOME);
+        rig.send(&other, 2, pose_list(Some("jenga")));
+        let jenga: Vec<String> = poses_of(rig.reply(1, 2))
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(jenga, ["jenga/대기"]);
+        rig.send(&other, 3, pose_list(Some("젠가")));
+        assert_eq!(rig.code(1, 3), ReplyCode::BadValue);
+        // 지우기: 조종권을 쥔 손님만. 없는 것과 공통 자세는 받지 않는다
+        rig.send(&other, 4, pose_delete("jenga/대기"));
+        assert_eq!(rig.code(1, 4), ReplyCode::NoControl);
+        rig.send(&who, 11, pose_delete("jenga/대기"));
+        assert_eq!(rig.code(3, 11), ReplyCode::Ok);
+        rig.send(&who, 12, pose_delete("jenga/대기"));
+        assert_eq!(rig.code(3, 12), ReplyCode::BadValue);
+        rig.send(&who, 13, pose_delete("rest"));
+        assert_eq!(rig.code(3, 13), ReplyCode::BadValue);
+        assert_eq!(
+            pose_changes(&rig).last(),
+            Some(&("jenga/대기".to_owned(), true))
+        );
+        assert!(
+            rig.notes
+                .iter()
+                .any(|n| n.starts_with("응용 자세 지움: jenga/대기"))
+        );
+    }
+
+    /// 지금 자세를 응용 자세로 두면 실행 루프의 목표를 0.0001° 단위로 둔다. 이동은 그 이름으로 가고, 줄에 선 이동은
+    /// 받을 때의 값으로 간다 (그 뒤에 고쳐도).
+    #[test]
+    fn the_current_pose_becomes_an_app_pose_to_move_to() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(&who, 3, pose_set("demo/홈", None));
+        let set = poses_of(rig.reply(1, 3));
+        assert_eq!(set[0].q_deg, HOME, "{:?}", set[0].q_deg);
+        let away = [20.0, 10.0, 40.0, 30.0, 20.0, 10.0];
+        rig.send(&who, 4, move_to(Target::Joints { q_deg: away }, None));
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 4), ReplyCode::Ok);
+        rig.until(3000, "옮기기", |rig| {
+            rig.has(|e| matches!(e, Event::Done { command } if command.id == 4))
+        });
+        assert_eq!(rig.targets_deg(), away);
+        rig.send(&who, 5, move_to(named("demo/홈"), None));
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 5), ReplyCode::Ok);
+        // 받은 뒤 고쳐도 줄에 선 이동은 받을 때의 값으로 간다
+        rig.send(&who, 6, pose_set("demo/홈", Some(away)));
+        assert_eq!(rig.code(1, 6), ReplyCode::Ok);
+        rig.until(3000, "응용 자세로", |rig| {
+            rig.has(|e| matches!(e, Event::Done { command } if command.id == 5))
+        });
+        assert_eq!(rig.targets_deg(), HOME);
+        rig.send(&who, 7, move_to(named("demo/없는 자세"), None));
+        rig.tick_with(None);
+        let answer = rig.reply(1, 7).unwrap();
+        assert_eq!(answer.code, ReplyCode::BadValue, "{answer:?}");
+        let detail = answer.detail.unwrap();
+        assert!(
+            detail.contains("모르는 자세 이름이다: demo/없는 자세")
+                && detail.contains("응용 자세 1개"),
+            "{detail}"
+        );
+    }
+
     /// 적어 둔 자세 (이벤트): 손님, 관절 각 [°], 끝점 [mm]
     fn noted(rig: &Rig) -> Vec<(Client, [f64; 6], [f64; 3])> {
         rig.events
@@ -4391,6 +4746,7 @@ mod tests {
             jog: None,
             auto: false,
             sim: false,
+            poses: AppPoses::memory(),
         };
         let error = Arm::new(open_fake_bus(fakes(&parts.settings, Some(11))), parts, 0.0)
             .err()
@@ -4538,6 +4894,7 @@ mod tests {
             jog: None,
             auto: false,
             sim: false,
+            poses: AppPoses::memory(),
         };
         let arm = Arm::new(open_fake_bus(fakes(&parts.settings, Some(11))), parts, 0.0).unwrap();
         let mut rig = Rig {

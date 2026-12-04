@@ -175,6 +175,9 @@ fn the_service_runs_a_day_on_the_simulation() {
         free_space: Arc::new(|_| Some(20_000_000_000)),
     };
     let calibration_hash = settings.correction.fingerprint().to_owned();
+    // 응용 자세 파일 (컨트롤러 파이의 설정 폴더 자리): 아직 없다
+    let poses_file = scratch.join("settings/poses.toml");
+    let pose_hash = calibration_hash.clone();
     let service = Service::start(Config {
         bus,
         settings,
@@ -208,6 +211,7 @@ fn the_service_runs_a_day_on_the_simulation() {
         },
         pendant: None,
         https: tls::Setup::Off,
+        poses: Some(poses_file.clone()),
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let url = service.url();
@@ -348,6 +352,23 @@ fn the_service_runs_a_day_on_the_simulation() {
             .unwrap();
         assert_eq!(tool.finished(up).await.unwrap(), Finished::Done);
         assert_eq!(tool.finished(home).await.unwrap(), Finished::Done);
+        // 응용 자세 (0050의 6): 지금 자세(홈 자세)를 두고, 다른 손님이 목록으로 본다. 조종권이 없으면 넣지 않는다
+        let held = tool.pose_set("jenga/대기", None).await.unwrap();
+        assert_eq!(held.calibration_hash.as_deref(), Some(pose_hash.as_str()));
+        let listed = pendant.poses(Some("jenga")).await.unwrap();
+        assert_eq!(listed, std::slice::from_ref(&held));
+        assert!(matches!(
+            pendant.pose_set("jenga/옆", None).await,
+            Err(Error::Refused {
+                code: ReplyCode::NoControl,
+                ..
+            })
+        ));
+        wait_for(&mut pendant, "응용 자세 바뀜", |event| match event {
+            Event::PoseChanged { name, deleted, .. } => Some((name.clone(), *deleted)),
+            _ => None,
+        })
+        .await;
         // 막히는 곳은 줄에 넣지 않는다 (J2를 책상 쪽으로 눕힌다)
         let mut flat = pendant.state().unwrap().state.q_deg;
         flat[1] = Some(85.0);
@@ -607,6 +628,12 @@ fn the_service_runs_a_day_on_the_simulation() {
     let folder = records.folder.expect("기록 폴더가 있어야 한다");
     check_records(&folder, &installation);
     check_metrics(&folder);
+    // 끝내기 전에 저장 스레드가 응용 자세 파일을 다 썼다
+    let poses = fs::read_to_string(&poses_file).expect("응용 자세 파일이 있어야 한다");
+    assert!(
+        poses.contains("name = \"jenga/대기\"") && poses.contains("by = \"시험 도구\""),
+        "{poses}"
+    );
     fs::remove_dir_all(&scratch).unwrap();
 }
 

@@ -135,6 +135,58 @@ pub struct TorqueBand {
     pub detail: String,
 }
 
+/// 응용 자세 넣기·고치기 (docs/decisions/0050-application-path.md의 6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PoseSet {
+    /// 이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,
+    /// `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)와 앞뒤가
+    /// 빈칸인 마디는 받지 않는다. 128자까지
+    pub name: String,
+    /// 관절 각 [°] (관절 각 보정이 든 실제 관절 각). 없으면 지금 자세 (토크가 켜졌으면 실행 루프의 목표, 꺼졌으면
+    /// 서보가 읽은 각)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q_deg: Option<[f64; 6]>,
+}
+
+/// 자세 이름 하나.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PoseName {
+    /// 이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)
+    pub name: String,
+}
+
+/// 자세 목록 묻기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PoseList {
+    /// 이 응용의 자세만. 없으면 공통 자세와 모든 응용 자세
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
+/// 이름 붙은 자세 하나.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamedPose {
+    /// 이름: 공통 자세는 `rest`처럼, 응용 자세는 `<응용>/<자세>`
+    pub name: String,
+    /// 관절 각 [°]
+    pub q_deg: [f64; 6],
+    /// 공통 자세(로봇 설정과 설치 설정)라 읽기만 한다
+    pub common: bool,
+    /// 넣거나 고친 쪽 (사람이 읽는 이름). 공통 자세는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// 넣거나 고친 때 [ms] (유닉스 시각). 공통 자세는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+    /// 넣을 때의 관절 각 보정 지문. 공통 자세는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration_hash: Option<String>,
+}
+
 /// 지킴이 (docs/decisions/0050-application-path.md의 9): 지킴이 있는 직선이 가는 동안 이 기준을 넘으면 같은 길에서
 /// 감속해 선다. 기준은 적어도 하나 준다. 밀기, 빼기, 홈에 넣기, 놓을 때 닿을 때까지 내려가기에 쓴다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

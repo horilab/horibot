@@ -586,6 +586,55 @@ class RunPlan(BaseModel):
     """
 
 
+class PoseSet(BaseModel):
+    """
+    응용 자세 넣기·고치기 (docs/decisions/0050-application-path.md의 6).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str
+    """
+    이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,
+    `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)와 앞뒤가
+    빈칸인 마디는 받지 않는다. 128자까지
+    """
+    q_deg: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
+    """
+    관절 각 [°] (관절 각 보정이 든 실제 관절 각). 없으면 지금 자세 (토크가 켜졌으면 실행 루프의 목표, 꺼졌으면
+    서보가 읽은 각)
+    """
+
+
+class PoseName(BaseModel):
+    """
+    자세 이름 하나.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str
+    """
+    이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)
+    """
+
+
+class PoseList(BaseModel):
+    """
+    자세 목록 묻기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    app: str | None = None
+    """
+    이 응용의 자세만. 없으면 공통 자세와 모든 응용 자세
+    """
+
+
 class ReplyCode(StrEnum):
     """
     답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
@@ -783,6 +832,40 @@ class TorqueBand(BaseModel):
     detail: str
     """
     사람이 읽는 글
+    """
+
+
+class NamedPose(BaseModel):
+    """
+    이름 붙은 자세 하나.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str
+    """
+    이름: 공통 자세는 `rest`처럼, 응용 자세는 `<응용>/<자세>`
+    """
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    관절 각 [°]
+    """
+    common: bool
+    """
+    공통 자세(로봇 설정과 설치 설정)라 읽기만 한다
+    """
+    by: str | None = None
+    """
+    넣거나 고친 쪽 (사람이 읽는 이름). 공통 자세는 없다
+    """
+    at_ms: Annotated[int | None, Field(ge=0)] = None
+    """
+    넣거나 고친 때 [ms] (유닉스 시각). 공통 자세는 없다
+    """
+    calibration_hash: str | None = None
+    """
+    넣을 때의 관절 각 보정 지문. 공통 자세는 없다
     """
 
 
@@ -1121,6 +1204,10 @@ class NoticeKind(StrEnum):
     certificate = "certificate"
     """
     집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)
+    """
+    poses = "poses"
+    """
+    응용 자세 파일 (0050의 6): 읽지 못해 옆으로 옮기고 빈 채로 시작했거나, 바뀐 자세를 쓰지 못했다
     """
 
 
@@ -1699,6 +1786,80 @@ class RunPlanMsg(BaseModel):
     body: RunPlan
 
 
+class PoseSetMsg(BaseModel):
+    """
+    응용 자세 넣기·고치기 (0050의 6): 응용 자세 파일(컨트롤러 파이의 설정 폴더)에 둔다. 움직이지 않지만 조종권을
+    쥔 손님만 한다 (응용 쪽은 로봇 모듈이 제 이름 공간인지 본다). 공통 자세와 준비 자세는 바꾸지 않고, 소프트
+    한계 밖은 받지 않는다. 답의 결과(poses)에 둔 자세 하나가 오고, 응용 자세 바뀜 이벤트가 온다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["pose_set"] = "pose_set"
+    body: PoseSet
+
+
+class PoseDeleteMsg(BaseModel):
+    """
+    응용 자세 지우기: 조종권을 쥔 손님만 한다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["pose_delete"] = "pose_delete"
+    body: PoseName
+
+
+class PoseListMsg(BaseModel):
+    """
+    자세 목록: 답의 결과(poses)에 공통 자세와 응용 자세가 이름 차례로 온다. 움직이지 않으므로 조종권 없이 받는다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["pose_list"] = "pose_list"
+    body: PoseList
+
+
 class Hello(BaseModel):
     """
     인사.
@@ -1901,6 +2062,21 @@ class PlanResult(BaseModel):
     bands: list[TorqueBand]
     """
     정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
+    """
+
+
+class PosesResult(BaseModel):
+    """
+    자세 목록의 답, 응용 자세 넣기의 답 (둔 자세 하나)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["poses"] = "poses"
+    poses: list[NamedPose]
+    """
+    이름 차례
     """
 
 
@@ -2847,7 +3023,7 @@ class Welcome(BaseModel):
     poses: list[str]
     """
     이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면
-    `ready`
+    `ready`. 응용 자세는 바뀌므로 자세 목록으로 묻고 응용 자세 바뀜 이벤트로 안다
     """
     limits: Limits
     """
@@ -2876,7 +3052,7 @@ class Reply(BaseModel):
     """
     안 된 까닭 (사람이 읽는 글)
     """
-    result: Welcome | PlanResult | RobotModel | None = None
+    result: Welcome | PlanResult | RobotModel | PosesResult | None = None
     """
     결과가 있는 명령의 결과
     """
@@ -2934,6 +3110,9 @@ type Message = Annotated[
     | RobotModelMsg
     | PlanMsg
     | RunPlanMsg
+    | PoseSetMsg
+    | PoseDeleteMsg
+    | PoseListMsg
     | ReplyMsg
     | StateMsg
     | EventMsg
@@ -2946,5 +3125,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.12"
+API_VERSION = "0.13"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

@@ -18,7 +18,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Backend, Event, Guard, GuardTrip, Pose, ReplyCode, SetSpeed, State, TorqueBand};
+use crate::{
+    Backend, Event, Guard, GuardTrip, NamedPose, Pose, PoseList, PoseName, PoseSet, ReplyCode,
+    SetSpeed, State, TorqueBand,
+};
 
 /// 버스 키 (0050의 2): 꼴의 `{robot}`에 로봇 이름(설치 설정의 `robot`)을 넣는다 ([`keys::for_robot`]).
 pub mod keys {
@@ -141,7 +144,8 @@ pub enum ToRobot {
     /// 줄 비우기 (request): 아직 시작하지 않은 명령을 버린다 (도는 명령은 끝까지 간다)
     #[schemars(title = "ClearQueueMsg")]
     ClearQueue,
-    /// 응용 자세 넣기·고치기 (request): 자기 응용의 이름 공간만
+    /// 응용 자세 넣기·고치기 (request): 자기 응용의 이름 공간만 (이름의 응용이 조종권을 받을 때 댄 응용 이름이어야
+    /// 한다)
     #[schemars(title = "PoseSetMsg")]
     PoseSet(PoseSet),
     /// 응용 자세 지우기 (request): 자기 응용의 이름 공간만
@@ -371,36 +375,6 @@ pub enum GripperCommand {
         /// 줄에 세운다
         queued: bool,
     },
-}
-
-/// 응용 자세 넣기·고치기.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PoseSet {
-    /// 이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,
-    /// `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)는 받지
-    /// 않는다. 응용은 조종권을 받을 때 댄 응용 이름이어야 한다
-    pub name: String,
-    /// 관절 각 [°]. 없으면 지금 자세
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub q_deg: Option<[f64; 6]>,
-}
-
-/// 자세 이름 하나.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PoseName {
-    /// 이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)
-    pub name: String,
-}
-
-/// 자세 목록 묻기.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PoseList {
-    /// 이 응용의 자세만. 없으면 공통 자세와 모든 응용 자세
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app: Option<String>,
 }
 
 /// 사람 확인 잠금 걸기.
@@ -645,27 +619,6 @@ pub struct Blocked {
     pub q_deg: [f64; 6],
     /// 길의 어디: 0(시작) ~ 1(끝)
     pub along: f64,
-}
-
-/// 이름 붙은 자세 하나.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NamedPose {
-    /// 이름: 공통 자세는 `rest`처럼, 응용 자세는 `<응용>/<자세>`
-    pub name: String,
-    /// 관절 각 [°]
-    pub q_deg: [f64; 6],
-    /// 공통 자세(로봇 설정과 설치 설정)라 버스로는 읽기만 한다
-    pub common: bool,
-    /// 넣거나 고친 쪽 (사람이 읽는 이름). 공통 자세는 없다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    /// 넣거나 고친 때 [ms] (유닉스 시각). 공통 자세는 없다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_ms: Option<u64>,
-    /// 넣을 때의 관절 각 보정 지문. 공통 자세는 없다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub calibration_hash: Option<String>,
 }
 
 /// 이벤트 (`kind`로 가른다). 응용 명령의 끝은 `done`, `failed`, `cancelled`로 바꿔 내고, 그 밖의 컨트롤러 이벤트는

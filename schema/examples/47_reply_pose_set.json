@@ -1,0 +1,29 @@
+{
+  "type": "reply",
+  "id": 8,
+  "seq": 240,
+  "t": 1796010002102,
+  "body": {
+    "code": "ok",
+    "result": {
+      "kind": "poses",
+      "poses": [
+        {
+          "name": "jenga/대기",
+          "q_deg": [
+            -90.0,
+            5.0,
+            0.0,
+            200.0,
+            90.0,
+            0.0
+          ],
+          "common": false,
+          "by": "폰",
+          "at_ms": 1796010002101,
+          "calibration_hash": "5b1e07c2"
+        }
+      ]
+    }
+  }
+}

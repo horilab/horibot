@@ -1,0 +1,15 @@
+{
+  "type": "event",
+  "seq": 241,
+  "t": 1796010002102,
+  "body": {
+    "kind": "pose_changed",
+    "name": "jenga/대기",
+    "deleted": false,
+    "by": {
+      "kind": "pendant",
+      "name": "폰",
+      "session": 3
+    }
+  }
+}

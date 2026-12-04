@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera::CameraInfo;
 use crate::common::{
-    Client, CommandRef, JogFrame, JogKind, JogMode, JogSpeed, Mode, Pose, StepSize, TorqueBand,
+    Client, CommandRef, JogFrame, JogKind, JogMode, JogSpeed, Mode, NamedPose, Pose, StepSize,
+    TorqueBand,
 };
 
 /// 컨트롤러가 보내는 메시지 종류와 내용.
@@ -89,7 +90,7 @@ pub enum Answer {
         /// 바꾼다 (0050의 3)
         base: Pose,
         /// 이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면
-        /// `ready`
+        /// `ready`. 응용 자세는 바뀌므로 자세 목록으로 묻고 응용 자세 바뀜 이벤트로 안다
         poses: Vec<String>,
         /// 한계와 단의 값: 화면이 색과 조그 단의 값을 그린다 (로봇 설정, 0048의 8)
         limits: Box<Limits>,
@@ -124,6 +125,12 @@ pub enum Answer {
         /// 부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
         /// 기구학 지문(`kinematics_hash`)으로 인사의 값과 견준다
         model: serde_json::Map<String, serde_json::Value>,
+    },
+    /// 자세 목록의 답, 응용 자세 넣기의 답 (둔 자세 하나)
+    #[schemars(title = "PosesResult")]
+    Poses {
+        /// 이름 차례
+        poses: Vec<NamedPose>,
     },
 }
 
@@ -451,6 +458,8 @@ pub enum NoticeKind {
     BootConfig,
     /// 집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)
     Certificate,
+    /// 응용 자세 파일 (0050의 6): 읽지 못해 옆으로 옮기고 빈 채로 시작했거나, 바뀐 자세를 쓰지 못했다
+    Poses,
 }
 
 /// 살필 것의 급한 정도.

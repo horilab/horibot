@@ -4,7 +4,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::common::{ClientKind, Frame, JogFrame, JogKind, JogSpeed, Mode, StepSize};
+use crate::common::{
+    ClientKind, Frame, JogFrame, JogKind, JogSpeed, Mode, PoseList, PoseName, PoseSet, StepSize,
+};
 
 /// 손님이 보내는 메시지 종류와 내용.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -102,6 +104,17 @@ pub enum ToController {
     /// 줄이 비었으면 지금 자세)가 바뀌었거나 다른 손님의 계획이면 받지 않는다. 한 번 세운 계획은 다시 세우지 않는다
     #[schemars(title = "RunPlanMsg")]
     RunPlan(RunPlan),
+    /// 응용 자세 넣기·고치기 (0050의 6): 응용 자세 파일(컨트롤러 파이의 설정 폴더)에 둔다. 움직이지 않지만 조종권을
+    /// 쥔 손님만 한다 (응용 쪽은 로봇 모듈이 제 이름 공간인지 본다). 공통 자세와 준비 자세는 바꾸지 않고, 소프트
+    /// 한계 밖은 받지 않는다. 답의 결과(poses)에 둔 자세 하나가 오고, 응용 자세 바뀜 이벤트가 온다
+    #[schemars(title = "PoseSetMsg")]
+    PoseSet(PoseSet),
+    /// 응용 자세 지우기: 조종권을 쥔 손님만 한다
+    #[schemars(title = "PoseDeleteMsg")]
+    PoseDelete(PoseName),
+    /// 자세 목록: 답의 결과(poses)에 공통 자세와 응용 자세가 이름 차례로 온다. 움직이지 않으므로 조종권 없이 받는다
+    #[schemars(title = "PoseListMsg")]
+    PoseList(PoseList),
 }
 
 /// 인사.

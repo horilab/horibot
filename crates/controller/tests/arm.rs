@@ -22,6 +22,7 @@ use horibot_controller::installation::Installation;
 use horibot_controller::jog::{Guard, JogKit};
 use horibot_controller::motion::{Context, Job, Worker, plan};
 use horibot_controller::plan::{MotionLimits, Planner};
+use horibot_controller::poses::AppPoses;
 use horibot_controller::settings::{JOINT_NAMES, Joint, Settings};
 use horibot_servo::feetech::ServoBus;
 use horibot_servo::feetech::fake::{FakeServo, open_fake_bus};
@@ -290,6 +291,7 @@ fn the_arm_wakes_moves_and_rests_on_the_simulation() {
         jog: None,
         auto: false,
         sim: true,
+        poses: AppPoses::memory(),
         settings: settings.clone(),
     };
     let arm = Arm::new(bus, parts, 0.0).unwrap_or_else(|e| panic!("{e}"));
@@ -422,6 +424,7 @@ fn a_person_jogs_a_hot_stopped_arm_out_and_sends_it_to_rest() {
         auto: false,
         // 가짜 서보의 EEPROM은 로봇 설정의 값이 아니다 (견주지 않는다)
         sim: true,
+        poses: AppPoses::memory(),
         settings: settings.clone(),
     };
     let arm = Arm::new(open_fake_bus(fakes), parts, 0.0).unwrap_or_else(|e| panic!("{e}"));

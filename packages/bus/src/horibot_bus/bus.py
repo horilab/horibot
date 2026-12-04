@@ -409,7 +409,7 @@ class SetSpeed(BaseModel):
 
 class PoseSet(BaseModel):
     """
-    응용 자세 넣기·고치기.
+    응용 자세 넣기·고치기 (docs/decisions/0050-application-path.md의 6).
     """
 
     model_config = ConfigDict(
@@ -418,12 +418,13 @@ class PoseSet(BaseModel):
     name: str
     """
     이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,
-    `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)는 받지
-    않는다. 응용은 조종권을 받을 때 댄 응용 이름이어야 한다
+    `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)와 앞뒤가
+    빈칸인 마디는 받지 않는다. 128자까지
     """
     q_deg: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
     """
-    관절 각 [°]. 없으면 지금 자세
+    관절 각 [°] (관절 각 보정이 든 실제 관절 각). 없으면 지금 자세 (토크가 켜졌으면 실행 루프의 목표, 꺼졌으면
+    서보가 읽은 각)
     """
 
 
@@ -804,7 +805,7 @@ class NamedPose(BaseModel):
     """
     common: bool
     """
-    공통 자세(로봇 설정과 설치 설정)라 버스로는 읽기만 한다
+    공통 자세(로봇 설정과 설치 설정)라 읽기만 한다
     """
     by: str | None = None
     """
@@ -1232,6 +1233,10 @@ class NoticeKind(StrEnum):
     certificate = "certificate"
     """
     집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)
+    """
+    poses = "poses"
+    """
+    응용 자세 파일 (0050의 6): 읽지 못해 옆으로 옮기고 빈 채로 시작했거나, 바뀐 자세를 쓰지 못했다
     """
 
 
@@ -1726,7 +1731,8 @@ class SetSpeedMsg(BaseModel):
 
 class PoseSetMsg(BaseModel):
     """
-    응용 자세 넣기·고치기 (request): 자기 응용의 이름 공간만
+    응용 자세 넣기·고치기 (request): 자기 응용의 이름 공간만 (이름의 응용이 조종권을 받을 때 댄 응용 이름이어야
+    한다)
     """
 
     sender: str
@@ -3454,9 +3460,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.12"
+API_VERSION = "0.13"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "369779ea"
+SCHEMA_HASH = "5a2ca141"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

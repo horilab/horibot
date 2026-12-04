@@ -1,0 +1,41 @@
+{
+  "type": "reply",
+  "id": 10,
+  "seq": 250,
+  "t": 1796010002302,
+  "body": {
+    "code": "ok",
+    "result": {
+      "kind": "poses",
+      "poses": [
+        {
+          "name": "home",
+          "q_deg": [
+            -90.0,
+            0.0,
+            45.0,
+            180.0,
+            90.0,
+            0.0
+          ],
+          "common": true
+        },
+        {
+          "name": "jenga/대기",
+          "q_deg": [
+            -90.0,
+            5.0,
+            0.0,
+            200.0,
+            90.0,
+            0.0
+          ],
+          "common": false,
+          "by": "폰",
+          "at_ms": 1796010002101,
+          "calibration_hash": "5b1e07c2"
+        }
+      ]
+    }
+  }
+}

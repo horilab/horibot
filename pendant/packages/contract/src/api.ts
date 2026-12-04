@@ -52,7 +52,10 @@ export type ToControllerEnvelope1 =
   | NotePoseMsg
   | RobotModelMsg
   | PlanMsg
-  | RunPlanMsg;
+  | RunPlanMsg
+  | PoseSetMsg
+  | PoseDeleteMsg
+  | PoseListMsg;
 /**
  * 모드 (0023의 3).
  */
@@ -97,7 +100,7 @@ export type ReplyCode = "ok" | "no_control" | "bad_state" | "bad_value" | "block
 /**
  * 명령의 결과 (`kind`로 가른다).
  */
-export type Answer = Welcome | PlanResult | RobotModel;
+export type Answer = Welcome | PlanResult | RobotModel | PosesResult;
 /**
  * 손님 종류. 게임패드와 순서 파일은 컨트롤러 안의 손님이다 (0023의 9).
  */
@@ -139,7 +142,13 @@ export type ReasonKind =
  * 살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다.
  */
 export type NoticeKind =
-  "unsent_records" | "upload_stalled" | "low_space" | "clock" | "boot_config" | "certificate";
+  | "unsent_records"
+  | "upload_stalled"
+  | "low_space"
+  | "clock"
+  | "boot_config"
+  | "certificate"
+  | "poses";
 /**
  * 살필 것의 급한 정도.
  */
@@ -680,6 +689,66 @@ export interface RunPlan {
   plan: number;
 }
 /**
+ * 응용 자세 넣기·고치기 (0050의 6): 응용 자세 파일(컨트롤러 파이의 설정 폴더)에 둔다. 움직이지 않지만 조종권을
+ * 쥔 손님만 한다 (응용 쪽은 로봇 모듈이 제 이름 공간인지 본다). 공통 자세와 준비 자세는 바꾸지 않고, 소프트
+ * 한계 밖은 받지 않는다. 답의 결과(poses)에 둔 자세 하나가 오고, 응용 자세 바뀜 이벤트가 온다
+ */
+export interface PoseSetMsg {
+  type: "pose_set";
+  body: PoseSet;
+}
+/**
+ * 응용 자세 넣기·고치기 (docs/decisions/0050-application-path.md의 6).
+ */
+export interface PoseSet {
+  /**
+   * 이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,
+   * `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)와 앞뒤가
+   * 빈칸인 마디는 받지 않는다. 128자까지
+   */
+  name: string;
+  /**
+   * 관절 각 [°] (관절 각 보정이 든 실제 관절 각). 없으면 지금 자세 (토크가 켜졌으면 실행 루프의 목표, 꺼졌으면
+   * 서보가 읽은 각)
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  q_deg?: [number, number, number, number, number, number] | null;
+}
+/**
+ * 응용 자세 지우기: 조종권을 쥔 손님만 한다
+ */
+export interface PoseDeleteMsg {
+  type: "pose_delete";
+  body: PoseName;
+}
+/**
+ * 자세 이름 하나.
+ */
+export interface PoseName {
+  /**
+   * 이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)
+   */
+  name: string;
+}
+/**
+ * 자세 목록: 답의 결과(poses)에 공통 자세와 응용 자세가 이름 차례로 온다. 움직이지 않으므로 조종권 없이 받는다
+ */
+export interface PoseListMsg {
+  type: "pose_list";
+  body: PoseList;
+}
+/**
+ * 자세 목록 묻기.
+ */
+export interface PoseList {
+  /**
+   * 이 응용의 자세만. 없으면 공통 자세와 모든 응용 자세
+   */
+  app?: string | null;
+}
+/**
  * 명령의 답: 봉투의 `id`가 명령의 번호다
  */
 export interface ReplyMsg {
@@ -749,7 +818,7 @@ export interface Welcome {
   base: Pose;
   /**
    * 이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면
-   * `ready`
+   * `ready`. 응용 자세는 바뀌므로 자세 목록으로 묻고 응용 자세 바뀜 이벤트로 안다
    */
   poses: string[];
   limits: Limits;
@@ -1002,6 +1071,48 @@ export interface RobotModel {
   model: {
     [k: string]: unknown;
   };
+}
+/**
+ * 자세 목록의 답, 응용 자세 넣기의 답 (둔 자세 하나)
+ */
+export interface PosesResult {
+  kind: "poses";
+  /**
+   * 이름 차례
+   */
+  poses: NamedPose[];
+}
+/**
+ * 이름 붙은 자세 하나.
+ */
+export interface NamedPose {
+  /**
+   * 이름: 공통 자세는 `rest`처럼, 응용 자세는 `<응용>/<자세>`
+   */
+  name: string;
+  /**
+   * 관절 각 [°]
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  q_deg: [number, number, number, number, number, number];
+  /**
+   * 공통 자세(로봇 설정과 설치 설정)라 읽기만 한다
+   */
+  common: boolean;
+  /**
+   * 넣거나 고친 쪽 (사람이 읽는 이름). 공통 자세는 없다
+   */
+  by?: string | null;
+  /**
+   * 넣거나 고친 때 [ms] (유닉스 시각). 공통 자세는 없다
+   */
+  at_ms?: number | null;
+  /**
+   * 넣을 때의 관절 각 보정 지문. 공통 자세는 없다
+   */
+  calibration_hash?: string | null;
 }
 /**
  * 상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
@@ -1853,4 +1964,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.12";
+export const API_VERSION = "0.13";

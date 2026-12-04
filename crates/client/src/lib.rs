@@ -21,8 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, CameraInfo, ClientKind, CommandRef, Enable, Envelope, Event,
-    FromController, Geometry, Hello, Limits, Pose, Reply, ReplyCode, State, Subscribe,
-    ToController,
+    FromController, Geometry, Hello, Limits, NamedPose, Pose, PoseList, PoseSet, Reply, ReplyCode,
+    State, Subscribe, ToController,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -358,6 +358,41 @@ impl Robot {
             _ => Err(Error::Protocol(
                 "로봇 모델 받기의 답에 로봇 모델이 없다".to_owned(),
             )),
+        }
+    }
+
+    /// 응용 자세 넣기·고치기 (0050의 6): 둔 자세. 관절 각을 주지 않으면 지금 자세다. 조종권이 있어야 한다.
+    pub async fn pose_set(&self, name: &str, q_deg: Option<[f64; 6]>) -> Result<NamedPose, Error> {
+        let (_, reply) = self
+            .request(ToController::PoseSet(PoseSet {
+                name: name.to_owned(),
+                q_deg,
+            }))
+            .await?;
+        if reply.code != ReplyCode::Ok {
+            return Err(refused(reply));
+        }
+        match reply.result.map(|answer| *answer) {
+            Some(Answer::Poses { mut poses }) if poses.len() == 1 => Ok(poses.remove(0)),
+            _ => Err(Error::Protocol(
+                "응용 자세 넣기의 답에 둔 자세가 없다".to_owned(),
+            )),
+        }
+    }
+
+    /// 자세 목록 (0050의 6): 응용을 주면 그 응용의 자세만, 없으면 공통 자세와 모든 응용 자세 (이름 차례).
+    pub async fn poses(&self, app: Option<&str>) -> Result<Vec<NamedPose>, Error> {
+        let (_, reply) = self
+            .request(ToController::PoseList(PoseList {
+                app: app.map(str::to_owned),
+            }))
+            .await?;
+        if reply.code != ReplyCode::Ok {
+            return Err(refused(reply));
+        }
+        match reply.result.map(|answer| *answer) {
+            Some(Answer::Poses { poses }) => Ok(poses),
+            _ => Err(Error::Protocol("자세 목록의 답에 자세가 없다".to_owned())),
         }
     }
 

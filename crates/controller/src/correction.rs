@@ -193,7 +193,7 @@ pub struct Correction {
     tilts: [Vec3; 6],
     masses: Option<Masses>,
     source: Option<Source>,
-    /// 보정 결과 파일과 무게 모형의 지문 (기록과 상태에 남긴다). 보정이 없으면 비었다
+    /// 보정 결과 파일과 무게 모형의 지문 (기록과 상태에 남긴다). 보정이 없으면 `none`([`NONE`])
     fingerprint: String,
 }
 
@@ -206,7 +206,7 @@ impl Correction {
             tilts: [[0.0; 3]; 6],
             masses: None,
             source: None,
-            fingerprint: String::new(),
+            fingerprint: NONE.to_owned(),
         }
     }
 

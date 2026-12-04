@@ -206,7 +206,7 @@
             "body"
           ],
           "title": "PoseSetMsg",
-          "description": "응용 자세 넣기·고치기 (request): 자기 응용의 이름 공간만"
+          "description": "응용 자세 넣기·고치기 (request): 자기 응용의 이름 공간만 (이름의 응용이 조종권을 받을 때 댄 응용 이름이어야\n한다)"
         },
         {
           "type": "object",
@@ -1065,7 +1065,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,\n`-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)는 받지\n않는다. 응용은 조종권을 받을 때 댄 응용 이름이어야 한다"
+          "description": "이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,\n`-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)와 앞뒤가\n빈칸인 마디는 받지 않는다. 128자까지"
         },
         "q_deg": {
           "type": [
@@ -1078,13 +1078,13 @@
           },
           "minItems": 6,
           "maxItems": 6,
-          "description": "관절 각 [°]. 없으면 지금 자세"
+          "description": "관절 각 [°] (관절 각 보정이 든 실제 관절 각). 없으면 지금 자세 (토크가 켜졌으면 실행 루프의 목표, 꺼졌으면\n서보가 읽은 각)"
         }
       },
       "required": [
         "name"
       ],
-      "description": "응용 자세 넣기·고치기."
+      "description": "응용 자세 넣기·고치기 (docs/decisions/0050-application-path.md의 6)."
     },
     "PoseName": {
       "type": "object",
@@ -2005,7 +2005,7 @@
         },
         "common": {
           "type": "boolean",
-          "description": "공통 자세(로봇 설정과 설치 설정)라 버스로는 읽기만 한다"
+          "description": "공통 자세(로봇 설정과 설치 설정)라 읽기만 한다"
         },
         "by": {
           "type": [
@@ -3167,6 +3167,12 @@
           "const": "certificate",
           "description": "집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)",
           "default": "certificate"
+        },
+        {
+          "type": "string",
+          "const": "poses",
+          "description": "응용 자세 파일 (0050의 6): 읽지 못해 옆으로 옮기고 빈 채로 시작했거나, 바뀐 자세를 쓰지 못했다",
+          "default": "poses"
         }
       ],
       "description": "살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다."
@@ -4403,7 +4409,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.12",
+  "x-api-version": "0.13",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

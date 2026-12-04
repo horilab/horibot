@@ -491,6 +491,63 @@
           ],
           "title": "RunPlanMsg",
           "description": "계획 실행: 계획만 받기로 받은 계획을 줄에 세운다. 끝은 이동처럼 이벤트로 온다. 계획한 뒤 출발 자세(줄의 끝,\n줄이 비었으면 지금 자세)가 바뀌었거나 다른 손님의 계획이면 받지 않는다. 한 번 세운 계획은 다시 세우지 않는다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pose_set",
+              "default": "pose_set"
+            },
+            "body": {
+              "$ref": "#/$defs/PoseSet"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "PoseSetMsg",
+          "description": "응용 자세 넣기·고치기 (0050의 6): 응용 자세 파일(컨트롤러 파이의 설정 폴더)에 둔다. 움직이지 않지만 조종권을\n쥔 손님만 한다 (응용 쪽은 로봇 모듈이 제 이름 공간인지 본다). 공통 자세와 준비 자세는 바꾸지 않고, 소프트\n한계 밖은 받지 않는다. 답의 결과(poses)에 둔 자세 하나가 오고, 응용 자세 바뀜 이벤트가 온다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pose_delete",
+              "default": "pose_delete"
+            },
+            "body": {
+              "$ref": "#/$defs/PoseName"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "PoseDeleteMsg",
+          "description": "응용 자세 지우기: 조종권을 쥔 손님만 한다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pose_list",
+              "default": "pose_list"
+            },
+            "body": {
+              "$ref": "#/$defs/PoseList"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "PoseListMsg",
+          "description": "자세 목록: 답의 결과(poses)에 공통 자세와 응용 자세가 이름 차례로 온다. 움직이지 않으므로 조종권 없이 받는다"
         }
       ],
       "description": "봉투: 모든 메시지의 겉 (0023의 4).",
@@ -1122,6 +1179,61 @@
       ],
       "description": "계획 실행."
     },
+    "PoseSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,\n`-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)와 앞뒤가\n빈칸인 마디는 받지 않는다. 128자까지"
+        },
+        "q_deg": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "관절 각 [°] (관절 각 보정이 든 실제 관절 각). 없으면 지금 자세 (토크가 켜졌으면 실행 루프의 목표, 꺼졌으면\n서보가 읽은 각)"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "응용 자세 넣기·고치기 (docs/decisions/0050-application-path.md의 6)."
+    },
+    "PoseName": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "자세 이름 하나."
+    },
+    "PoseList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 응용의 자세만. 없으면 공통 자세와 모든 응용 자세"
+        }
+      },
+      "description": "자세 목록 묻기."
+    },
     "FromControllerEnvelope": {
       "type": "object",
       "properties": {
@@ -1349,7 +1461,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면\n`ready`"
+              "description": "이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면\n`ready`. 응용 자세는 바뀌므로 자세 목록으로 묻고 응용 자세 바뀜 이벤트로 안다"
             },
             "limits": {
               "$ref": "#/$defs/Limits",
@@ -1490,6 +1602,30 @@
           ],
           "title": "RobotModel",
           "description": "로봇 모델 받기의 답"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "poses",
+              "default": "poses"
+            },
+            "poses": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/NamedPose"
+              },
+              "description": "이름 차례"
+            }
+          },
+          "required": [
+            "kind",
+            "poses"
+          ],
+          "title": "PosesResult",
+          "description": "자세 목록의 답, 응용 자세 넣기의 답 (둔 자세 하나)"
         }
       ],
       "description": "명령의 결과 (`kind`로 가른다).",
@@ -1852,6 +1988,59 @@
         "detail"
       ],
       "description": "정밀하게 서는 자세의 버팀 토크가 든 띠 (0049의 운용 규칙): 게임은 이 자세를 피해 다른 자세를 고를 수 있다."
+    },
+    "NamedPose": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "이름: 공통 자세는 `rest`처럼, 응용 자세는 `<응용>/<자세>`"
+        },
+        "q_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "관절 각 [°]"
+        },
+        "common": {
+          "type": "boolean",
+          "description": "공통 자세(로봇 설정과 설치 설정)라 읽기만 한다"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "넣거나 고친 쪽 (사람이 읽는 이름). 공통 자세는 없다"
+        },
+        "at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "넣거나 고친 때 [ms] (유닉스 시각). 공통 자세는 없다"
+        },
+        "calibration_hash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "넣을 때의 관절 각 보정 지문. 공통 자세는 없다"
+        }
+      },
+      "required": [
+        "name",
+        "q_deg",
+        "common"
+      ],
+      "description": "이름 붙은 자세 하나."
     },
     "State": {
       "type": "object",
@@ -2831,6 +3020,12 @@
           "const": "certificate",
           "description": "집 안 이름의 인증서: 갱신 때가 지나도록 남은 날이 줄었거나 만료됐다, 또는 HTTPS를 열지 못했다 (0048의 7)",
           "default": "certificate"
+        },
+        {
+          "type": "string",
+          "const": "poses",
+          "description": "응용 자세 파일 (0050의 6): 읽지 못해 옆으로 옮기고 빈 채로 시작했거나, 바뀐 자세를 쓰지 못했다",
+          "default": "poses"
         }
       ],
       "description": "살필 것의 종류 (0048의 6의 표 가운데 컨트롤러가 아는 것). 새 종류는 더하기만 한다."
@@ -3753,5 +3948,5 @@
       "description": "그린 장."
     }
   },
-  "x-api-version": "0.12"
+  "x-api-version": "0.13"
 }

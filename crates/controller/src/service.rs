@@ -44,6 +44,7 @@ use crate::installation::Installation;
 use crate::jog::{self, JogKit};
 use crate::motion::{Context, Worker};
 use crate::plan::{MotionLimits, Planner};
+use crate::poses;
 use crate::record;
 use crate::recorder::{self, Ending, Entry, Records, RecordsEnd, Segment, Tick};
 use crate::rt;
@@ -114,6 +115,8 @@ pub struct Config<B> {
     pub pendant: Option<PathBuf>,
     /// API와 화면을 HTTPS로도 낸다 (0048의 7, `serve --tls`). 열지 못했으면 살필 것에 올린다
     pub https: tls::Setup,
+    /// 응용 자세 파일 (0050의 6, `serve --poses`). 없으면 파일 없이 메모리에만 둔다
+    pub poses: Option<PathBuf>,
 }
 
 /// 카메라 파이 하나를 끄고 꺼지기를 지켜본다 (상한을 받는다): 결과와 사람이 읽는 글
@@ -222,6 +225,7 @@ impl Service {
             upkeep: upkeep_setup,
             pendant,
             https,
+            poses,
         } = config;
         let address = listener
             .local_addr()
@@ -276,6 +280,8 @@ impl Service {
         if let tls::Setup::Failed(why) = &https {
             upkeep.https(tls::Standing::Failed(why.clone()));
         }
+        // 응용 자세: 저장 스레드도 실행 루프 스레드 밖에서 띄운다 (실시간 설정을 물려받지 않게)
+        let poses = poses::open(poses.as_deref(), Some(&upkeep))?;
         // 기록: 폴더는 기록 스레드가 시계를 기다린 뒤 연다 (0026의 5). 그동안에도 API와 제어는 돈다. 남은 공간이
         // 모자라 열지 못해도 서비스는 띄운다 (제어는 그대로 돈다)
         let (records, recorder) = match &records_setup {
@@ -317,7 +323,9 @@ impl Service {
             jog: Some((kit, planner)),
             auto,
             sim,
+            poses: poses.poses,
         };
+        let poses_saver = poses.saver;
         let quit = Arc::new(AtomicBool::new(false));
         let pad = gamepad.then(PadLink::new);
         let reader = pad.as_ref().map(PadLink::reader);
@@ -452,6 +460,7 @@ impl Service {
             upkeep,
             upkeep_stop,
             upkeep_thread,
+            poses_saver,
         };
         let finish = thread::Builder::new()
             .name("service-end".to_owned())
@@ -537,6 +546,8 @@ struct Finish {
     /// 살림 스레드를 세운다
     upkeep_stop: Arc<AtomicBool>,
     upkeep_thread: Option<JoinHandle<()>>,
+    /// 응용 자세의 저장 스레드: 실행 루프가 끝나면(동작 층이 없어지면) 남은 것을 쓰고 끝난다
+    poses_saver: Option<JoinHandle<()>>,
 }
 
 impl Finish {
@@ -560,10 +571,17 @@ impl Finish {
             upkeep,
             upkeep_stop,
             upkeep_thread,
+            poses_saver,
         } = self;
         let ended = runloop
             .join()
             .unwrap_or_else(|_| Err("실행 루프 스레드가 죽었다".to_owned()));
+        // 바뀐 응용 자세를 다 쓴 뒤에 끈다
+        if let Some(saver) = poses_saver
+            && saver.join().is_err()
+        {
+            server::log("응용 자세 저장 스레드가 죽었다");
+        }
         // 실행 루프가 섰다: systemd에 끝내는 중이라고 알린다. 끝내는 동안(기록 올리기, 카메라 파이 끄기)은 박자 없이
         // 살아 있다는 신호를 보낸다. 이때부터 유닛의 멈추는 시간 상한이 흐른다 ([`STOP_LIMIT`])
         let stopping = Instant::now();

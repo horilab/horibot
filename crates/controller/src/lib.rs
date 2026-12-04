@@ -24,6 +24,7 @@ pub mod joints;
 pub use horibot_kinematics as kinematics;
 pub mod motion;
 pub mod plan;
+pub mod poses;
 pub mod prepare;
 pub mod record;
 pub mod recorder;

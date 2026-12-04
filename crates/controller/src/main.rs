@@ -41,6 +41,7 @@ use horibot_controller::gamepad::{Buzz, Gamepad, PadShared, PadState, Press};
 use horibot_controller::installation::{self, Installation};
 use horibot_controller::jog::JogKit;
 use horibot_controller::joints::{BENCH_CAPS, Caps, Joints, Servo, Snapshot};
+use horibot_controller::poses;
 use horibot_controller::prepare::{self, Change};
 use horibot_controller::record::{self, Log};
 use horibot_controller::recorder;
@@ -152,6 +153,9 @@ const USAGE: &str = "\
                       카메라 파이를 끄기만 할 수 있는 SSH 열쇠 (예: /var/lib/horilab/keys/camera-pi-poweroff)
   --camera-off-known-hosts <파일>
                       카메라 파이의 호스트 키 (예: /var/lib/horilab/keys/known_hosts). 다른 키면 붙지 않는다
+  --poses <파일>      응용 자세 파일 (serve, 0050의 6). 없으면 실물은 컨트롤러 파이의
+                      /var/lib/horilab/settings/poses.toml(설정 폴더가 있을 때), 시뮬레이션과 설정 폴더가 없는
+                      컴퓨터는 파일 없이 메모리에만 둔다 (판마다 빈 채로 시작하고 바뀜은 기록에 남는다)
   --upload-status <파일>
                       업로드 유닛이 성공할 때마다 그 올리기를 시작한 유닉스 시각 [s]을 한 줄로 쓰는 파일 (serve. 예:
                       /var/lib/horilab/upload/last-ok). 상태의 기록 칸에 마지막으로 올린 때와 못 올린 기록을 싣고,
@@ -237,6 +241,8 @@ struct Options {
     camera_off_known_hosts: Option<PathBuf>,
     /// 업로드 유닛이 성공할 때마다 쓰는 파일 (serve)
     upload_status: Option<PathBuf>,
+    /// 응용 자세 파일 (serve). 없으면 [`Options::poses_path`]
+    poses: Option<PathBuf>,
 }
 
 impl Options {
@@ -268,6 +274,17 @@ impl Options {
         self.calibration
             .clone()
             .unwrap_or_else(|| correction::default_path(&self.settings))
+    }
+
+    /// 응용 자세 파일 (0050의 6): --poses, 없으면 실물은 컨트롤러 파이의 설정 폴더에 둔다 (폴더가 있을 때).
+    /// 시뮬레이션과 설정 폴더가 없는 컴퓨터는 없다 (메모리에만 둔다).
+    fn poses_path(&self) -> Option<PathBuf> {
+        if let Some(path) = &self.poses {
+            return Some(path.clone());
+        }
+        let pi = Path::new(poses::PI_PATH);
+        let folder = pi.parent().is_some_and(Path::is_dir);
+        (self.sim.is_none() && folder).then(|| pi.to_path_buf())
     }
 
     /// 로봇 설정과 설치 설정, 관절 각 보정을 읽어 단다.
@@ -313,6 +330,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         camera_off_key: None,
         camera_off_known_hosts: None,
         upload_status: None,
+        poses: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -327,6 +345,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             "--calibration" => {
                 options.calibration = Some(PathBuf::from(
                     args.next().ok_or("--calibration 뒤에 파일이 없다")?,
+                ))
+            }
+            "--poses" => {
+                options.poses = Some(PathBuf::from(
+                    args.next().ok_or("--poses 뒤에 파일이 없다")?,
                 ))
             }
             "--port" => options.port = Some(args.next().ok_or("--port 뒤에 포트가 없다")?),
@@ -1549,6 +1572,11 @@ fn serve(options: &Options) -> Result<(), String> {
         None => println!("펜던트 화면 파일이 없어 API만 연다 (--pendant)"),
     }
     let https = https_setup(options);
+    let poses = options.poses_path();
+    match &poses {
+        Some(path) => println!("응용 자세: {}", path.display()),
+        None => println!("응용 자세: 파일 없이 메모리에만 둔다 (--poses로 파일을 준다)"),
+    }
     let off = realtime_off_reason(options);
     let environment = Environment::read();
     if off.is_none() {
@@ -1615,6 +1643,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 upkeep: UpkeepSetup::host(options.upload_status.clone(), None),
                 pendant,
                 https,
+                poses,
             })
         }
         None => {
@@ -1663,6 +1692,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 upkeep: UpkeepSetup::host(options.upload_status.clone(), boot),
                 pendant,
                 https,
+                poses,
             })
         }
     }
