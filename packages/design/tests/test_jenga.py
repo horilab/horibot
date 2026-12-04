@@ -63,27 +63,71 @@ def test_groove_fits_the_finger_tips() -> None:
 
 
 def test_push_pose_puts_the_finger_in_the_block_slot() -> None:
-    """미는 자세: 미는 손가락의 줄기 가운데가 블록의 가운데 선 위에 있고, 손가락의 폭 13 mm가 세로로 선다."""
+    """미는 자세: 미는 손가락의 줄기 가운데가 블록의 가운데 선 위에 있고, 손가락의 폭 13 mm가 세로로 선다. 도구 -x
+    손가락으로 밀면(finger -1) 같은 자리에서 플랜지가 도구 축 둘레로 반 바퀴 돈다 (J6만 180° 다르다)."""
     t = jg.TOWER
     h = jg.arm(jg.OPEN_PUSH, 0.0)
+    depths = (-jg.STANDOFF, 0.0, jg.PUSH_DEPTH / 2, jg.PUSH_DEPTH)
     for layer, i, sign, side in ((4, 0, 1, 1), (9, 1, -1, -1), (14, -1, 1, -1)):
         d = sign * t.axis(layer)
-        for depth, T in zip(
-            (-jg.STANDOFF, 0.0, jg.PUSH_DEPTH / 2, jg.PUSH_DEPTH),
-            jg.push_poses(t, layer, i, sign, side),
-            strict=True,
-        ):
-            rot, origin = T[:3, :3], T[:3, 3] / MM
-            tip = origin + rot @ np.array([jg.OPEN_PUSH / 2 + gp.SHANK_U / 2, 0.0, gp.H_TIP])
-            want = t.block(layer, i) - d * jg.BLOCK_L / 2 + d * depth
-            assert tip == pytest.approx(want, abs=1e-6)
-            assert rot[:, 2] == pytest.approx(d, abs=1e-9)  # 도구 축이 미는 방향
-            assert abs(rot[2, 1]) == pytest.approx(1.0, abs=1e-9)  # 손가락의 폭 방향이 세로
-            # 다른 손가락은 탑 밖에 있다
-            other = origin + rot @ np.array([-(jg.OPEN_PUSH / 2 + gp.SHANK_U / 2), 0.0, gp.H_TIP])
-            across = abs(float((other - t.center) @ t.across(layer)))
-            assert across - gp.SHANK_U / 2 > jg.BLOCK_L / 2 + 2.0
+        plus = jg.push_poses(t, layer, i, sign, side)
+        for finger in (1, -1):
+            poses = jg.push_poses(t, layer, i, sign, side, finger)
+            for depth, T, P in zip(depths, poses, plus, strict=True):
+                rot, origin = T[:3, :3], T[:3, 3] / MM
+                tip = origin + rot @ np.array([finger * jg.PUSH_TIP_X, 0.0, gp.H_TIP])
+                want = t.block(layer, i) - d * jg.BLOCK_L / 2 + d * depth
+                assert tip == pytest.approx(want, abs=1e-6)
+                assert rot[:, 2] == pytest.approx(d, abs=1e-9)  # 도구 축이 미는 방향
+                assert abs(rot[2, 1]) == pytest.approx(1.0, abs=1e-9)  # 손가락의 폭 방향이 세로
+                # 다른 손가락은 탑 밖에 있다
+                other = origin + rot @ np.array([-finger * jg.PUSH_TIP_X, 0.0, gp.H_TIP])
+                across = abs(float((other - t.center) @ t.across(layer)))
+                assert across - gp.SHANK_U / 2 > jg.BLOCK_L / 2 + 2.0
+                assert origin == pytest.approx(P[:3, 3] / MM, abs=1e-9)
+                assert rot == pytest.approx(P[:3, :3] @ np.diag([finger, finger, 1.0]), abs=1e-9)
     assert h.robot.lower[3] == pytest.approx(20 * DEG)
+
+
+def test_face_view_matches_the_first_block_photos() -> None:
+    """블록 15개 첫 판(2026-12-05, 5층 탑)의 끝면 앞 30 mm 자세에서 찍은 사진: 먼 손가락으로 미는 3층 가운데는 그리퍼
+    몸통이 끝면을 다 가렸고, 카메라 쪽 손가락으로 미는 4층 +1은 끝면과 손가락이 같이 보였다. 관절 각은 그 판의 순서
+    파일(설계의 밀기 줄)이다."""
+    t = jg.TOWER
+    h = jg.arm(jg.OPEN_PUSH, 0.0)
+    photos = (
+        (3, 0, -1, 1, (-146.491, -84.167, -27.701, 291.869, 123.509, -90.0), False),
+        (4, 1, -1, -1, (-94.946, -79.631, -31.977, 291.608, 85.054, 90.0), True),
+    )
+    for layer, i, sign, side, q_deg, seen in photos:
+        q = np.radians(q_deg)
+        d = sign * t.axis(layer)
+        face = t.block(layer, i) - d * jg.BLOCK_L / 2
+        scene = jg.scene_of(h, jg.tower_prims(t, 5, slot=(layer, i)))
+        view = jg.face_view(h, scene, q, face, -d, t.across(layer))
+        assert view.seen is seen
+        assert view.color == (pytest.approx(0.93, abs=0.05) if seen else 0.0)
+        axis_point = face - d * jg.STANDOFF - jg.push_side(t, layer, sign, side) * jg.PUSH_TIP_X
+        camera = (jg.eyes(h, q)[0] / MM - axis_point) @ jg.push_side(t, layer, sign, side)
+        assert bool(camera > 0) is seen  # 보인 쪽은 카메라 쪽 손가락으로 밀었다
+
+
+def test_pushes_use_the_camera_side_finger_at_one_j6() -> None:
+    """밀기는 카메라 쪽 손가락으로 끝면을 보며 J6 PUSH_J6에 민다 (jenga 0006). 먼 손가락으로 미는 줄은 끝면이 다
+    가린다. 카메라 쪽 줄이 없는 5층 가운데는 먼 손가락으로 민다."""
+    sc = jg.Scenes(jg.TOWER)
+    found = jg.pushes(sc, 9, 0, 1)
+    pick = jg.pick_push(found)
+    assert pick is not None and pick.watched
+    assert pick.camera > 0 and pick.j6 == pytest.approx(jg.PUSH_J6)
+    path = jg.push_ok(sc, 9, 0, 1)
+    assert path is not None and np.allclose(path[0], pick.path[0])
+    far = [p for p in found if p.camera < 0]
+    assert far and all(p.view.color == 0.0 for p in far)
+    # 카메라 쪽 줄은 J6 +90°와 -90° 둘 다 있다 (다른 손가락으로 J6만 반 바퀴)
+    assert {round(p.j6) for p in found if p.camera > 0 and p.view.seen} == {90, -90}
+    fallback = jg.pick_push(jg.pushes(sc, 5, 0, -1))
+    assert fallback is not None and not fallback.watched and fallback.camera < 0
 
 
 def test_flange_pose_matches_the_arm_model_tool_frame() -> None:

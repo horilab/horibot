@@ -12,7 +12,9 @@
 
 자세 (도구 좌표: x가 손가락이 벌어지는 쪽, 도구 축이 플랜지에서 손가락 끝 쪽):
 - 밀기: 도구 축이 블록의 길이 방향이고 수평이다. 손가락의 폭 13 mm가 세로로 서게 돌리고(손가락이 수평으로
-  벌어진다), 다 벌려서 미는 손가락만 블록 자리로 들어간다. 다른 손가락은 탑 옆 밖에 있다.
+  벌어진다), 다 벌려서 미는 손가락만 블록 자리로 들어간다. 다른 손가락은 탑 옆 밖에 있다. 미는 손가락은 카메라 쪽
+  손가락이고 J6은 PUSH_J6다: 끝면 앞 30 mm에서 끝면과 손가락이 한 사진에 보인다. 그런 줄이 없는 자리는 먼 손가락으로
+  민다 (그리퍼 몸통이 끝면을 가린다).
 - 옆에서 잡기: 도구 축이 수평이고 나온 끝과 직각이다. 손가락이 나온 끝의 위아래를 문다. 그대로 블록의 길이
   방향으로 옮겨 뺀다.
 - 위에서 잡기: 도구가 아래를 보고 손가락이 나온 끝의 양옆을 문다.
@@ -21,6 +23,7 @@
 
     uv run python -m horibot_design.studies.jenga                 # 고른 탑 자리(TOWER)의 처음 쌓기, 빼기, 탑 위에 놓기
     uv run python -m horibot_design.studies.jenga views           # D405로 블록 끝면과 탑 맨 위를 보는 자세
+    uv run python -m horibot_design.studies.jenga pushview        # 밀 자리마다 카메라 쪽 손가락으로 끝면을 보며 미는 줄 (1분쯤)
     uv run python -m horibot_design.studies.jenga pick            # 집는 자리로 쓸 수 있는 칸, 쉬는 자세가 차지하는 자리
     uv run python -m horibot_design.studies.jenga wait            # 사람 차례에 기다리는 자세 (버팀 토크가 작은 자세)
     uv run python -m horibot_design.studies.jenga budget          # 미는 손가락 끝의 높이 오차
@@ -37,6 +40,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import subprocess
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -46,6 +50,8 @@ import numpy as np
 from build123d import Compound, Pos, Rot
 
 from horibot_design import placement as pl
+from horibot_design import scene as scn
+from horibot_design.parts import camera_mount as cmt
 from horibot_design.parts import gripper as gp
 from horibot_design.parts import joint_test as jt
 from horibot_design.parts.shapes import box, cyl_z, far_apart, solid
@@ -77,6 +83,17 @@ OPEN_PUSH = 58.0  # 다 벌린 열림 폭 [mm]: 서보로 58.6 mm까지 벌려 �
 PUSH_DEPTH = 38.0  # 손가락이 블록 자리로 들어가는 깊이: 손가락은 몸통 밑면에서 40 mm다
 PUSH_FORCE = 5.0  # 밀 때 손가락이 받는 힘의 상한 어림 [N] (보고의 근거)
 STANDOFF = 30.0  # 밀기 전에 블록 끝면에서 띄워 서는 거리
+PUSH_TIP_X = OPEN_PUSH / 2 + gp.SHANK_U / 2  # 그리퍼 가운데에서 미는 손가락 줄기 가운데까지 [mm]
+# 밀 때의 J6 [°] (2026-12-05, jenga 0006): 미는 손가락이 카메라 쪽 손가락이면 끝면 앞 30 mm에서 끝면과 손가락이 한
+# 사진에 보이고, 먼 손가락이면 그리퍼 몸통이 끝면을 다 가린다 (블록 15개 첫 판의 사진 다섯과 FaceView의 광선 셈이
+# 같다). 카메라 쪽 줄은 J1 ~ J5가 같은 채 J6 +90°와 -90°가 둘 다 된다. -90°를 고른다: J6을 넘는 그리퍼 선이 덜
+# 감기고 (선 길이 71.9 mm, 가장 좁은 틈 4.65 mm. +90°는 79.7 mm, 3.83 mm. studies/wiring.gripper_routes), 그리퍼와
+# 팔·탑 사이가 같거나 넓다 (로봇 모듈 검사에서 다섯 자세가 0.7 ~ 0.9 mm 넓고 나머지는 같다). 한 J6로만 밀면 미는
+# 손가락이 늘 같은 손가락이라, 사진 속 손가락 자리를 그 J6 하나로 정한다
+PUSH_J6 = -90.0
+# 끝면이 보이는지 볼 점: 끝면 가운데에서 (가로, 세로) [mm], 25 × 18 mm 면에 5 × 3
+FACE_GRID = tuple((a, v) for v in (-7.0, 0.0, 7.0) for a in (-10.0, -5.0, 0.0, 5.0, 10.0))
+FACE_SEEN = 0.8  # 끝면이 보인다: 가운데 점을 두 눈이 다 보고, 컬러 눈이 FACE_GRID의 이 몫 넘게 본다
 # 잡기
 GRIP_FROM_FACE = 24.0  # 탑 면에서 무는 가운데까지: 랙 집의 반폭 18.3 mm가 탑 면과 5.7 mm 뜬다
 OPEN_SIDE = 30.0  # 옆에서 잡으러 갈 때의 열림 폭 (두께 18 mm에 6 mm씩)
@@ -272,15 +289,15 @@ def free(
     return out
 
 
-def chain(
+def chains(
     h: uc.Hori, steps: Sequence[tuple[pk.Scene, Mat]], near_tower: Sequence[str] = ()
-) -> list[np.ndarray] | None:
-    """자세들을 차례로 잇는 해의 줄. 이웃한 자세 사이에서 관절 각이 MAX_JUMP 넘게 뛰지 않는 것 가운데, 버팀 토크가
-    가장 작은 줄을 준다. 없으면 None."""
+) -> list[list[np.ndarray]]:
+    """자세들을 차례로 잇는 해의 줄 모두: 첫 자세의 해마다 다음 자세에서 가장 가까운 해를 잇고, 이웃한 자세 사이에서
+    관절 각이 MAX_JUMP 넘게 뛰면 버린다."""
     layers = [free(h, scene, T, near_tower) for scene, T in steps]
     if any(not sols for sols in layers):
-        return None
-    best: tuple[float, list[np.ndarray]] | None = None
+        return []
+    out = []
     for q0 in layers[0]:
         path = [q0]
         for sols in layers[1:]:
@@ -289,26 +306,45 @@ def chain(
                 break
             path.append(near)
         else:
-            load = max(float(h.torque(q)[1:].max()) for q in path)
-            if best is None or load < best[0]:
-                best = (load, path)
-    return None if best is None else best[1]
+            out.append(path)
+    return out
+
+
+def path_load(h: uc.Hori, path: Sequence[np.ndarray]) -> float:
+    """줄에서 가장 큰 버팀 토크 / 정격 (J2 ~ J6)."""
+    return max(float(h.torque(q)[1:].max()) for q in path)
+
+
+def chain(
+    h: uc.Hori, steps: Sequence[tuple[pk.Scene, Mat]], near_tower: Sequence[str] = ()
+) -> list[np.ndarray] | None:
+    """자세들을 차례로 잇는 해의 줄(chains) 가운데 버팀 토크가 가장 작은 줄. 없으면 None."""
+    found = chains(h, steps, near_tower)
+    return min(found, key=lambda path: path_load(h, path)) if found else None
 
 
 # ------------------------------------------------------------------------------------------------
 # 동작마다의 플랜지 자세
 
 
-def push_poses(t: Tower, layer: int, i: int, sign: int, side: int) -> list[Mat]:
+def push_side(t: Tower, layer: int, sign: int, side: int) -> np.ndarray:
+    """그리퍼 가운데에서 미는 손가락 쪽 (수평, 블록이 늘어선 방향). side는 그리퍼의 가운데가 미는 손가락의 어느 옆에
+    있는지다 (+1이면 z × 미는 방향 쪽)."""
+    return -side * np.cross(Z, sign * t.axis(layer))
+
+
+def push_poses(t: Tower, layer: int, i: int, sign: int, side: int, finger: int = 1) -> list[Mat]:
     """블록 (층, 자리)를 길이 방향의 sign 쪽으로 미는 길: 끝면 앞 STANDOFF, 닿는 자리, 절반, 다 민 자리.
 
-    side는 그리퍼의 가운데가 미는 손가락의 어느 옆에 있는지다 (+1이면 z × 미는 방향 쪽)."""
+    side는 그리퍼의 가운데가 미는 손가락의 어느 옆에 있는지다 (push_side). finger는 미는 손가락이 도구의 +x 쪽(1)인지
+    -x 쪽(-1)인지다: 플랜지를 도구 축 둘레로 반 바퀴 돌린 것이라 같은 손목에서 J6만 180° 다르다."""
     d = sign * t.axis(layer)
-    x_t = -side * np.cross(Z, d)  # 미는 손가락(도구 +x 쪽)이 그리퍼 가운데에서 x_t 쪽에 있다
+    x_t = push_side(t, layer, sign, side)
     face = t.block(layer, i) - d * BLOCK_L / 2
-    tip = (OPEN_PUSH / 2 + gp.SHANK_U / 2, gp.H_TIP, 0.0)
+    tip = (finger * PUSH_TIP_X, gp.H_TIP, 0.0)
     return [
-        flange_pose(face + d * s, x_t, d, tip) for s in (-STANDOFF, 0.0, PUSH_DEPTH / 2, PUSH_DEPTH)
+        flange_pose(face + d * s, finger * x_t, d, tip)
+        for s in (-STANDOFF, 0.0, PUSH_DEPTH / 2, PUSH_DEPTH)
     ]
 
 
@@ -400,15 +436,69 @@ class Scenes:
         return self._cache[full]
 
 
-def push_ok(sc: Scenes, layer: int, i: int, sign: int) -> list[np.ndarray] | None:
-    """밀기: 그리퍼 가운데를 어느 옆에 두든 되는 줄 하나."""
+@dataclass(frozen=True, eq=False)
+class Push:
+    """밀기 줄 하나: push_poses의 네 자세를 잇는 관절 각 (chains)."""
+
+    path: list[np.ndarray]
+    side: int
+    finger: int
+    camera: float  # 컬러 눈이 그리퍼 가운데에서 미는 손가락 쪽으로 떨어진 거리 [mm]: +면 카메라 쪽 손가락으로 민다
+    view: FaceView  # 끝면 앞 30 mm 자세에서 D405가 끝면을 보는 것
+    load: float  # path_load
+
+    @property
+    def j6(self) -> float:
+        return math.degrees(float(self.path[0][5]))
+
+    @property
+    def watched(self) -> bool:
+        """카메라 쪽 손가락으로 밀고, J6이 PUSH_J6이며, 30 mm 자세에서 끝면이 보인다."""
+        return self.camera > 0.0 and abs(self.j6 - PUSH_J6) < 1.0 and self.view.seen
+
+
+def pushes(sc: Scenes, layer: int, i: int, sign: int) -> list[Push]:
+    """블록 (층, 자리)를 sign 쪽으로 미는 줄 모두: 그리퍼 가운데를 둘 옆 둘 × 미는 손가락 둘 × 30 mm 자세의 IK
+    해마다."""
     h = arm(OPEN_PUSH, 0.0)
     scene = sc.get(h, ("slot", layer, i), lambda: tower_prims(sc.t, sc.layers, slot=(layer, i)))
+    d = sign * sc.t.axis(layer)
+    face = sc.t.block(layer, i) - d * BLOCK_L / 2
+    out = []
     for side in (1, -1):
-        path = chain(h, [(scene, T) for T in push_poses(sc.t, layer, i, sign, side)], ("도구",))
-        if path is not None:
-            return path
+        x_t = push_side(sc.t, layer, sign, side)
+        axis_point = face - d * STANDOFF - x_t * PUSH_TIP_X  # 30 mm 자세의 도구 축 위 한 점 [mm]
+        for finger in (1, -1):
+            steps = [(scene, T) for T in push_poses(sc.t, layer, i, sign, side, finger)]
+            for path in chains(h, steps, ("도구",)):
+                eye = eyes(h, path[0])[0] / MM
+                view = face_view(h, scene, path[0], face, -d, sc.t.across(layer))
+                camera = float((eye - axis_point) @ x_t)
+                out.append(Push(path, side, finger, camera, view, path_load(h, path)))
+    return out
+
+
+def pick_push(found: Sequence[Push], accept: Callable[[Push], bool] | None = None) -> Push | None:
+    """쓸 밀기 줄: 카메라 쪽 손가락으로 끝면을 보며 미는 줄(Push.watched) 가운데 버팀 토크가 가장 작은 것. 그런 줄이
+    없으면 2026-12-05 전처럼 고른다: 도구 +x 손가락으로 미는 줄을 먼저, 그리퍼 가운데를 +1 옆에 둔 줄을 먼저, 버팀
+    토크가 가장 작은 것 (대개 먼 손가락으로 밀어 끝면이 가린다). accept를 주면 그것이 받는 줄만 본다 (로봇 모듈 검사,
+    print_push_view)."""
+    ok = [p for p in found if accept is None or accept(p)]
+    watched = [p for p in ok if p.watched]
+    if watched:
+        return min(watched, key=lambda p: p.load)
+    for finger in (1, -1):
+        for side in (1, -1):
+            rest = [p for p in ok if p.side == side and p.finger == finger]
+            if rest:
+                return min(rest, key=lambda p: p.load)
     return None
+
+
+def push_ok(sc: Scenes, layer: int, i: int, sign: int) -> list[np.ndarray] | None:
+    """밀기: 쓸 줄(pick_push)의 관절 각. 줄이 없으면 None."""
+    p = pick_push(pushes(sc, layer, i, sign))
+    return None if p is None else p.path
 
 
 def side_grab_ok(sc: Scenes, layer: int, i: int, sign: int) -> list[np.ndarray] | None:
@@ -609,6 +699,83 @@ def sees(
     return dist, incidence
 
 
+@functools.cache
+def _eyes_in_link5() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """링크 5 좌표에서 본 D405의 컬러 눈(왼쪽 센서)과 오른쪽 눈 [m], 카메라 좌표의 방향 (ur_arm.color_frame)."""
+    c = ua.Concept()
+    color, rot = ua.color_frame(c)
+    lens, _ = ua.camera_frame(c)
+    x, y, z = cmt.COLOR_ORIGIN
+    # 오른쪽 센서는 렌즈 면 가운데를 사이에 두고 컬러 눈의 가로 반대편이다 (두 눈 사이 18 mm)
+    return color, lens + rot @ (np.array([x, -y, z]) * MM), rot
+
+
+def eyes(h: uc.Hori, q: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """자세 q에서 베이스 좌표로 본 D405의 컬러 눈과 오른쪽 눈 [m], 카메라 좌표 (열: 윗면 쪽, 가로(J6 축에서 멀어지는
+    쪽), 광축). 사진에 무엇이 보이는지는 컬러 눈으로 따지고, 깊이는 두 눈에 다 보여야 나온다."""
+    color, right, rot = _eyes_in_link5()
+    t5 = frame_poses(h.robot, q)[5]
+    R, p = t5[:3, :3], t5[:3, 3]
+    return R @ color + p, R @ right + p, R @ rot
+
+
+@dataclass(frozen=True)
+class FaceView:
+    """D405가 블록 끝면을 보는 것: FACE_GRID의 점마다 두 눈에서 점까지의 광선이 팔과 그리퍼(링크 5 밖의 검토 형상)나
+    탑에 막히지 않는지. 컬러 눈은 화면(FOV_HALF) 안인 점만 센다."""
+
+    color: float  # 컬러 눈이 보는 몫
+    right: float  # 오른쪽 눈이 보는 몫
+    center: bool  # 끝면 가운데를 두 눈이 다 보고 화면 안이다
+    dist_mm: float  # 컬러 눈에서 끝면 가운데까지
+
+    @property
+    def seen(self) -> bool:
+        return self.center and self.color >= FACE_SEEN
+
+
+def face_view(
+    h: uc.Hori,
+    scene: pk.Scene,
+    q: np.ndarray,
+    face: np.ndarray,
+    normal: np.ndarray,
+    across: np.ndarray,
+) -> FaceView:
+    """자세 q에서 D405가 끝면(가운데 face [mm], 바깥 법선 normal, 가로 방향 across)을 보는 것."""
+    color, right, rot = eyes(h, q)
+    m, d = scene.model, scene.data
+    d.qpos[:] = q
+    mujoco.mj_forward(m, d)
+    link5 = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "link5")
+    geomid = np.zeros(1, dtype=np.int32)
+
+    def clear(eye: np.ndarray, p: np.ndarray) -> bool:
+        hit = mujoco.mj_ray(m, d, eye, p - eye, None, 1, link5, geomid)
+        return not 0 <= hit < 0.999
+
+    def inside(p: np.ndarray) -> bool:
+        v = p - color
+        depth = float(v @ rot[:, 2])
+        return (
+            depth > 0
+            and abs(math.atan2(float(v @ rot[:, 1]), depth)) <= FOV_HALF[0]
+            and abs(math.atan2(float(v @ rot[:, 0]), depth)) <= FOV_HALF[1]
+        )
+
+    up = np.asarray(Z, dtype=np.float64)
+    points = [(face + across * a + up * v + normal * 1.0) * MM for a, v in FACE_GRID]
+    by_color = [clear(color, p) and inside(p) for p in points]
+    by_right = [clear(right, p) for p in points]
+    mid = FACE_GRID.index((0.0, 0.0))
+    return FaceView(
+        float(np.mean(by_color)),
+        float(np.mean(by_right)),
+        by_color[mid] and by_right[mid],
+        float(np.linalg.norm(points[mid] - color)) / MM,
+    )
+
+
 def _directions(normal: np.ndarray) -> list[np.ndarray]:
     """면을 보러 다가가는 도구 축 후보: 면에 곧게, 그리고 25°와 45° 기울여 여덟 방향."""
     e1 = -np.asarray(normal, float)
@@ -688,6 +855,235 @@ def print_views(t: Tower) -> None:
                     f"- {name}: 거리 {dist * 100:.0f} cm, 시선이 면에서 {inc / DEG:.0f}° 기움, "
                     f"q = [{' '.join(f'{v / DEG:.0f}' for v in q)}]"
                 )
+
+
+# ------------------------------------------------------------------------------------------------
+# 밀 자리마다 카메라 쪽 손가락으로 끝면을 보며 미는 줄 (jenga 0006, 2026-12-05)
+
+PUSH_VIEW_FILE = REPO_ROOT / "build" / "jenga" / "push_view.json"
+# 로봇 모듈이 읽는 로봇 모델 파일 (컨트롤러가 쓴다)
+MODEL_FILE = REPO_ROOT / "build" / "robot-model.json"
+# 로봇 모듈 검사에서 탑과 둘 여유 [mm]: 팔의 부품끼리 두는 여유(로봇 설정의 margin_mm 3 mm에 길 찾기의 덧여유
+# 2 mm)와 같다
+MODULE_MARGIN = 5.0
+PUSH_STEPS = ("30 mm", "닿음", "19 mm", "38 mm")  # push_poses의 자세 이름
+
+
+def _deg(q: np.ndarray) -> list[float]:
+    return [round(math.degrees(float(v)), 3) for v in q]
+
+
+def module_check(
+    t: Tower, named: Sequence[tuple[str, np.ndarray]], layers: int = LAYERS
+) -> dict[str, dict]:
+    """로봇 모듈 check로 자세마다 되는지 (컨트롤러와 같은 형상과 여유, 손가락은 OPEN_PUSH, 장면은 layers층 탑 상자
+    하나에 여유 MODULE_MARGIN): 이름 → 답 (ok, distance_mm, what). 로봇 모델 파일을 먼저 다시 쓴다."""
+    out = PUSH_VIEW_FILE.parent
+    half = BLOCK_L / 2
+    tower = solid(
+        Pos(t.x, t.y, 0.0)
+        * (Rot(0, 0, math.degrees(t.yaw)) * box(-half, half, -half, half, 0.0, BLOCK_T * layers))
+    )
+    scene_file = scn.write(
+        out / "push-view-scene.json",
+        f"젠가 {layers}층 탑",
+        [scn.SceneObject("탑", tower, MODULE_MARGIN)],
+    )
+    queries, answers = out / "push-view-queries.json", out / "push-view-answers.json"
+    body = {"queries": [{"name": n, "from": _deg(q), "to": _deg(q)} for n, q in named]}
+    queries.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    model = ("run", "-q", "-p", "horibot-controller", "--", "model", "--out", str(MODEL_FILE))
+    if subprocess.run(["cargo", *model], cwd=REPO_ROOT, check=False).returncode:
+        raise RuntimeError("로봇 모델 파일을 쓰지 못했다")
+    run = subprocess.run(
+        [
+            *("cargo", "run", "-q", "--release", "-p", "horibot-robot-module", "--", "check"),
+            *("--model", str(MODEL_FILE), "--scene", str(scene_file)),
+            *("--fingers", f"{OPEN_PUSH:g}", "--queries", str(queries), "--out", str(answers)),
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if run.returncode == 2:
+        raise RuntimeError(f"로봇 모듈의 check를 돌리지 못했다: {run.stderr.strip()}")
+    return {a["name"]: a for a in json.loads(answers.read_text(encoding="utf-8"))["answers"]}
+
+
+def watch_blockers(sc: Scenes, layer: int, i: int, sign: int) -> str:
+    """카메라 쪽 손가락으로 J6 PUSH_J6에 미는 줄이 없는 까닭: 옆마다 그런 해가 처음 없어지는 자세와 그 자세의 해마다의
+    까닭 (관절 범위, 부딪힌 쌍, 버팀 토크). 자세마다 해가 있으면 이웃한 자세의 해가 MAX_JUMP 넘게 떨어진 것이다."""
+    h = arm(OPEN_PUSH, 0.0)
+    scene = sc.get(h, ("slot", layer, i), lambda: tower_prims(sc.t, sc.layers, slot=(layer, i)))
+    lower, upper = h.robot.lower.copy(), h.robot.upper
+    lower[4] = max(lower[4], J5_LOWER * DEG)
+    d = sign * sc.t.axis(layer)
+    face = sc.t.block(layer, i) - d * BLOCK_L / 2
+    depths = (-STANDOFF, 0.0, PUSH_DEPTH / 2, PUSH_DEPTH)
+    out = []
+    for side in (1, -1):
+        x_t = push_side(sc.t, layer, sign, side)
+        first = None
+        for k, depth in enumerate(depths):
+            axis_point = face + d * depth - x_t * PUSH_TIP_X
+            why: set[str] = set()
+            for finger in (1, -1):
+                T = push_poses(sc.t, layer, i, sign, side, finger)[k]
+                for raw in h.ik.solve(T):
+                    raw = np.asarray(raw, dtype=np.float64)
+                    j6 = (math.degrees(float(raw[5])) + 180.0) % 360.0 - 180.0
+                    if abs(j6 - PUSH_J6) > 1.0 or (eyes(h, raw)[0] / MM - axis_point) @ x_t <= 0:
+                        continue
+                    q = ua.fit_ranges(raw, lower, upper)
+                    if q is None:
+                        bad = [
+                            f"J{n + 1}"
+                            for n in range(6)
+                            if not any(
+                                lower[n] - 1e-9 <= raw[n] + 2 * math.pi * m <= upper[n] + 1e-9
+                                for m in (-1, 0, 1)
+                            )
+                        ]
+                        why.add("범위 밖 " + "·".join(bad))
+                    elif (hit := blocked(pk.hits(scene, q), ("도구",))) is not None:
+                        why.add(f"{hit.a}–{hit.b}")
+                    elif h.torque(q)[1:].max() > RATED_MARGIN:
+                        why.add("버팀 토크")
+                    else:
+                        why.add("")
+            if "" not in why:
+                first = f"{PUSH_STEPS[k]}에서 " + (", ".join(sorted(why)) if why else "IK 해 없음")
+                break
+        out.append(f"옆 {side:+d}: {first or '자세마다 해는 있으나 잇지 못함'}")
+    return "; ".join(out)
+
+
+def print_push_view(t: Tower, check: bool = True) -> None:
+    """밀 자리(SKIP_LAYERS + 1 ~ LAYERS - 1층)마다 카메라 쪽 손가락으로 끝면을 보며 미는 줄(Push.watched)이 있는지.
+
+    줄은 pushes가 검토 형상으로 찾고, 모든 줄의 끝면 앞 30 mm 자세를 로봇 모듈 check로 다시 본다 (module_check):
+    검토 형상은 팔의 부품끼리 겹칠 때만 막아서, 컨트롤러가 여유 안이라 막는 자세를 지나보낸다. 닿음 ~ 38 mm는 미는
+    손가락이 블록 자리로 들어가 탑 상자로는 볼 수 없어 검토 형상으로만 본다. 검사를 지난 줄로 고른 줄(pick_push)과
+    후보를 PUSH_VIEW_FILE에 쓴다: 실제로 쓸 미는 줄은 이 파일의 것이다 (push_ok는 검토 형상만 보고 고른다)."""
+    sc = Scenes(t)
+    keys = [(k, i, s) for k in range(SKIP_LAYERS + 1, LAYERS) for i in (-1, 0, 1) for s in (1, -1)]
+    found = {key: pushes(sc, *key) for key in keys}
+    named = {f"{k} {i} {s} #{n}": p for (k, i, s), ps in found.items() for n, p in enumerate(ps)}
+    answers = module_check(t, [(name, p.path[0]) for name, p in named.items()]) if check else {}
+    verdict = {id(p): answers[name] for name, p in named.items() if name in answers}
+
+    def passes(p: Push) -> bool:
+        a = verdict.get(id(p))
+        return a is None or bool(a["ok"])
+
+    def tightest(ps: Sequence[Push]) -> str:
+        """검사에 걸린 줄 가운데 가장 덜 빠듯한 것의 쌍과 거리."""
+        a = verdict[id(max(ps, key=lambda p: verdict[id(p)]["distance_mm"]))]
+        return f"{a['what'].split(' (길의')[0]}, {a['distance_mm']:.1f} mm"
+
+    def cell(key: tuple[int, int, int]) -> str:
+        ps = found[key]
+        if not ps:
+            return "밀 줄 없음"
+        watched = [p for p in ps if p.watched]
+        if not watched:
+            return "카메라 쪽 줄 없음"
+        if any(passes(p) for p in watched):
+            return "됨"
+        return f"검사에 걸림 ({tightest(watched)})"
+
+    cells = {key: cell(key) for key in keys}
+    picks = {key: pick_push(found[key], passes) for key in keys}
+    print(
+        f"## 카메라 쪽 손가락으로 끝면을 보며 미는 줄: 탑 ({t.x:.0f}, {t.y:.0f}) mm, 돌림 {t.yaw / DEG:.0f}°, "
+        f"{LAYERS}층, J6 {PUSH_J6:+.0f}°" + ("" if check else " (로봇 모듈 검사 없이)")
+    )
+    print("층 | 자리 -1 | 0 | +1  (+, -는 카메라 쪽으로 되는 미는 쪽)")
+    for k in range(SKIP_LAYERS + 1, LAYERS):
+        row = []
+        for i in (-1, 0, 1):
+            ok = "".join("+-"[n] for n, s in enumerate((1, -1)) if cells[(k, i, s)] == "됨")
+            pushable = any(found[(k, i, s)] for s in (1, -1))
+            row.append(ok or ("없음" if pushable else "밀 줄 없음"))
+        print(f"{k:2d} | " + " | ".join(f"{c:9s}" for c in row))
+    spots = {(k, i) for k, i, _ in keys}
+    pushable = [sp for sp in spots if any(found[(*sp, s)] for s in (1, -1))]
+    good = [sp for sp in pushable if any(cells[(*sp, s)] == "됨" for s in (1, -1))]
+    both = sorted(sp for sp in good if all(cells[(*sp, s)] == "됨" for s in (1, -1)))
+    ways = [key for key in keys if found[key]]
+    print(
+        f"- 밀 줄이 있는 {len(pushable)}자리 가운데 {len(good)}자리, 미는 쪽으로 {len(ways)}쪽 가운데 "
+        f"{sum(cells[key] == '됨' for key in ways)}쪽. 양쪽 다 되는 자리: {both}"
+    )
+    if check:
+        dead = sorted(sp for sp in pushable if all(picks[(*sp, s)] is None for s in (1, -1)))
+        print(f"- 로봇 모듈 검사를 지나는 밀 줄이 하나도 없는 자리 (먼 손가락 줄까지): {dead}")
+    print("- 안 되는 미는 쪽과 까닭:")
+    for key in ways:
+        if cells[key] == "됨":
+            continue
+        k, i, s = key
+        why = cells[key] if cells[key] != "카메라 쪽 줄 없음" else watch_blockers(sc, k, i, s)
+        if check and picks[key] is None:
+            why += f". 밀 줄이 모두 검사에 걸린다 ({tightest(found[key])})"
+        print(f"  - {k}층 {i:+d} 미는 쪽 {'+' if s > 0 else '-'}: {why}")
+    rows = []
+    for key in keys:
+        k, i, s = key
+        ps = found[key]
+        pick = picks[key]
+        rows.append(
+            {
+                "layer": k,
+                "i": i,
+                "sign": s,
+                "result": cells[key],
+                "pick": None
+                if pick is None
+                else {
+                    "side": pick.side,
+                    "finger": pick.finger,
+                    "watched": pick.watched,
+                    "q_deg": [_deg(q) for q in pick.path],
+                },
+                "candidates": [
+                    {
+                        "side": p.side,
+                        "finger": p.finger,
+                        "j6_deg": round(p.j6, 3),
+                        "camera_mm": round(p.camera, 1),
+                        "face_color": p.view.color,
+                        "face_right": p.view.right,
+                        "face_center": p.view.center,
+                        "face_dist_mm": round(p.view.dist_mm, 1),
+                        "load": round(p.load, 3),
+                        "watched": p.watched,
+                        "module": None
+                        if id(p) not in verdict
+                        else {key2: verdict[id(p)][key2] for key2 in ("ok", "distance_mm", "what")},
+                    }
+                    for p in ps
+                ],
+            }
+        )
+    PUSH_VIEW_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PUSH_VIEW_FILE.write_text(
+        json.dumps(
+            {
+                "tower": [t.x, t.y, math.degrees(t.yaw)],
+                "layers": LAYERS,
+                "push_j6_deg": PUSH_J6,
+                "module_margin_mm": MODULE_MARGIN if check else None,
+                "pushes": rows,
+            },
+            ensure_ascii=False,
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
+    print(f"썼다: {PUSH_VIEW_FILE.relative_to(REPO_ROOT)}")
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1308,6 +1704,7 @@ def main() -> None:
     commands: dict[str, Callable[[], None]] = {
         "at": lambda: report(evaluate(t)),
         "views": lambda: print_views(t),
+        "pushview": lambda: print_push_view(t),
         "pick": lambda: print_pick(t),
         "wait": lambda: print_wait(t),
         "budget": lambda: print_budget(t),
