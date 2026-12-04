@@ -94,7 +94,7 @@ fn the_wake_and_rest_routes_fit_each_pose() {
         );
         planned.route
     };
-    let to_rest = |start: [f64; 6]| chosen(start, rest_routes(&start, &rest, &above, &home));
+    let to_rest = |start: [f64; 6]| chosen(start, rest_routes(&start, &rest, &above, &home, false));
     let to_home = |start: [f64; 6]| chosen(start, wake_routes(&start, &above, &home));
     assert_eq!(to_rest(home), 0, "홈 자세에서는 쉬는 자세 위로 곧게");
     assert_eq!(
@@ -112,6 +112,67 @@ fn the_wake_and_rest_routes_fit_each_pose() {
         to_home(deg(TURNED_ON_SHELF)),
         2,
         "선반에서 돌아갔으면 J2만 세워 뜬 뒤"
+    );
+}
+
+/// 젠가 날의 준비 자세 (0050의 10): 설계 코드에서 고른 자세가 레포의 부딪힘 형상으로도 길을 낸다. 쉬러 갈 때는
+/// 준비 자세를 거치고(대기 자세에서도), 쉬는 자세 위와 쉬러 가다 선 자리에서는 곧게 간다. 일어날 때는 쉬는 자세 위를
+/// 거쳐 준비 자세로 간다. 선반에서 손목이 돌아간 자리(J4 20°)에서는 준비 자세(J4 329°)까지 손목을 크게 돌리다
+/// 위팔이 D405 받침에 닿아 길이 막힌다: 홈 자세를 거치면 물체(젠가 탑) 자리로 들어가므로 거치지 않고, 사람이 조그로
+/// 손목을 돌린 뒤 보낸다.
+#[test]
+fn the_rest_route_goes_through_the_jenga_ready_pose() {
+    const READY: [f64; 6] = [-35.0, 20.0, 140.0, 329.0, 0.0, 0.0];
+    const WAIT: [f64; 6] = [-90.0, 5.0, 0.0, 200.0, 90.0, 0.0];
+    let settings = settings();
+    let context = Context::from_settings(&settings, Some(model(&settings)), DT).unwrap();
+    let (rest, above, ready) = (
+        pose(&settings, "rest"),
+        pose(&settings, "rest_above"),
+        deg(READY),
+    );
+    let chosen = |start: [f64; 6], routes: Vec<Vec<_>>| {
+        let planned = plan(
+            &context,
+            &Job {
+                id: 1,
+                start,
+                routes,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{:?}에서 막혔다: {e:?}", start.map(f64::to_degrees)));
+        planned.route
+    };
+    let routes = |start: [f64; 6]| rest_routes(&start, &rest, &above, &ready, true);
+    for (start, what) in [(ready, "준비 자세"), (deg(WAIT), "대기 자세")] {
+        let candidates = routes(start);
+        assert_eq!(chosen(start, candidates.clone()), 0, "{what}에서");
+        assert_eq!(candidates[0].len(), 3, "{what}에서 준비 자세를 거쳐");
+    }
+    let candidates = routes(above);
+    assert_eq!(candidates.len(), 1, "쉬는 자세 위에서는 곧게만");
+    assert_eq!(chosen(above, candidates), 0);
+    let mut between = above;
+    between[1] = (above[1] + rest[1]) / 2.0;
+    between[4] = (above[4] + rest[4]) / 2.0;
+    assert_eq!(routes(between).len(), 1, "쉬러 가다 선 자리에서도 곧게");
+    let shelf = deg(TURNED_ON_SHELF);
+    assert!(
+        plan(
+            &context,
+            &Job {
+                id: 1,
+                start: shelf,
+                routes: routes(shelf),
+            },
+        )
+        .is_err(),
+        "선반에서 손목이 돌아간 자리에서는 막힌다 (홈 자세를 거치지 않는다)"
+    );
+    assert_eq!(
+        chosen(rest, wake_routes(&rest, &above, &ready)),
+        1,
+        "일어날 때는 쉬는 자세 위를 거쳐"
     );
 }
 

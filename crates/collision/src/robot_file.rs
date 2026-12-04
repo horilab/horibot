@@ -3,7 +3,7 @@
 //! 모듈이 로봇 설정을 따로 읽으면 모델이 두 벌이 된다.
 //!
 //! 컨트롤러의 `model` 명령이 쓴다 (`cargo run -p horibot-controller -- model --out <파일>`). 길이는 m, 각은 rad,
-//! 여유와 평면은 mm다. 나중에 로봇 모듈이 컨트롤러에 붙으면 같은 값을 인사에서 받는다.
+//! 여유와 평면은 mm다. 컨트롤러에 붙은 모듈은 같은 값을 API의 로봇 모델 받기로 받는다 (0050의 1).
 
 use std::collections::BTreeMap;
 use std::fs;

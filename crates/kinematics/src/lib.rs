@@ -16,6 +16,7 @@ use std::f64::consts::PI;
 
 use sha2::{Digest, Sha256};
 
+pub mod precise;
 pub mod statics;
 
 /// 글의 짧은 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리. 로봇 모델, 설치 설정의 지문이 이 꼴이다 (0044의 4,

@@ -28,6 +28,8 @@ pub const JOINT_NAMES: [&str; 6] = ["j1", "j2", "j3", "j4", "j5", "j6"];
 pub const GRIPPER_IDS: RangeInclusive<u8> = 11..=19;
 /// 그리퍼 서보의 이름 (영점, 값 적용에서 관절 이름 자리에 쓴다)
 pub const GRIPPER_NAME: &str = "gripper";
+/// 설치 설정의 준비 자세를 부르는 이름 (0050의 4): 설치 설정에 있으면 로봇 설정의 자세에 더한다
+pub const READY: &str = "ready";
 
 /// 서보 값 한 칸 [rad]
 pub const RAD_PER_STEP: f64 = TAU / STEPS_PER_TURN as f64;
@@ -504,6 +506,10 @@ impl Settings {
         self.jog.facing = installation.facing;
         if let Some(collision) = &mut self.collision {
             collision.planes = installation.planes.clone();
+        }
+        // 준비 자세는 이름 붙은 자세 `ready`로도 부른다 (0050의 4)
+        if let Some(ready) = installation.ready {
+            self.poses.insert(READY.to_owned(), ready);
         }
         self
     }

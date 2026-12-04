@@ -49,7 +49,10 @@ export type ToControllerEnvelope1 =
   | JogMsg
   | JogStepMsg
   | PingMsg
-  | NotePoseMsg;
+  | NotePoseMsg
+  | RobotModelMsg
+  | PlanMsg
+  | RunPlanMsg;
 /**
  * 모드 (0023의 3).
  */
@@ -58,6 +61,14 @@ export type Mode = "manual" | "auto";
  * 조그 종류 (0043).
  */
 export type JogKind = "joint" | "cartesian";
+/**
+ * 계획할 이동 (`kind`로 가른다).
+ */
+export type PlanMotion = JointPlan | LinePlan | WaypointsPlan;
+/**
+ * 갈 곳 (`kind`로 가른다).
+ */
+export type Target = JointsTarget | PoseTarget | NamedTarget | OffsetTarget;
 /**
  * 봉투: 모든 메시지의 겉 (0023의 4).
  */
@@ -86,7 +97,7 @@ export type ReplyCode = "ok" | "no_control" | "bad_state" | "bad_value" | "block
 /**
  * 명령의 결과 (`kind`로 가른다).
  */
-export type Answer = Welcome;
+export type Answer = Welcome | PlanResult | RobotModel;
 /**
  * 손님 종류. 게임패드와 순서 파일은 컨트롤러 안의 손님이다 (0023의 9).
  */
@@ -588,6 +599,87 @@ export interface NotePoseMsg {
   type: "note_pose";
 }
 /**
+ * 로봇 모델 받기: 답의 결과(robot_model)에 로봇 모델 파일(`horibot-controller model`이 쓰는 것)과 같은 값이
+ * 온다 (0050의 1). 로봇 모듈이 장면 검사와 길 찾기에 쓴다. 움직이지 않으므로 조종권 없이 받는다
+ */
+export interface RobotModelMsg {
+  type: "robot_model";
+}
+/**
+ * 계획만 받기 (0050의 4): 움직이지 않고 이동을 계획해 계획 번호와 지나는 길을 답한다 (결과 plan). 로봇 모듈이
+ * 그 길을 장면의 물체와 견준 뒤 번호로 실행한다 (계획 실행). 줄에 선 이동이 있으면 그 끝 자세에서, 없으면 지금
+ * 자세에서 계획한다. 움직이는 명령처럼 조종권을 쥔 손님만 한다
+ */
+export interface PlanMsg {
+  type: "plan";
+  body: Plan;
+}
+/**
+ * 계획만 받기.
+ */
+export interface Plan {
+  motion: PlanMotion;
+  /**
+   * 정밀하게 서기 (관절 이동과 경유 자세): 끝 자세에 J1 ~ J5를 모두 4° 아래인 자리에서 곧게 다가가는 같은 마지막
+   * 움직임을 붙이고(그 자리에서 선다), 끝 자세의 버팀 토크가 띠에 들면 답에 싣는다 (0049의 운용 규칙). 직선
+   * 이동에는 쓰지 않는다
+   */
+  precise: boolean;
+}
+/**
+ * 관절 이동
+ */
+export interface JointPlan {
+  kind: "joint";
+  to: Target;
+  /**
+   * 빠르기 [%] (1 ~ 100). 없으면 100
+   */
+  speed_percent?: number | null;
+}
+/**
+ * 직선 이동
+ */
+export interface LinePlan {
+  kind: "line";
+  to: Target;
+  /**
+   * 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+   */
+  speed_mm_s?: number | null;
+}
+/**
+ * 경유 자세 묶음: 관절 이동을 차례로 잇는다. 경유 자세마다 선다
+ */
+export interface WaypointsPlan {
+  kind: "waypoints";
+  /**
+   * 경유 자세와 끝 자세 [°]
+   */
+  q_deg: [number, number, number, number, number, number][];
+  /**
+   * 빠르기 [%] (1 ~ 100). 없으면 100
+   */
+  speed_percent?: number | null;
+}
+/**
+ * 계획 실행: 계획만 받기로 받은 계획을 줄에 세운다. 끝은 이동처럼 이벤트로 온다. 계획한 뒤 출발 자세(줄의 끝,
+ * 줄이 비었으면 지금 자세)가 바뀌었거나 다른 손님의 계획이면 받지 않는다. 한 번 세운 계획은 다시 세우지 않는다
+ */
+export interface RunPlanMsg {
+  type: "run_plan";
+  body: RunPlan;
+}
+/**
+ * 계획 실행.
+ */
+export interface RunPlan {
+  /**
+   * 계획만 받기의 답에 온 계획 번호
+   */
+  plan: number;
+}
+/**
  * 명령의 답: 봉투의 `id`가 명령의 번호다
  */
 export interface ReplyMsg {
@@ -651,7 +743,13 @@ export interface Welcome {
    */
   installation_hash: string;
   /**
-   * 이름 붙은 자세
+   * 관절 각 보정의 지문 (0049의 5): 보정 결과 파일과 무게 모형의 지문. 보정을 껐으면 `none`
+   */
+  calibration_hash: string;
+  base: Pose;
+  /**
+   * 이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면
+   * `ready`
    */
   poses: string[];
   limits: Limits;
@@ -660,6 +758,26 @@ export interface Welcome {
    * 화면이 볼 카메라 (설치 설정, 0048의 5): 카메라 파이가 미리보기를 직접 낸다 (0044의 5)
    */
   cameras: CameraInfo[];
+}
+/**
+ * 셀 좌표계에서 본 베이스 자세 (설치 설정의 `[base]`): 셀 좌표계의 자세를 이 컨트롤러의 베이스 좌표계로
+ * 바꾼다 (0050의 3)
+ */
+export interface Pose {
+  /**
+   * 자리 [mm]
+   *
+   * @minItems 3
+   * @maxItems 3
+   */
+  xyz_mm: [number, number, number];
+  /**
+   * 방향: 단위 사원수 (x, y, z, w)
+   *
+   * @minItems 4
+   * @maxItems 4
+   */
+  quat_xyzw: [number, number, number, number];
 }
 /**
  * 한계와 단의 값: 화면이 색과 조그 단의 값을 그린다 (로봇 설정, 0048의 8)
@@ -810,6 +928,82 @@ export interface CameraInfo {
   url?: string | null;
 }
 /**
+ * 계획만 받기의 답
+ */
+export interface PlanResult {
+  kind: "plan";
+  /**
+   * 계획 번호: 계획 실행에 준다
+   */
+  plan: number;
+  /**
+   * 계획한 출발 자세 [°]
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  start_deg: [number, number, number, number, number, number];
+  /**
+   * 서는 자세 [°]: 경유 자세와 끝 자세 (정밀하게 서기면 다가가는 자리가 든다. 직선 이동은 끝 자세만)
+   */
+  waypoints_deg: [number, number, number, number, number, number][];
+  /**
+   * 길을 관절 공간의 곧은 토막으로 나눈 자세 [°]: 출발 자세부터 끝 자세까지. 이웃한 둘 사이를 곧게 보면 길을
+   * 다 본다 (관절 이동은 다리 끝, 직선 이동은 관절이 2°쯤 갈 때마다). 로봇 모듈이 장면의 물체와 견준다
+   */
+  path_deg: [number, number, number, number, number, number][];
+  /**
+   * 길의 시간 [s] (속도 비율 100%에서)
+   */
+  duration_s: number;
+  /**
+   * 로봇 자신·책상·벽에서 길에 가장 가까웠던 것 (사람이 읽는 글)
+   */
+  nearest: string;
+  /**
+   * 정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
+   */
+  bands: TorqueBand[];
+}
+/**
+ * 정밀하게 서는 자세의 버팀 토크가 든 띠 (0049의 운용 규칙): 게임은 이 자세를 피해 다른 자세를 고를 수 있다.
+ */
+export interface TorqueBand {
+  /**
+   * 관절 (J3은 헌팅, J2는 위로·아래로 다르게 선다)
+   */
+  joint: number;
+  /**
+   * 그 자세의 버팀 토크 [mN·m] (설계 무게 모형과 든 짐)
+   */
+  torque_mnm: number;
+  /**
+   * 띠 [mN·m]: 이 사이다
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  band_mnm: [number, number];
+  /**
+   * 사람이 읽는 글
+   */
+  detail: string;
+}
+/**
+ * 로봇 모델 받기의 답
+ */
+export interface RobotModel {
+  kind: "robot_model";
+  /**
+   * 로봇 모델 파일의 값 (`crates/collision`의 `RobotFile`: 기구학과 지문, 관절 한계, 이름 붙은 자세,
+   * 부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
+   * 기구학 지문(`kinematics_hash`)으로 인사의 값과 견준다
+   */
+  model: {
+    [k: string]: unknown;
+  };
+}
+/**
  * 상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
  */
 export interface StateMsg {
@@ -928,18 +1122,18 @@ export interface State {
   /**
    * 끝점 자세 (단 도구의 끝점). 여섯 관절을 다 읽었을 때만 있다 (링크와 플랜지도 같다)
    */
-  tcp?: Pose | null;
+  tcp?: Pose1 | null;
   /**
    * J1 ~ J6 링크 좌표계의 자세 (보정이 든 로봇 모델로 계산한다)
    *
    * @minItems 6
    * @maxItems 6
    */
-  links?: [Pose, Pose, Pose, Pose, Pose, Pose] | null;
+  links?: [Pose1, Pose1, Pose1, Pose1, Pose1, Pose1] | null;
   /**
    * 플랜지 자세
    */
-  flange?: Pose | null;
+  flange?: Pose1 | null;
   /**
    * 그리퍼. 없으면 없다
    */
@@ -1007,7 +1201,7 @@ export interface Heat {
 /**
  * 자세: 베이스 좌표계에서 본 자리와 방향.
  */
-export interface Pose {
+export interface Pose1 {
   /**
    * 자리 [mm]
    *
@@ -1394,7 +1588,7 @@ export interface NotedEvent {
    * @maxItems 6
    */
   q_deg: [number, number, number, number, number, number];
-  tcp: Pose1;
+  tcp: Pose2;
 }
 /**
  * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
@@ -1413,7 +1607,7 @@ export interface Client3 {
 /**
  * 자세: 베이스 좌표계에서 본 자리와 방향.
  */
-export interface Pose1 {
+export interface Pose2 {
   /**
    * 자리 [mm]
    *
@@ -1659,4 +1853,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.11";
+export const API_VERSION = "0.12";

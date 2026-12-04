@@ -21,7 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, CameraInfo, ClientKind, CommandRef, Enable, Envelope, Event,
-    FromController, Geometry, Hello, Limits, Reply, ReplyCode, State, Subscribe, ToController,
+    FromController, Geometry, Hello, Limits, Pose, Reply, ReplyCode, State, Subscribe,
+    ToController,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -76,7 +77,11 @@ pub struct Welcome {
     pub kinematics_hash: String,
     pub collision_hash: String,
     pub installation_hash: String,
-    /// 이름 붙은 자세
+    /// 관절 각 보정의 지문 (보정을 껐으면 `none`)
+    pub calibration_hash: String,
+    /// 셀 좌표계에서 본 베이스 자세 (설치 설정). 인사 전에는 없다
+    pub base: Option<Pose>,
+    /// 이름 붙은 자세 (설치 설정에 준비 자세가 있으면 `ready`도)
     pub poses: Vec<String>,
     /// 한계와 단의 값 (로봇 설정). 인사 전에는 없다
     pub limits: Option<Limits>,
@@ -228,6 +233,8 @@ impl Robot {
                 kinematics_hash: String::new(),
                 collision_hash: String::new(),
                 installation_hash: String::new(),
+                calibration_hash: String::new(),
+                base: None,
                 poses: Vec::new(),
                 limits: None,
                 geometry: None,
@@ -260,11 +267,13 @@ impl Robot {
             kinematics_hash,
             collision_hash,
             installation_hash,
+            calibration_hash,
+            base,
             poses,
             limits,
             geometry,
             cameras,
-        }) = reply.result
+        }) = reply.result.map(|answer| *answer)
         else {
             return Err(Error::Protocol("인사의 답에 로봇 정보가 없다".to_owned()));
         };
@@ -278,6 +287,8 @@ impl Robot {
             kinematics_hash,
             collision_hash,
             installation_hash,
+            calibration_hash,
+            base: Some(base),
             poses,
             limits: Some(*limits),
             geometry: Some(*geometry),
@@ -333,6 +344,20 @@ impl Robot {
             })
         } else {
             Err(refused(reply))
+        }
+    }
+
+    /// 로봇 모델 받기 (0050의 1): 로봇 모델 파일의 값 (`horibot_collision::RobotFile`로 읽는다).
+    pub async fn robot_model(&self) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
+        let (_, reply) = self.request(ToController::RobotModel).await?;
+        if reply.code != ReplyCode::Ok {
+            return Err(refused(reply));
+        }
+        match reply.result.map(|answer| *answer) {
+            Some(Answer::RobotModel { model }) => Ok(model),
+            _ => Err(Error::Protocol(
+                "로봇 모델 받기의 답에 로봇 모델이 없다".to_owned(),
+            )),
         }
     }
 

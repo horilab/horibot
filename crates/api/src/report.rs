@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera::CameraInfo;
 use crate::common::{
-    Client, CommandRef, JogFrame, JogKind, JogMode, JogSpeed, Mode, Pose, StepSize,
+    Client, CommandRef, JogFrame, JogKind, JogMode, JogSpeed, Mode, Pose, StepSize, TorqueBand,
 };
 
 /// 컨트롤러가 보내는 메시지 종류와 내용.
@@ -33,8 +33,9 @@ pub struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// 결과가 있는 명령의 결과
+    // 드물게 오고 커서 상자에 둔다: 답이 이벤트보다 크게 커지지 않게 (clippy::large_enum_variant)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Answer>,
+    pub result: Option<Box<Answer>>,
 }
 
 /// 답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
@@ -82,7 +83,13 @@ pub enum Answer {
         collision_hash: String,
         /// 설치 설정의 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리 (0047의 7)
         installation_hash: String,
-        /// 이름 붙은 자세
+        /// 관절 각 보정의 지문 (0049의 5): 보정 결과 파일과 무게 모형의 지문. 보정을 껐으면 `none`
+        calibration_hash: String,
+        /// 셀 좌표계에서 본 베이스 자세 (설치 설정의 `[base]`): 셀 좌표계의 자세를 이 컨트롤러의 베이스 좌표계로
+        /// 바꾼다 (0050의 3)
+        base: Pose,
+        /// 이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면
+        /// `ready`
         poses: Vec<String>,
         /// 한계와 단의 값: 화면이 색과 조그 단의 값을 그린다 (로봇 설정, 0048의 8)
         limits: Box<Limits>,
@@ -90,6 +97,33 @@ pub enum Answer {
         geometry: Box<Geometry>,
         /// 화면이 볼 카메라 (설치 설정, 0048의 5): 카메라 파이가 미리보기를 직접 낸다 (0044의 5)
         cameras: Vec<CameraInfo>,
+    },
+    /// 계획만 받기의 답
+    #[schemars(title = "PlanResult")]
+    Plan {
+        /// 계획 번호: 계획 실행에 준다
+        plan: u64,
+        /// 계획한 출발 자세 [°]
+        start_deg: [f64; 6],
+        /// 서는 자세 [°]: 경유 자세와 끝 자세 (정밀하게 서기면 다가가는 자리가 든다. 직선 이동은 끝 자세만)
+        waypoints_deg: Vec<[f64; 6]>,
+        /// 길을 관절 공간의 곧은 토막으로 나눈 자세 [°]: 출발 자세부터 끝 자세까지. 이웃한 둘 사이를 곧게 보면 길을
+        /// 다 본다 (관절 이동은 다리 끝, 직선 이동은 관절이 2°쯤 갈 때마다). 로봇 모듈이 장면의 물체와 견준다
+        path_deg: Vec<[f64; 6]>,
+        /// 길의 시간 [s] (속도 비율 100%에서)
+        duration_s: f64,
+        /// 로봇 자신·책상·벽에서 길에 가장 가까웠던 것 (사람이 읽는 글)
+        nearest: String,
+        /// 정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
+        bands: Vec<TorqueBand>,
+    },
+    /// 로봇 모델 받기의 답
+    #[schemars(title = "RobotModel")]
+    RobotModel {
+        /// 로봇 모델 파일의 값 (`crates/collision`의 `RobotFile`: 기구학과 지문, 관절 한계, 이름 붙은 자세,
+        /// 부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
+        /// 기구학 지문(`kinematics_hash`)으로 인사의 값과 견준다
+        model: serde_json::Map<String, serde_json::Value>,
     },
 }
 

@@ -26,19 +26,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use horibot_collision::{Fingers, RobotFile, Scene};
+use horibot_kinematics::precise::{self, APPROACH_DEG};
 use horibot_kinematics::statics::Masses;
 use horibot_robot_module::path::{EXTRA_MARGIN_MM, Planner};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-
-/// 같은 마지막 움직임: 정밀하게 서는 자세에는 J1 ~ J5를 모두 이만큼 [°] 아래인 자리에서 곧게 다가간다 (2026-12-04 넷째
-/// 판: 같은 마지막 움직임으로 선 사진의 흩어짐이 보드에서 0.26 mm, 다른 마지막 움직임은 0.88 mm)
-const APPROACH_DEG: f64 = 4.0;
-/// J3이 헌팅하는 버팀 토크 띠 [N·m]: |τ3|가 이보다 작으면 0.44 ~ 0.62°를 0.25초 주기로 오갔다 (넷째 판, 설계 토크
-/// −81 ~ +64 mN·m)
-const J3_HUNTING_NM: f64 = 0.10;
-/// J2가 위로·아래로 다가갈 때 0.5° 다르게 서는 버팀 토크 띠 [N·m] (넷째 판, 토크 0 둘레의 틈)
-const J2_GAP_NM: (f64, f64) = (-0.15, 0.25);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,14 +77,7 @@ struct Answer {
 
 /// 정밀하게 서는 자세에 다가가는 자리: J1 ~ J5를 [`APPROACH_DEG`] 아래로. 관절 한계 밖이면 없다.
 fn approach_point(to: &[f64; 6], limits: &[[f64; 2]; 6]) -> Option<[f64; 6]> {
-    let mut pre = *to;
-    for (k, angle) in pre.iter_mut().enumerate().take(5) {
-        *angle -= APPROACH_DEG.to_radians();
-        if *angle < limits[k][0] {
-            return None;
-        }
-    }
-    Some(pre)
+    precise::approach_point(to, &limits.map(|[lower, _]| lower))
 }
 
 /// 정밀하게 서는 자세가 버팀 토크 띠에 드는지 (운용 규칙): 알릴 글.
@@ -110,24 +95,10 @@ fn band_notes(robot: &RobotFile, to: &[f64; 6]) -> Vec<String> {
     ) else {
         return vec!["무게 모형을 읽지 못해 버팀 토크 띠를 보지 못했다".to_owned()];
     };
-    let tau = masses.holding_torques(&kinematics, to, None);
-    let mut notes = Vec::new();
-    if tau[2].abs() < J3_HUNTING_NM {
-        notes.push(format!(
-            "J3 버팀 토크 {:+.0} mN·m가 헌팅 띠(±{:.0}) 안이다: 서 있는 동안 0.5°쯤 오간다",
-            tau[2] * 1e3,
-            J3_HUNTING_NM * 1e3
-        ));
-    }
-    if J2_GAP_NM.0 < tau[1] && tau[1] < J2_GAP_NM.1 {
-        notes.push(format!(
-            "J2 버팀 토크 {:+.0} mN·m가 틈 띠({:+.0} ~ {:+.0}) 안이다: 다가가는 쪽에 따라 0.5° 다르게 선다",
-            tau[1] * 1e3,
-            J2_GAP_NM.0 * 1e3,
-            J2_GAP_NM.1 * 1e3
-        ));
-    }
-    notes
+    precise::bands(&masses, &kinematics.untilted(), to, None)
+        .iter()
+        .map(precise::InBand::describe)
+        .collect()
 }
 
 struct Options {

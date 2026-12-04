@@ -1,0 +1,17 @@
+{
+  "type": "plan",
+  "id": 5,
+  "seq": 4,
+  "t": 1796010000400,
+  "body": {
+    "motion": {
+      "kind": "joint",
+      "to": {
+        "kind": "named",
+        "name": "jenga/보기/위/05"
+      },
+      "speed_percent": 50.0
+    },
+    "precise": true
+  }
+}

@@ -35,7 +35,7 @@ pub use common::*;
 pub use report::*;
 
 /// API 판. 정의 파일의 `x-api-version`과 인사([`Hello`], [`Answer::Welcome`])에 실린다.
-pub const API_VERSION: &str = "0.11";
+pub const API_VERSION: &str = "0.12";
 
 /// 두 판이 같이 쓸 수 있는가: 앞자리가 같아야 한다. 앞자리가 0인 동안은 뒷자리를 올리며 바꾸므로(0046의 9)
 /// 뒷자리까지 같아야 한다. 판의 꼴이 틀리면 쓸 수 없다.

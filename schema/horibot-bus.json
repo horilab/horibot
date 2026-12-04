@@ -1065,7 +1065,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "이름: `<응용>/<자세>` (예: `jenga/대기`). 응용은 조종권을 받을 때 댄 응용 이름이어야 한다"
+          "description": "이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,\n`-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)는 받지\n않는다. 응용은 조종권을 받을 때 댄 응용 이름이어야 한다"
         },
         "q_deg": {
           "type": [
@@ -1091,7 +1091,8 @@
       "additionalProperties": false,
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "description": "이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)"
         }
       },
       "required": [
@@ -4402,7 +4403,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.11",
+  "x-api-version": "0.12",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

@@ -121,6 +121,20 @@ pub enum StepSize {
     Large,
 }
 
+/// 정밀하게 서는 자세의 버팀 토크가 든 띠 (0049의 운용 규칙): 게임은 이 자세를 피해 다른 자세를 고를 수 있다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TorqueBand {
+    /// 관절 (J3은 헌팅, J2는 위로·아래로 다르게 선다)
+    pub joint: u8,
+    /// 그 자세의 버팀 토크 [mN·m] (설계 무게 모형과 든 짐)
+    pub torque_mnm: f64,
+    /// 띠 [mN·m]: 이 사이다
+    pub band_mnm: [f64; 2],
+    /// 사람이 읽는 글
+    pub detail: String,
+}
+
 /// 지킴이 (docs/decisions/0050-application-path.md의 9): 지킴이 있는 직선이 가는 동안 이 기준을 넘으면 같은 길에서
 /// 감속해 선다. 기준은 적어도 하나 준다. 밀기, 빼기, 홈에 넣기, 놓을 때 닿을 때까지 내려가기에 쓴다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

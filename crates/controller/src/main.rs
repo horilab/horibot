@@ -36,7 +36,7 @@ use horibot_controller::check::{
     self, BENCH_RANGE, Check, Console, SPARE_IDS, STEPS, Terminal, WallClock,
 };
 use horibot_controller::collision::{self, Fingers, Model};
-use horibot_controller::correction::{self, Correction};
+use horibot_controller::correction;
 use horibot_controller::gamepad::{Buzz, Gamepad, PadShared, PadState, Press};
 use horibot_controller::installation::{self, Installation};
 use horibot_controller::jog::JogKit;
@@ -624,22 +624,7 @@ fn write_model(options: &Options) -> Result<(), String> {
         &options.installation_path(),
         &options.calibration_path(),
     )?;
-    let collision = settings
-        .collision
-        .as_ref()
-        .ok_or("로봇 설정에 [collision]이 없다 (0041)")?;
-    let mut limits = [[0.0; 2]; 6];
-    for (slot, joint) in limits.iter_mut().zip(&settings.joints) {
-        *slot = [joint.lower, joint.upper];
-    }
-    let file = collision::RobotFile::new(
-        &settings.kinematics,
-        collision,
-        limits,
-        &settings.poses,
-        settings.gripper.as_ref().map(|gripper| gripper.max_width),
-    )
-    .with_correction(correction_file(&settings.correction));
+    let file = collision::robot_file(&settings)?;
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?
         + "
 ";
@@ -672,30 +657,6 @@ fn calibration_record(options: &Options, settings: &Settings, applied: bool) -> 
         "summary": settings.correction.describe(),
         "text": fs::read_to_string(&path).ok(),
         "masses_json": fs::read_to_string(&masses).ok(),
-    })
-}
-
-/// 로봇 모델 파일에 싣는 관절 각 보정 (보정이 없으면 없다).
-fn correction_file(correction: &Correction) -> Option<collision::CorrectionFile> {
-    let masses = correction.masses()?;
-    if !correction.active() {
-        return None;
-    }
-    Some(collision::CorrectionFile {
-        fingerprint: correction.fingerprint().to_owned(),
-        gravity_m_s2: masses.gravity,
-        mass_kg: masses.mass,
-        center_m: masses.center,
-        offsets_rad: correction.offsets(),
-        tables: correction.tables().clone().map(|table| {
-            table.map(|table| {
-                let (torque, add) = table.knots();
-                collision::TableFile {
-                    torque_nm: torque.to_vec(),
-                    add_rad: add.to_vec(),
-                }
-            })
-        }),
     })
 }
 

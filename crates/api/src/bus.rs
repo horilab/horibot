@@ -18,7 +18,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Backend, Event, Guard, GuardTrip, Pose, ReplyCode, SetSpeed, State};
+use crate::{Backend, Event, Guard, GuardTrip, Pose, ReplyCode, SetSpeed, State, TorqueBand};
 
 /// 버스 키 (0050의 2): 꼴의 `{robot}`에 로봇 이름(설치 설정의 `robot`)을 넣는다 ([`keys::for_robot`]).
 pub mod keys {
@@ -377,7 +377,9 @@ pub enum GripperCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PoseSet {
-    /// 이름: `<응용>/<자세>` (예: `jenga/대기`). 응용은 조종권을 받을 때 댄 응용 이름이어야 한다
+    /// 이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,
+    /// `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)는 받지
+    /// 않는다. 응용은 조종권을 받을 때 댄 응용 이름이어야 한다
     pub name: String,
     /// 관절 각 [°]. 없으면 지금 자세
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,6 +390,7 @@ pub struct PoseSet {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PoseName {
+    /// 이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)
     pub name: String,
 }
 
@@ -642,20 +645,6 @@ pub struct Blocked {
     pub q_deg: [f64; 6],
     /// 길의 어디: 0(시작) ~ 1(끝)
     pub along: f64,
-}
-
-/// 정밀하게 서는 자세의 버팀 토크가 든 띠 (0049의 운용 규칙): 게임은 이 자세를 피해 다른 자세를 고를 수 있다.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TorqueBand {
-    /// 관절 (J3은 헌팅, J2는 위로·아래로 다르게 선다)
-    pub joint: u8,
-    /// 그 자세의 버팀 토크 [mN·m] (설계 무게 모형과 든 짐)
-    pub torque_mnm: f64,
-    /// 띠 [mN·m]: 이 사이다
-    pub band_mnm: [f64; 2],
-    /// 사람이 읽는 글
-    pub detail: String,
 }
 
 /// 이름 붙은 자세 하나.

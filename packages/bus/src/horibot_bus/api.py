@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -287,6 +287,30 @@ class NotePoseMsg(BaseModel):
     type: Literal["note_pose"] = "note_pose"
 
 
+class RobotModelMsg(BaseModel):
+    """
+    로봇 모델 받기: 답의 결과(robot_model)에 로봇 모델 파일(`horibot-controller model`이 쓰는 것)과 같은 값이
+    온다 (0050의 1). 로봇 모듈이 장면 검사와 길 찾기에 쓴다. 움직이지 않으므로 조종권 없이 받는다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["robot_model"] = "robot_model"
+
+
 class ClientKind(StrEnum):
     """
     손님 종류. 게임패드와 순서 파일은 컨트롤러 안의 손님이다 (0023의 9).
@@ -526,6 +550,42 @@ class StepSize(StrEnum):
     large = "large"
 
 
+type QDegItem = Annotated[list[float], Field(max_length=6, min_length=6)]
+
+
+class WaypointsPlan(BaseModel):
+    """
+    경유 자세 묶음: 관절 이동을 차례로 잇는다. 경유 자세마다 선다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["waypoints"] = "waypoints"
+    q_deg: list[QDegItem]
+    """
+    경유 자세와 끝 자세 [°]
+    """
+    speed_percent: float | None = None
+    """
+    빠르기 [%] (1 ~ 100). 없으면 100
+    """
+
+
+class RunPlan(BaseModel):
+    """
+    계획 실행.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    plan: Annotated[int, Field(ge=0)]
+    """
+    계획만 받기의 답에 온 계획 번호
+    """
+
+
 class ReplyCode(StrEnum):
     """
     답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
@@ -557,6 +617,29 @@ class ReplyCode(StrEnum):
     """
 
 
+type WaypointsDegItem = Annotated[list[float], Field(max_length=6, min_length=6)]
+
+
+type PathDegItem = Annotated[list[float], Field(max_length=6, min_length=6)]
+
+
+class RobotModel(BaseModel):
+    """
+    로봇 모델 받기의 답
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["robot_model"] = "robot_model"
+    model: dict[str, Any]
+    """
+    로봇 모델 파일의 값 (`crates/collision`의 `RobotFile`: 기구학과 지문, 관절 한계, 이름 붙은 자세,
+    부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
+    기구학 지문(`kinematics_hash`)으로 인사의 값과 견준다
+    """
+
+
 class Backend(StrEnum):
     """
     서보 자리에 붙은 것 (0033).
@@ -569,6 +652,24 @@ class Backend(StrEnum):
     sim = "sim"
     """
     시뮬레이션 서버
+    """
+
+
+class Pose(BaseModel):
+    """
+    자세: 베이스 좌표계에서 본 자리와 방향.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    xyz_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    자리 [mm]
+    """
+    quat_xyzw: Annotated[list[float], Field(max_length=4, min_length=4)]
+    """
+    방향: 단위 사원수 (x, y, z, w)
     """
 
 
@@ -656,6 +757,32 @@ class CameraKind(StrEnum):
     cell = "cell"
     """
     셀 전체를 비추는 카메라 (보기만, 움직임의 조건이 아니다)
+    """
+
+
+class TorqueBand(BaseModel):
+    """
+    정밀하게 서는 자세의 버팀 토크가 든 띠 (0049의 운용 규칙): 게임은 이 자세를 피해 다른 자세를 고를 수 있다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    joint: Annotated[int, Field(ge=0, le=255)]
+    """
+    관절 (J3은 헌팅, J2는 위로·아래로 다르게 선다)
+    """
+    torque_mnm: float
+    """
+    그 자세의 버팀 토크 [mN·m] (설계 무게 모형과 든 짐)
+    """
+    band_mnm: Annotated[list[float], Field(max_length=2, min_length=2)]
+    """
+    띠 [mN·m]: 이 사이다
+    """
+    detail: str
+    """
+    사람이 읽는 글
     """
 
 
@@ -789,24 +916,6 @@ class HeatState(StrEnum):
     """
     쉬기: 서보가 쉬는 기준에 닿았고 아직 알림 기준 아래로 식지 않았다. 토크가 켜져 있으면 새 움직임을 받지
     않는다 (쉬러 가기, 그리고 보호 정지 중이면 조종권을 쥔 사람 쪽의 조그와 그리퍼 열기만 받는다)
-    """
-
-
-class Pose(BaseModel):
-    """
-    자세: 베이스 좌표계에서 본 자리와 방향.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    xyz_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
-    """
-    자리 [mm]
-    """
-    quat_xyzw: Annotated[list[float], Field(max_length=4, min_length=4)]
-    """
-    방향: 단위 사원수 (x, y, z, w)
     """
 
 
@@ -1565,6 +1674,31 @@ class SetSpeedMsg(BaseModel):
     body: SetSpeed
 
 
+class RunPlanMsg(BaseModel):
+    """
+    계획 실행: 계획만 받기로 받은 계획을 줄에 세운다. 끝은 이동처럼 이벤트로 온다. 계획한 뒤 출발 자세(줄의 끝,
+    줄이 비었으면 지금 자세)가 바뀌었거나 다른 손님의 계획이면 받지 않는다. 한 번 세운 계획은 다시 세우지 않는다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["run_plan"] = "run_plan"
+    body: RunPlan
+
+
 class Hello(BaseModel):
     """
     인사.
@@ -1683,6 +1817,90 @@ class JogStep(BaseModel):
     size: StepSize
     """
     걸음 단
+    """
+
+
+class JointPlan(BaseModel):
+    """
+    관절 이동
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["joint"] = "joint"
+    to: Annotated[
+        JointsTarget | PoseTarget | NamedTarget | OffsetTarget,
+        Field(discriminator="kind"),
+    ]
+    """
+    갈 곳 (`kind`로 가른다).
+    """
+    speed_percent: float | None = None
+    """
+    빠르기 [%] (1 ~ 100). 없으면 100
+    """
+
+
+class LinePlan(BaseModel):
+    """
+    직선 이동
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["line"] = "line"
+    to: Annotated[
+        JointsTarget | PoseTarget | NamedTarget | OffsetTarget,
+        Field(discriminator="kind"),
+    ]
+    """
+    갈 곳 (`kind`로 가른다).
+    """
+    speed_mm_s: float | None = None
+    """
+    끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+    """
+
+
+class PlanResult(BaseModel):
+    """
+    계획만 받기의 답
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["plan"] = "plan"
+    plan: Annotated[int, Field(ge=0)]
+    """
+    계획 번호: 계획 실행에 준다
+    """
+    start_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    계획한 출발 자세 [°]
+    """
+    waypoints_deg: list[WaypointsDegItem]
+    """
+    서는 자세 [°]: 경유 자세와 끝 자세 (정밀하게 서기면 다가가는 자리가 든다. 직선 이동은 끝 자세만)
+    """
+    path_deg: list[PathDegItem]
+    """
+    길을 관절 공간의 곧은 토막으로 나눈 자세 [°]: 출발 자세부터 끝 자세까지. 이웃한 둘 사이를 곧게 보면 길을
+    다 본다 (관절 이동은 다리 끝, 직선 이동은 관절이 2°쯤 갈 때마다). 로봇 모듈이 장면의 물체와 견준다
+    """
+    duration_s: float
+    """
+    길의 시간 [s] (속도 비율 100%에서)
+    """
+    nearest: str
+    """
+    로봇 자신·책상·벽에서 길에 가장 가까웠던 것 (사람이 읽는 글)
+    """
+    bands: list[TorqueBand]
+    """
+    정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
     """
 
 
@@ -2251,6 +2469,26 @@ class MoveJoint(BaseModel):
     """
 
 
+class Plan(BaseModel):
+    """
+    계획만 받기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    motion: Annotated[JointPlan | LinePlan | WaypointsPlan, Field(discriminator="kind")]
+    """
+    계획할 이동 (`kind`로 가른다).
+    """
+    precise: bool
+    """
+    정밀하게 서기 (관절 이동과 경유 자세): 끝 자세에 J1 ~ J5를 모두 4° 아래인 자리에서 곧게 다가가는 같은 마지막
+    움직임을 붙이고(그 자리에서 선다), 끝 자세의 버팀 토크가 띠에 들면 답에 싣는다 (0049의 운용 규칙). 직선
+    이동에는 쓰지 않는다
+    """
+
+
 class Limits(BaseModel):
     """
     한계와 단의 값 (로봇 설정): 화면이 온도와 전압의 색, 조그 단 옆의 값, 그리퍼 폭 막대를 그린다 (0048의 4).
@@ -2454,6 +2692,32 @@ class MoveJointMsg(BaseModel):
     body: MoveJoint
 
 
+class PlanMsg(BaseModel):
+    """
+    계획만 받기 (0050의 4): 움직이지 않고 이동을 계획해 계획 번호와 지나는 길을 답한다 (결과 plan). 로봇 모듈이
+    그 길을 장면의 물체와 견준 뒤 번호로 실행한다 (계획 실행). 줄에 선 이동이 있으면 그 끝 자세에서, 없으면 지금
+    자세에서 계획한다. 움직이는 명령처럼 조종권을 쥔 손님만 한다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["plan"] = "plan"
+    body: Plan
+
+
 class StateMsg(BaseModel):
     """
     상태: 고른 주기로 민다. 밀리면 묵은 것을 버리고 가장 새것만 보낸다
@@ -2571,9 +2835,19 @@ class Welcome(BaseModel):
     """
     설치 설정의 지문: 줄바꿈을 LF로 맞춘 글의 SHA-256 앞 8자리 (0047의 7)
     """
+    calibration_hash: str
+    """
+    관절 각 보정의 지문 (0049의 5): 보정 결과 파일과 무게 모형의 지문. 보정을 껐으면 `none`
+    """
+    base: Pose
+    """
+    셀 좌표계에서 본 베이스 자세 (설치 설정의 `[base]`): 셀 좌표계의 자세를 이 컨트롤러의 베이스 좌표계로
+    바꾼다 (0050의 3)
+    """
     poses: list[str]
     """
-    이름 붙은 자세
+    이름 붙은 자세: 로봇 설정의 공통 자세(`rest`, `rest_above`, `home`), 설치 설정에 준비 자세가 있으면
+    `ready`
     """
     limits: Limits
     """
@@ -2589,12 +2863,6 @@ class Welcome(BaseModel):
     """
 
 
-type Answer = Annotated[Welcome, Field(discriminator="kind")]
-"""
-명령의 결과 (`kind`로 가른다).
-"""
-
-
 class Reply(BaseModel):
     """
     명령의 답.
@@ -2608,7 +2876,7 @@ class Reply(BaseModel):
     """
     안 된 까닭 (사람이 읽는 글)
     """
-    result: Answer | None = None
+    result: Welcome | PlanResult | RobotModel | None = None
     """
     결과가 있는 명령의 결과
     """
@@ -2663,6 +2931,9 @@ type Message = Annotated[
     | JogStepMsg
     | PingMsg
     | NotePoseMsg
+    | RobotModelMsg
+    | PlanMsg
+    | RunPlanMsg
     | ReplyMsg
     | StateMsg
     | EventMsg
@@ -2675,5 +2946,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.11"
+API_VERSION = "0.12"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

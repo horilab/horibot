@@ -417,7 +417,9 @@ class PoseSet(BaseModel):
     )
     name: str
     """
-    이름: `<응용>/<자세>` (예: `jenga/대기`). 응용은 조종권을 받을 때 댄 응용 이름이어야 한다
+    이름: `<응용>/<자세>` (예: `jenga/대기`, `jenga/쌓기/05/+1`). 응용 이름은 `/`를 쓰지 않으므로(소문자, 숫자,
+    `-`, `_`) 첫 `/` 앞이 응용이고, 자세는 `/`로 나눈 여러 마디여도 된다. 빈 마디(앞뒤의 `/`, `//`)는 받지
+    않는다. 응용은 조종권을 받을 때 댄 응용 이름이어야 한다
     """
     q_deg: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
     """
@@ -434,6 +436,9 @@ class PoseName(BaseModel):
         extra="forbid",
     )
     name: str
+    """
+    이름: 응용 자세는 `<응용>/<자세>` (첫 `/` 앞이 응용, 자세는 여러 마디여도 된다)
+    """
 
 
 class PoseList(BaseModel):
@@ -3449,9 +3454,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.11"
+API_VERSION = "0.12"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "65c830f0"
+SCHEMA_HASH = "369779ea"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

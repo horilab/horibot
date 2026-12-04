@@ -32,13 +32,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horibot_api::{
     Backend, CameraOff, CameraOffResult, Event, Geometry, JogSpeeds, JogSteps, Limits, Phase,
-    Safety, SafetyPlane as ApiPlane, SpeedLevel, StepLevel,
+    Pose as ApiPose, Safety, SafetyPlane as ApiPlane, SpeedLevel, StepLevel,
 };
 
 use horibot_servo::feetech::ServoBus;
 
 use crate::arm::{Activity, Arm, Parts};
-use crate::collision::Model;
+use crate::collision::{self, Model};
 use crate::gamepad::{Buzz, Gamepad, PadShared, PadState};
 use crate::installation::Installation;
 use crate::jog::{self, JogKit};
@@ -246,7 +246,13 @@ impl Service {
             kinematics_hash: settings.kinematics.fingerprint(),
             collision_hash,
             installation_hash: installation.fingerprint.clone(),
+            calibration_hash: settings.correction.fingerprint().to_owned(),
+            base: ApiPose {
+                xyz_mm: installation.base_xyz_mm,
+                quat_xyzw: installation.base_quat_xyzw,
+            },
             poses: settings.poses.keys().cloned().collect(),
+            robot_model: robot_model(&settings)?,
             limits: limits(&settings),
             geometry: geometry(&settings),
             cameras: installation.cameras.clone(),
@@ -811,6 +817,19 @@ struct QuitOnDrop(Arc<AtomicBool>);
 impl Drop for QuitOnDrop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 로봇 모델 받기의 답 (0050의 1): `model` 명령이 쓰는 로봇 모델 파일과 같은 값. 부딪힘 검사의 기준이 없는 로봇
+/// 설정(시험대)이면 빈 값이다.
+fn robot_model(settings: &Settings) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    if settings.collision.is_none() {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::to_value(collision::robot_file(settings)?) {
+        Ok(serde_json::Value::Object(model)) => Ok(model),
+        Ok(_) => Err("로봇 모델이 JSON 객체가 아니다".to_owned()),
+        Err(e) => Err(format!("로봇 모델을 JSON으로 쓰지 못했다: {e}")),
     }
 }
 

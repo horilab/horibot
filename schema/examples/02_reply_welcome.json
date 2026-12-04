@@ -16,8 +16,23 @@
       "kinematics_hash": "3f9a1c07",
       "collision_hash": "b81e44d2",
       "installation_hash": "5c0d2e91",
+      "calibration_hash": "0b7d5e13",
+      "base": {
+        "xyz_mm": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
       "poses": [
         "home",
+        "ready",
         "rest",
         "rest_above"
       ],

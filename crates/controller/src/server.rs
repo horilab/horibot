@@ -184,8 +184,14 @@ pub struct Info {
     pub kinematics_hash: String,
     pub collision_hash: String,
     pub installation_hash: String,
-    /// 이름 붙은 자세
+    /// 관절 각 보정의 지문 (보정을 껐으면 `none`)
+    pub calibration_hash: String,
+    /// 셀 좌표계에서 본 베이스 자세 (설치 설정)
+    pub base: ApiPose,
+    /// 이름 붙은 자세 (설치 설정에 준비 자세가 있으면 `ready`도)
     pub poses: Vec<String>,
+    /// 로봇 모델 파일의 값 (로봇 모델 받기의 답)
+    pub robot_model: serde_json::Map<String, serde_json::Value>,
     /// 한계와 단의 값 (로봇 설정): 화면이 색과 조그 단의 값을 그린다
     pub limits: Limits,
     /// 3D에 그릴 생김새: 관절 축, 직교 조그의 베이스 기준 쪽, 안전 평면 (0048의 5)
@@ -832,6 +838,18 @@ impl Hub {
                     result: None,
                 },
             ),
+            // 로봇 모델은 서비스가 뜰 때 정해져 바뀌지 않는다: 실행 루프를 거치지 않고 답한다
+            (Some(_), ToController::RobotModel) => self.answer(
+                session,
+                id,
+                Reply {
+                    code: ReplyCode::Ok,
+                    detail: None,
+                    result: Some(Box::new(Answer::RobotModel {
+                        model: self.info.robot_model.clone(),
+                    })),
+                },
+            ),
             (Some(client), command) => {
                 let request = Request {
                     client,
@@ -908,7 +926,7 @@ impl Hub {
         let welcome = Reply {
             code: ReplyCode::Ok,
             detail: None,
-            result: Some(Answer::Welcome {
+            result: Some(Box::new(Answer::Welcome {
                 api_version: API_VERSION.to_owned(),
                 session,
                 robot: info.robot.clone(),
@@ -918,11 +936,13 @@ impl Hub {
                 kinematics_hash: info.kinematics_hash.clone(),
                 collision_hash: info.collision_hash.clone(),
                 installation_hash: info.installation_hash.clone(),
+                calibration_hash: info.calibration_hash.clone(),
+                base: info.base.clone(),
                 poses: info.poses.clone(),
                 limits: Box::new(info.limits.clone()),
                 geometry: Box::new(info.geometry.clone()),
                 cameras: info.cameras.clone(),
-            }),
+            })),
         };
         self.answer(session, id, welcome);
     }
@@ -1627,7 +1647,16 @@ mod tests {
             kinematics,
             collision_hash: "c0111510".to_owned(),
             installation_hash: "1a2b3c4d".to_owned(),
+            calibration_hash: "none".to_owned(),
+            base: ApiPose {
+                xyz_mm: [100.0, 0.0, 0.0],
+                quat_xyzw: [0.0, 0.0, 0.0, 1.0],
+            },
             poses: vec!["home".to_owned(), "rest".to_owned()],
+            robot_model: serde_json::Map::from_iter([(
+                "kinematics_hash".to_owned(),
+                serde_json::Value::String("4a1fd094".to_owned()),
+            )]),
             limits: crate::service::limits(
                 &crate::settings::Settings::parse(&format!(
                     "{}{}",
@@ -2107,6 +2136,11 @@ mod tests {
             assert_eq!(welcome.kinematics_hash, kinematics().fingerprint());
             assert_eq!(welcome.collision_hash, "c0111510");
             assert_eq!(welcome.installation_hash, "1a2b3c4d");
+            assert_eq!(welcome.calibration_hash, "none");
+            assert_eq!(
+                welcome.base.as_ref().map(|base| base.xyz_mm),
+                Some([100.0, 0.0, 0.0])
+            );
             assert_eq!(welcome.poses, ["home", "rest"]);
             // 한계와 단의 값은 로봇 설정의 것 (mm, °)
             let limits = welcome.limits.as_ref().unwrap();
@@ -2132,6 +2166,9 @@ mod tests {
             // 핑은 실행 루프를 거치지 않고 바로 답한다
             let (_, pong) = robot.request(ToController::Ping).await.unwrap();
             assert_eq!(pong.code, ReplyCode::Ok);
+            // 로봇 모델 받기도 바로 답한다 (0050의 1)
+            let model = robot.robot_model().await.unwrap();
+            assert_eq!(model["kinematics_hash"], "4a1fd094");
             // 게임패드와 순서 파일은 컨트롤러 안의 손님이다
             match Robot::connect(&url, ClientKind::Gamepad, "패드").await {
                 Err(ClientError::Refused { code, detail }) => {

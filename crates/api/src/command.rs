@@ -89,6 +89,19 @@ pub enum ToController {
     /// 조종권 없이 받는다. 관절 각을 다 읽지 못했으면 받지 않는다
     #[schemars(title = "NotePoseMsg")]
     NotePose,
+    /// 로봇 모델 받기: 답의 결과(robot_model)에 로봇 모델 파일(`horibot-controller model`이 쓰는 것)과 같은 값이
+    /// 온다 (0050의 1). 로봇 모듈이 장면 검사와 길 찾기에 쓴다. 움직이지 않으므로 조종권 없이 받는다
+    #[schemars(title = "RobotModelMsg")]
+    RobotModel,
+    /// 계획만 받기 (0050의 4): 움직이지 않고 이동을 계획해 계획 번호와 지나는 길을 답한다 (결과 plan). 로봇 모듈이
+    /// 그 길을 장면의 물체와 견준 뒤 번호로 실행한다 (계획 실행). 줄에 선 이동이 있으면 그 끝 자세에서, 없으면 지금
+    /// 자세에서 계획한다. 움직이는 명령처럼 조종권을 쥔 손님만 한다
+    #[schemars(title = "PlanMsg")]
+    Plan(Plan),
+    /// 계획 실행: 계획만 받기로 받은 계획을 줄에 세운다. 끝은 이동처럼 이벤트로 온다. 계획한 뒤 출발 자세(줄의 끝,
+    /// 줄이 비었으면 지금 자세)가 바뀌었거나 다른 손님의 계획이면 받지 않는다. 한 번 세운 계획은 다시 세우지 않는다
+    #[schemars(title = "RunPlanMsg")]
+    RunPlan(RunPlan),
 }
 
 /// 인사.
@@ -181,6 +194,57 @@ pub struct MoveLine {
     /// 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_mm_s: Option<f64>,
+}
+
+/// 계획만 받기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub motion: PlanMotion,
+    /// 정밀하게 서기 (관절 이동과 경유 자세): 끝 자세에 J1 ~ J5를 모두 4° 아래인 자리에서 곧게 다가가는 같은 마지막
+    /// 움직임을 붙이고(그 자리에서 선다), 끝 자세의 버팀 토크가 띠에 들면 답에 싣는다 (0049의 운용 규칙). 직선
+    /// 이동에는 쓰지 않는다
+    pub precise: bool,
+}
+
+/// 계획할 이동 (`kind`로 가른다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("discriminator" = {"propertyName": "kind"}))]
+pub enum PlanMotion {
+    /// 관절 이동
+    #[schemars(title = "JointPlan")]
+    Joint {
+        to: Target,
+        /// 빠르기 [%] (1 ~ 100). 없으면 100
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed_percent: Option<f64>,
+    },
+    /// 직선 이동
+    #[schemars(title = "LinePlan")]
+    Line {
+        to: Target,
+        /// 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed_mm_s: Option<f64>,
+    },
+    /// 경유 자세 묶음: 관절 이동을 차례로 잇는다. 경유 자세마다 선다
+    #[schemars(title = "WaypointsPlan")]
+    Waypoints {
+        /// 경유 자세와 끝 자세 [°]
+        q_deg: Vec<[f64; 6]>,
+        /// 빠르기 [%] (1 ~ 100). 없으면 100
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed_percent: Option<f64>,
+    },
+}
+
+/// 계획 실행.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunPlan {
+    /// 계획만 받기의 답에 온 계획 번호
+    pub plan: u64,
 }
 
 /// 그리퍼 열기.

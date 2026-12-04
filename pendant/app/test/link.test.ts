@@ -54,6 +54,8 @@ const WELCOME: Welcome = {
   kinematics_hash: "00000000",
   collision_hash: "00000000",
   installation_hash: "00000000",
+  calibration_hash: "none",
+  base: exampleWelcome().base,
   poses: ["home"],
   limits: exampleWelcome().limits,
   geometry: exampleWelcome().geometry,

@@ -19,6 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::collision::Model;
+use crate::kinematics::precise;
 use crate::kinematics::{Kinematics, Pose, Vec3};
 use crate::plan::{MotionLimits, ToolLimits, closest_solution, move_joints, move_line};
 use crate::runloop::Trajectory;
@@ -48,6 +49,10 @@ pub enum Leg {
     Joint { goal: Goal, speed: f64 },
     /// 직선 이동: 플랜지가 곧은 선을 따른다. `speed`는 손끝 빠르기 [m/s]이고, 없으면 손끝 한계다
     Line { goal: Goal, speed: Option<f64> },
+    /// 정밀하게 서기 (0049의 운용 규칙, 0050의 4): 관절 이동으로 끝 자세의 J1 ~ J5를 모두
+    /// [`precise::APPROACH_DEG`] 아래인 자리까지 가서 선 뒤, 거기서 곧게 다가간다 (같은 마지막 움직임). `speed`는
+    /// 관절 이동과 같다
+    Precise { goal: Goal, speed: f64 },
 }
 
 /// 맡길 일.
@@ -69,6 +74,12 @@ pub struct Planned {
     pub legs: Vec<Trajectory>,
     /// 끝 자세 [rad]
     pub end: [f64; 6],
+    /// 서는 자세 [rad]: 다리마다 끝 (정밀하게 서기는 다가가는 자리와 끝)
+    pub stops: Vec<[f64; 6]>,
+    /// 길을 관절 공간의 곧은 토막으로 나눈 자세 [rad]: 출발 자세부터 끝 자세까지. 이웃한 둘 사이를 곧게 보면 길을
+    /// 다 본다 (관절 이동은 다리 끝, 직선 이동은 관절이 [`LINE_CHECK_STEP`]만큼 갈 때마다). 로봇 모듈이 장면과
+    /// 견준다 (계획만 받기)
+    pub path: Vec<[f64; 6]>,
     /// 길에서 가장 가까웠던 것 (사람이 읽는 글). 부딪힘 검사를 하지 않았으면 그 말
     pub nearest: String,
 }
@@ -139,12 +150,10 @@ pub fn plan(context: &Context, job: &Job) -> Outcome {
     let mut blocked = Vec::new();
     for (index, legs) in job.routes.iter().enumerate() {
         match plan_route(context, &job.start, legs) {
-            Ok((trajectories, end, nearest)) => {
+            Ok(planned) => {
                 return Ok(Planned {
                     route: index,
-                    legs: trajectories,
-                    end,
-                    nearest,
+                    ..planned
                 });
             }
             Err(Refused::BadValue(why)) => return Err(Refused::BadValue(why)),
@@ -164,17 +173,15 @@ pub fn plan(context: &Context, job: &Job) -> Outcome {
     Err(Refused::Blocked(why))
 }
 
-/// 후보 하나: 다리마다 계획하고 길을 본다. 궤적, 끝 자세, 가장 가까웠던 것을 낸다.
-fn plan_route(
-    context: &Context,
-    start: &[f64; 6],
-    legs: &[Leg],
-) -> Result<(Vec<Trajectory>, [f64; 6], String), Refused> {
+/// 후보 하나: 다리마다 계획하고 길을 본다 (`route`는 0으로 둔다).
+fn plan_route(context: &Context, start: &[f64; 6], legs: &[Leg]) -> Result<Planned, Refused> {
     if legs.is_empty() {
         return Err(Refused::BadValue("다리가 없는 길이다".to_owned()));
     }
     let mut at = *start;
     let mut trajectories = Vec::new();
+    let mut stops = Vec::new();
+    let mut path = vec![*start];
     let mut closest: Option<(f32, String)> = None;
     for (index, leg) in legs.iter().enumerate() {
         let label = if legs.len() > 1 {
@@ -186,52 +193,58 @@ fn plan_route(
             Refused::BadValue(why) => Refused::BadValue(format!("{label}{why}")),
             Refused::Blocked(why) => Refused::Blocked(format!("{label}{why}")),
         };
-        let (trajectory, end) = plan_leg(context, &at, leg).map_err(prefix)?;
+        let planned = plan_leg(context, &at, leg).map_err(prefix)?;
+        let pieces = pieces(&planned, &at);
         if let Some(model) = &context.model {
-            let (distance, text) = check_leg(model, leg, &trajectory, &at, &end)
+            let (distance, text) = check_pieces(model, &pieces)
                 .map_err(Refused::Blocked)
                 .map_err(prefix)?;
             if closest.as_ref().is_none_or(|(known, _)| distance < *known) {
                 closest = Some((distance, text));
             }
         }
-        trajectories.push(trajectory);
-        at = end;
+        path.extend(pieces.iter().map(|piece| piece.1));
+        stops.extend(planned.via);
+        stops.push(planned.end);
+        trajectories.push(planned.trajectory);
+        at = planned.end;
     }
     let nearest = match (&context.model, closest) {
         (None, _) => "부딪힘 검사를 하지 않았다".to_owned(),
         (Some(_), Some((_, text))) => format!("가장 가까운 것은 {text}"),
         (Some(_), None) => "움직이지 않는다".to_owned(),
     };
-    Ok((trajectories, at, nearest))
+    Ok(Planned {
+        route: 0,
+        legs: trajectories,
+        end: at,
+        stops,
+        path,
+        nearest,
+    })
+}
+
+/// 다리 하나의 계획: 궤적, 끝 자세, 정밀하게 서기면 다가가는 자리 (거기서 선다).
+struct LegPlan {
+    kind: LegKind,
+    trajectory: Trajectory,
+    end: [f64; 6],
+    via: Option<[f64; 6]>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LegKind {
+    /// 관절 공간의 곧은 길 (정밀하게 서기는 곧은 길 둘)
+    Joint,
+    /// 관절 공간에서 휘는 길
+    Line,
 }
 
 /// 다리 하나의 궤적과 끝 자세.
-fn plan_leg(
-    context: &Context,
-    start: &[f64; 6],
-    leg: &Leg,
-) -> Result<(Trajectory, [f64; 6]), Refused> {
+fn plan_leg(context: &Context, start: &[f64; 6], leg: &Leg) -> Result<LegPlan, Refused> {
     match leg {
         Leg::Joint { goal, speed } => {
-            if !(speed.is_finite() && *speed > 0.0 && *speed <= 1.0) {
-                return Err(Refused::BadValue(format!(
-                    "관절 이동의 빠르기는 0보다 크고 1 이하다: {speed}"
-                )));
-            }
-            let target = match goal {
-                Goal::Joints(q) => {
-                    check_joints(context, q)?;
-                    *q
-                }
-                other => {
-                    let pose = flange_target(context, start, other)?;
-                    closest_solution(&context.kinematics, &pose, start, &context.limits)
-                        .ok_or_else(|| {
-                            Refused::Blocked("자세에 닿는 해가 관절 한계 안에 없다".to_owned())
-                        })?
-                }
-            };
+            let target = joint_target(context, start, goal, *speed)?;
             let trajectory = move_joints(
                 start,
                 &target,
@@ -239,7 +252,33 @@ fn plan_leg(
                 context.period,
             )
             .map_err(Refused::Blocked)?;
-            Ok((trajectory, target))
+            Ok(LegPlan {
+                kind: LegKind::Joint,
+                trajectory,
+                end: target,
+                via: None,
+            })
+        }
+        Leg::Precise { goal, speed } => {
+            let target = joint_target(context, start, goal, *speed)?;
+            let lower = context.limits.map(|(low, _)| low);
+            let via = precise::approach_point(&target, &lower).ok_or_else(|| {
+                Refused::Blocked(format!(
+                    "다가가는 자리(J1 ~ J5 −{}°)가 관절 한계 밖이다",
+                    precise::APPROACH_DEG
+                ))
+            })?;
+            let limits = context.motion.scaled(*speed);
+            let first =
+                move_joints(start, &via, &limits, context.period).map_err(Refused::Blocked)?;
+            let last =
+                move_joints(&via, &target, &limits, context.period).map_err(Refused::Blocked)?;
+            Ok(LegPlan {
+                kind: LegKind::Joint,
+                trajectory: join(first, last),
+                end: target,
+                via: Some(via),
+            })
         }
         Leg::Line { goal, speed } => {
             let tool = match speed {
@@ -271,9 +310,52 @@ fn plan_leg(
                 .ok_or_else(|| Refused::Blocked("직선 이동의 궤적이 비었다".to_owned()))?
                 .1;
             let end: [f64; 6] = std::array::from_fn(|k| last[k]);
-            Ok((trajectory, end))
+            Ok(LegPlan {
+                kind: LegKind::Line,
+                trajectory,
+                end,
+                via: None,
+            })
         }
     }
+}
+
+/// 관절 이동의 끝 자세: 관절 각은 한계를 보고, 끝점 자세는 앞 자세에 가장 가까운 IK 해로 푼다.
+fn joint_target(
+    context: &Context,
+    start: &[f64; 6],
+    goal: &Goal,
+    speed: f64,
+) -> Result<[f64; 6], Refused> {
+    if !(speed.is_finite() && speed > 0.0 && speed <= 1.0) {
+        return Err(Refused::BadValue(format!(
+            "관절 이동의 빠르기는 0보다 크고 1 이하다: {speed}"
+        )));
+    }
+    match goal {
+        Goal::Joints(q) => {
+            check_joints(context, q)?;
+            Ok(*q)
+        }
+        other => {
+            let pose = flange_target(context, start, other)?;
+            closest_solution(&context.kinematics, &pose, start, &context.limits)
+                .ok_or_else(|| Refused::Blocked("자세에 닿는 해가 관절 한계 안에 없다".to_owned()))
+        }
+    }
+}
+
+/// 궤적 둘을 잇는다: 뒤 궤적의 시각을 앞 궤적의 끝 시각만큼 민다 (뒤의 첫 점은 앞의 끝 점과 같아 뺀다).
+fn join(first: Trajectory, last: Trajectory) -> Trajectory {
+    let offset = first.points.last().map_or(0.0, |(t, _)| *t);
+    let mut points = first.points;
+    points.extend(
+        last.points
+            .into_iter()
+            .skip(1)
+            .map(|(t, q)| (t + offset, q)),
+    );
+    Trajectory { points }
 }
 
 /// 관절 각 목표: 수이고 소프트 한계 안이다.
@@ -344,24 +426,37 @@ fn flange_target(context: &Context, start: &[f64; 6], goal: &Goal) -> Result<Pos
     }
 }
 
-/// 다리의 길을 부딪힘 검사로 본다: 가장 가까웠던 거리 [mm]와 그 글, 막히면 어디서 무엇과인지.
-fn check_leg(
-    model: &Model,
-    leg: &Leg,
-    trajectory: &Trajectory,
-    start: &[f64; 6],
-    end: &[f64; 6],
-) -> Result<(f32, String), String> {
-    // 곧은 토막마다 (시작, 끝, 길의 몫에서 시작, 끝)
-    let pieces: Vec<([f64; 6], [f64; 6], f64, f64)> = match leg {
-        Leg::Joint { .. } => vec![(*start, *end, 0.0, 1.0)],
-        Leg::Line { .. } => {
+/// 토막 하나: (시작, 끝, 다리의 몫에서 시작, 끝).
+type Piece = ([f64; 6], [f64; 6], f64, f64);
+
+/// 다리의 길을 관절 공간의 곧은 토막으로 나눈다.
+fn pieces(planned: &LegPlan, start: &[f64; 6]) -> Vec<Piece> {
+    let end = planned.end;
+    match (planned.kind, planned.via) {
+        (LegKind::Joint, None) => vec![(*start, end, 0.0, 1.0)],
+        (LegKind::Joint, Some(via)) => {
+            // 다가가는 자리까지와 거기서 끝까지 (몫은 가장 많이 간 관절의 각으로 나눈다)
+            let far = |a: &[f64; 6], b: &[f64; 6]| {
+                a.iter()
+                    .zip(b)
+                    .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
+            };
+            let (one, two) = (far(start, &via), far(&via, &end));
+            let split = if one + two > 0.0 {
+                one / (one + two)
+            } else {
+                0.5
+            };
+            vec![(*start, via, 0.0, split), (via, end, split, 1.0)]
+        }
+        (LegKind::Line, _) => {
             // 궤적의 점을 따라가며 관절이 LINE_CHECK_STEP만큼 움직일 때마다 끊는다
-            let last = trajectory.points.len().saturating_sub(1).max(1);
+            let points = &planned.trajectory.points;
+            let last = points.len().saturating_sub(1).max(1);
             let mut cuts = Vec::new();
             let mut from = *start;
             let mut from_index = 0;
-            for (index, (_, q)) in trajectory.points.iter().enumerate().skip(1) {
+            for (index, (_, q)) in points.iter().enumerate().skip(1) {
                 let here: [f64; 6] = std::array::from_fn(|k| q[k]);
                 let moved = here
                     .iter()
@@ -375,13 +470,17 @@ fn check_leg(
                 }
             }
             if cuts.is_empty() {
-                cuts.push((*start, *end, 0.0, 1.0));
+                cuts.push((*start, end, 0.0, 1.0));
             }
             cuts
         }
-    };
+    }
+}
+
+/// 토막들을 부딪힘 검사로 본다: 가장 가까웠던 거리 [mm]와 그 글, 막히면 어디서 무엇과인지.
+fn check_pieces(model: &Model, pieces: &[Piece]) -> Result<(f32, String), String> {
     let mut closest: Option<crate::collision::Nearest> = None;
-    for (from, to, begin, finish) in &pieces {
+    for (from, to, begin, finish) in pieces {
         match model.check_move(from, to) {
             Ok(report) => {
                 if closest.is_none_or(|c| report.nearest.distance < c.distance) {
