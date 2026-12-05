@@ -43,13 +43,14 @@ import json
 import math
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from horibot_design import scene as sc
-from horibot_design.parts.shapes import box
+from horibot_design.parts.shapes import box, solid
 from horibot_design.robot import Robot, link_poses
 from horibot_design.studies import cameras as cm
 from horibot_design.studies import jenga as jg
@@ -67,6 +68,44 @@ DISTANCES = (0.30, 0.375, 0.45)
 # 보드: 7 × 5칸, 칸 25 mm, 마커 18 mm, DICT_4X4_50, 포맥스 5T에 무광 유포지 (hardware.md)
 BOARD = {"cols": 7, "rows": 5, "square_m": 0.025, "marker_m": 0.018, "dictionary": "DICT_4X4_50"}
 BOARD_TOP = 0.005  # 책상에서 보드 윗면 [m] (포맥스 5T, 캘리퍼스로 4.91 mm)
+
+
+@dataclass(frozen=True, eq=False)
+class Placement:
+    """보드를 놓은 자리: 무늬 가운데 [m]와 보드 좌표의 축 (행렬의 열이 칸 열 x, 칸 행 y, 보드 속 z. 무늬는 -z 쪽을
+    본다, board_in_base), 장면 이름과 파일 이름, 같이 놓는 받침 상자들 (이름, 가운데 [mm], 크기 [mm], 상자 좌표의 축:
+    행렬의 열이 상자의 x, y, z)."""
+
+    name: str
+    center: tuple[float, float, float]
+    axes: tuple[tuple[float, float, float], ...]
+    scene: str
+    stands: tuple[
+        tuple[str, tuple[float, ...], tuple[float, ...], tuple[tuple[float, ...], ...]], ...
+    ] = ()
+    margin: float | None = None  # 길이 보드와 받침을 비킬 거리 [mm]. None이면 MARGIN
+
+    def scene_margin(self) -> float:
+        return MARGIN if self.margin is None else self.margin
+
+    def rotation(self) -> np.ndarray:
+        return np.asarray(self.axes, dtype=np.float64)
+
+    def outward(self) -> np.ndarray:
+        """무늬가 보는 쪽 (보드 밖)."""
+        return -self.rotation()[:, 2]
+
+    def scene_file(self) -> Path:
+        return REPO_ROOT / "build" / "scenes" / f"{self.scene}.json"
+
+
+# 셋째·넷째 판과 확인 판의 보드: 책상에 누웠고 긴 쪽(7칸)이 책상 앞뒤(x)를 따른다 (cameras.board_corners_on_desk와 같다)
+FLAT = Placement(
+    "손목 D405 캘리브레이션 (보드)",
+    (cm.CAL_BOARD[0], cm.CAL_BOARD[1], BOARD_TOP),
+    ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0)),
+    "calibration",
+)
 # D405 컬러 1280×720 (0039: 1280×720 5장 모드)의 렌즈 값: hori2의 카메라가 낸 공장 값 (2026-12-02 기록의 meta.json).
 # 왜곡 계수는 OpenCV의 것과 같은 뜻이다 (k1, k2, p1, p2, k3: hori2의 librealsense로 확인, 2026-12-02)
 IMAGE = (1280, 720)
@@ -141,18 +180,17 @@ def views(distances: tuple[float, ...]) -> list[tuple[str, np.ndarray]]:
     return out
 
 
-def board_in_base() -> np.ndarray:
+def board_in_base(placement: Placement = FLAT) -> np.ndarray:
     """베이스 좌표에서 본 보드 좌표 (4 × 4, m). ChArUco 보드의 축은 x가 칸 열, y가 칸 행, z가 보드 속이다:
-    책상에 누운 보드를 위에서 보면 z가 아래를 본다. 긴 쪽(7칸)을 책상 앞뒤(x)를 따라 둔다 (BOARD_OUTER,
-    cameras.board_corners_on_desk와 같다). 가짜 사진만 이 값을 쓴다: 풀이는 사진에서 처음 값을 낸다."""
+    책상에 누운 보드를 위에서 보면 z가 아래를 본다 (FLAT). 가짜 사진과 찍을 자세 고르기만 이 값을 쓴다: 풀이는
+    사진에서 처음 값을 낸다."""
     s = BOARD["square_m"]
-    x_b = np.array([1.0, 0.0, 0.0])
-    y_b = np.array([0.0, -1.0, 0.0])
-    z_b = np.cross(x_b, y_b)
-    center = np.array([*cm.CAL_BOARD, BOARD_TOP])
+    R = placement.rotation()
+    x_b, y_b = R[:, 0], R[:, 1]
+    center = np.asarray(placement.center, dtype=np.float64)
     origin = center - x_b * BOARD["cols"] * s / 2 - y_b * BOARD["rows"] * s / 2
     T = np.eye(4)
-    T[:3, :3] = np.column_stack([x_b, y_b, z_b])
+    T[:3, :3] = np.column_stack([x_b, y_b, np.cross(x_b, y_b)])
     T[:3, 3] = origin
     return T
 
@@ -179,11 +217,11 @@ def lens_matrix() -> np.ndarray:
     return np.array([[LENS["fx"], 0.0, LENS["cx"]], [0.0, LENS["fy"], LENS["cy"]], [0.0, 0.0, 1.0]])
 
 
-def board_points() -> tuple[np.ndarray, np.ndarray]:
+def board_points(placement: Placement = FLAT) -> tuple[np.ndarray, np.ndarray]:
     """베이스 좌표에서 본 보드 무늬의 네 귀 (4, 3)와 칸 모서리 (24, 3) [m]. 칸 모서리의 차례는 OpenCV의 번호다."""
     s = BOARD["square_m"]
     cols, rows = BOARD["cols"], BOARD["rows"]
-    T = board_in_base()
+    T = board_in_base(placement)
     outer = np.array([(x * s, y * s, 0.0) for x, y in ((0, 0), (cols, 0), (cols, rows), (0, rows))])
     inner = np.array(
         [((j + 1) * s, (r + 1) * s, 0.0) for r in range(rows - 1) for j in range(cols - 1)]
@@ -432,11 +470,30 @@ def sweep_steps(sweep: dict[str, Any]) -> list[tuple[np.ndarray, str | None]]:
     return out
 
 
-def board_shape() -> Compound:
-    """책상에 놓은 보드 (베이스 좌표, mm): plan()의 보드 가운데와 윗면 높이."""
-    cx, cy = (v * 1e3 for v in cm.CAL_BOARD)
-    hx, hy = BOARD_OUTER[0] / 2, BOARD_OUTER[1] / 2
-    return box(cx - hx, cx + hx, cy - hy, cy + hy, 0.0, BOARD_TOP * 1e3)
+def board_shape(placement: Placement = FLAT) -> Compound:
+    """놓은 보드 (베이스 좌표, mm): 바깥 BOARD_OUTER, 두께는 무늬 면에서 보드 속으로 BOARD_TOP. 누운 보드(FLAT)는
+    plan()의 보드 가운데와 윗면 높이다."""
+    if placement is FLAT:
+        cx, cy = (v * 1e3 for v in cm.CAL_BOARD)
+        hx, hy = BOARD_OUTER[0] / 2, BOARD_OUTER[1] / 2
+        return box(cx - hx, cx + hx, cy - hy, cy + hy, 0.0, BOARD_TOP * 1e3)
+    R = placement.rotation()
+    thick = BOARD_TOP * 1e3
+    center = np.asarray(placement.center, dtype=np.float64) * 1e3 + R[:, 2] * thick / 2
+    return oriented_box(center, (BOARD_OUTER[0], BOARD_OUTER[1], thick), R)
+
+
+def oriented_box(center: np.ndarray, size: tuple[float, ...], axes: np.ndarray) -> Compound:
+    """가운데 [mm], 크기 (x, y, z) [mm], 상자 좌표의 축(행렬의 열이 x, y, z)으로 놓은 상자 (베이스 좌표, mm)."""
+    from build123d import Location, Plane
+
+    sx, sy, sz = (float(v) / 2 for v in size)
+    plane = Plane(
+        origin=tuple(float(v) for v in center),
+        x_dir=tuple(float(v) for v in axes[:, 0]),
+        z_dir=tuple(float(v) for v in axes[:, 2]),
+    )
+    return solid(box(-sx, sx, -sy, sy, -sz, sz).moved(Location(plane)))
 
 
 def tour(poses: list[tuple[str, np.ndarray]], start: np.ndarray) -> list[tuple[str, np.ndarray]]:
@@ -486,11 +543,13 @@ def _cargo(*args: str) -> int:
     return subprocess.run(["cargo", *args], cwd=REPO_ROOT, check=False).returncode
 
 
-def _robot_module(command: str, queries_file: Path, out: Path) -> int:
+def _robot_module(
+    command: str, queries_file: Path, out: Path, scene_file: Path = SCENE_FILE
+) -> int:
     """로봇 모듈의 path나 check를 장면과 로봇 모델 파일로 돌린다 (손가락은 어느 폭이든). 끝 코드 2는 돌리지 못한 것."""
     code = _cargo(
         *("run", "-q", "--release", "-p", "horibot-robot-module", "--", command),
-        *("--model", str(MODEL_FILE), "--scene", str(SCENE_FILE)),
+        *("--model", str(MODEL_FILE), "--scene", str(scene_file)),
         *("--fingers", "swept", "--queries", str(queries_file), "--out", str(out)),
     )
     if code == 2:
@@ -498,13 +557,16 @@ def _robot_module(command: str, queries_file: Path, out: Path) -> int:
     return code
 
 
-def prepare() -> None:
-    """로봇 모델 파일(컨트롤러가 레포의 로봇 설정과 설치 설정으로 쓴다)과 장면(보드)을 쓴다."""
+def prepare(placement: Placement = FLAT) -> None:
+    """로봇 모델 파일(컨트롤러가 레포의 로봇 설정과 설치 설정으로 쓴다)과 장면(보드와 받침)을 쓴다."""
     if _cargo("run", "-q", "-p", "horibot-controller", "--", "model", "--out", str(MODEL_FILE)):
         raise RuntimeError("로봇 모델 파일을 쓰지 못했다")
-    sc.write(
-        SCENE_FILE, "손목 D405 캘리브레이션 (보드)", [sc.SceneObject("보드", board_shape(), MARGIN)]
-    )
+    margin = placement.scene_margin()
+    objects = [sc.SceneObject("보드", board_shape(placement), margin)]
+    for name, center, size, axes in placement.stands:
+        shape = oriented_box(np.asarray(center), size, np.asarray(axes, dtype=np.float64))
+        objects.append(sc.SceneObject(name, shape, margin))
+    sc.write(placement.scene_file(), placement.name, objects)
 
 
 def blocked(body: dict) -> dict[str, str]:

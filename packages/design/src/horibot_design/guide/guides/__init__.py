@@ -5,14 +5,16 @@
 기록에 있다). 팔 조립이 끝나 남은 안내를 모두 뺐다 (2026-12-03). 첫 관절부터 손목 잇기, D405 선 묶기, 팔 출력까지의
 모듈은 남긴다: 다음 안내(D405 받침 달기 등)가 손목 장면과 부품을 이어 쓰고, 사이트 시험(tests/test_guide.py)이 이
 안내들로 사이트 만들기를 본다. 조립 안내가 쓰지 않는 단순한 출력(젠가 블록 등)은 사이트에 출력 안내를 두지 않는다.
+D405 받침 바꾸기도 끝나 뺐다 (2026-12-03에 달았다). 모듈은 세운 보드 자리가 쉬는 자세의 팔을 이어 쓴다. 안내마다 같은
+부품도 형상 파일이 따로 생겨(꼭짓점 반올림이 조금 달라 해시가 다르다) 둘을 같이 두면 한 판의 파일 수 한도(511개)를 넘었다.
 """
 
 from __future__ import annotations
 
-from horibot_design.guide.guides import d405_mount
+from horibot_design.guide.guides import stand_board
 from horibot_design.guide.model import Guide, PrintGuide
 
-ALL: tuple[Guide | PrintGuide, ...] = (d405_mount.GUIDE,)
+ALL: tuple[Guide | PrintGuide, ...] = (stand_board.GUIDE,)
 
 # 목록에 있는 안내에 남은, 알고 있는 검사 결과: (안내 id, 단계 id) → 까닭. guide check가 알리기만 하고 막지 않는다.
 # 안내를 실제로 한 대로 고치거나 목록에서 빼면 지운다.

@@ -42,7 +42,7 @@ import json
 import math
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
 import mujoco
@@ -211,6 +211,12 @@ def tower_prims(
                 _block_box(b, t, f"tower_block{i:+d}", k, i)
     if stub is not None:
         _block_box(b, t, "tower_stub", stub[0], stub[1], stub[2])
+    room(b)
+    return b.prims
+
+
+def room(b: pk.Builder) -> None:
+    """책상 여유와 벽: 탑이나 다른 물체를 둔 장면에 같이 넣는다."""
     # 책상 여유: 책상 면 위 1 mm까지의 판. 장면의 닿음 여유 2 mm와 더해 팔이 책상에서 DESK_GAP 안으로 오면 걸린다
     b.box(
         0,
@@ -231,7 +237,6 @@ def tower_prims(
         mass=0.0,
         group="벽",
     )
-    return b.prims
 
 
 def scene_of(h: uc.Hori, fixed: list[pk.Prim]) -> pk.Scene:
@@ -661,7 +666,15 @@ FOV_HALF = (
 )  # 카메라의 가로, 세로 시야의 절반 (84° × 58°, 대당 ±3°)
 VIEW_RANGE = (0.08, 0.30)  # 렌즈에서 보는 점까지 [m]: 848×480의 가장 가까운 거리 7 cm에 여유
 VIEW_INCIDENCE = 65 * DEG  # 보는 면의 법선과 시선 사이 각의 상한
-AXIS_CROSS = 35.0  # 광축이 도구 축과 만나는 곳: 도구 끝점보다 이만큼 앞 (렌즈가 축에서 49.3 mm, 20° 기울임) [mm]
+# 렌즈 면 가운데가 도구 끝점보다 도구 축을 따라 뒤에 있는 거리 [mm] (parts/camera_mount.py의 받침, 그리퍼의 도구 끝점 높이)
+LENS_BEHIND_TCP = gp.H_TCP - cmt.LENS_AHEAD
+# 광축이 도구 축과 만나는 곳: 도구 끝점보다 이만큼 앞 [mm]. 2026-12-03 받침(렌즈가 축에서 74 mm, 20° 기울임)에서 약
+# 127 mm다 (옛 받침은 35 mm)
+AXIS_CROSS = cmt.LENS_AHEAD + cmt.LENS_R / math.tan(math.radians(cmt.TILT)) - gp.H_TCP
+# 렌즈에서 보는 점까지 도구 축을 따라 [mm]: 이 차례로 찾는다. 렌즈와 보는 점 사이는 15 ~ 23 cm로 옛 받침에서 찾던 거리
+# (15 ~ 19 cm)와 비슷하고, 보는 점은 화면 가운데에서 10° 안쪽이다 (광축은 렌즈에서 도구 축을 따라 약 203 mm에서 축과
+# 만난다)
+VIEW_DEPTHS = (170.0, 130.0, 220.0)
 
 
 def camera_pose(h: uc.Hori, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -801,28 +814,39 @@ def look(
 ) -> tuple[np.ndarray, float, float] | None:
     """면 위의 점을 D405로 보는 자세 하나: (관절 각, 거리, 시선 각). 손가락은 다 벌려 둔다.
 
-    도구 축을 면 쪽으로 두고, 광축이 도구 축과 만나는 곳(도구 끝점보다 AXIS_CROSS 앞)을 그 점 가까이에 둔다.
+    도구 축을 면 쪽으로 두고, 렌즈에서 그 점까지 도구 축을 따라 VIEW_DEPTHS만큼 떨어진다.
     near를 주면 보는 자세 가운데 J1 ~ J5가 near와 가장 가까운 것을 고르고, 없으면 시선이 면에 가장 곧은 것을 고른다."""
     best: tuple[float, np.ndarray, float, float] | None = None
+    for group in look_all(h, scene, point, normal):
+        for q, dist, inc in group:
+            cost = inc if near is None else float(np.abs(q[:5] - near[:5]).max())
+            if best is None or cost < best[0]:
+                best = (cost, q, dist, inc)
+        if near is None and best is not None and best[0] < 30 * DEG:
+            return best[1:]
+    return None if best is None else best[1:]
+
+
+def look_all(
+    h: uc.Hori, scene: pk.Scene, point: np.ndarray, normal: np.ndarray
+) -> Iterator[list[tuple[np.ndarray, float, float]]]:
+    """면 위의 점을 D405로 보는 자세들 ([`look`]의 후보): 도구 축 방향과 보는 거리마다 찾은 (관절 각, 거리, 시선 각)의
+    묶음."""
     for a in _directions(normal):
         helper = np.array([0.0, 0.0, 1.0]) if abs(a[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
         u = np.cross(helper, a)
         u /= np.linalg.norm(u)
         w = np.cross(a, u)
-        for back in (60.0, 20.0, 110.0):
-            tcp = np.asarray(point, float) - a * (AXIS_CROSS + back)
+        for depth in VIEW_DEPTHS:
+            tcp = np.asarray(point, float) - a * (depth - LENS_BEHIND_TCP)
+            group = []
             for k in range(4):
                 x_t = u * math.cos(k * 45 * DEG) + w * math.sin(k * 45 * DEG)
                 for q in free(h, scene, flange_pose(tcp, x_t, a, (0.0, gp.H_TCP, 0.0))):
                     seen = sees(h, scene, q, point, normal)
-                    if seen is None:
-                        continue
-                    cost = seen[1] if near is None else float(np.abs(q[:5] - near[:5]).max())
-                    if best is None or cost < best[0]:
-                        best = (cost, q, *seen)
-            if near is None and best is not None and best[0] < 30 * DEG:
-                return best[1:]
-    return None if best is None else best[1:]
+                    if seen is not None:
+                        group.append((q, *seen))
+            yield group
 
 
 def view_targets(t: Tower, layers: int = LAYERS) -> dict[str, tuple[np.ndarray, np.ndarray]]:

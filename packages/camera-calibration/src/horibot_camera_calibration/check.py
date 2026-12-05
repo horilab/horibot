@@ -8,7 +8,11 @@
 4. 이 판의 사진만으로 보드 자리를 다시 풀고 견준다. 보드를 옮겼어도 모형이 자세마다 같은 보드를 보는지 본다.
 5. 화소 어긋남을 보드 자리의 mm로 바꾼다 (모서리마다 어긋남 × 깊이 ÷ 초점 거리). 판정 기준은 LIMIT_MM (0049의 4).
 
+세운 보드 판(--standing, 젠가 탑 자리에 받침대로 세운 보드)에는 셋째·넷째 판의 보드 자리가 없다: 3을 건너뛰고, 4는 첫
+사진에서 PnP로 낸 보드 자리에서 풀기 시작한다.
+
     uv run python -m horibot_camera_calibration.check <실행 기록 폴더> <D405 기록 폴더> [--model build/robot-model.json]
+        [--standing]
 
 로봇 모델 파일은 먼저 쓴다: cargo run -p horibot-controller -- model --out build/robot-model.json
 """
@@ -122,9 +126,14 @@ def segment_of(note: str) -> str:
 
 
 def analyse(
-    run: RunRecord, camera: CameraRecord, model: RobotModel, reference: dict[str, Any]
+    run: RunRecord,
+    camera: CameraRecord,
+    model: RobotModel,
+    reference: dict[str, Any],
+    standing: bool = False,
 ) -> dict[str, Any]:
-    """기록을 보고 사람이 읽을 줄을 찍는다. 결과를 돌려준다."""
+    """기록을 보고 사람이 읽을 줄을 찍는다. 결과를 돌려준다. standing이면 셋째·넷째 판의 보드 자리와 견주지 않고, 첫
+    사진의 보드 자리에서 풀기 시작한다."""
     correction = Correction.from_model(model)
     if correction is None:
         raise SystemExit(
@@ -137,6 +146,7 @@ def analyse(
     all_holds = holds(run, camera)
     print(f"## 확인 판: 실행 {run.folder.name}, D405 {camera.folder.name}")
     seen: list[Seen] = []
+    Z_start = None if standing else Z_ref
     for h in all_holds:
         if not h.note.startswith(BOARD_NOTE) or h.window is None:
             continue
@@ -145,18 +155,24 @@ def analyse(
             why = "서 있던 장 없음" if not h.frames else "보드를 못 찾음"
             print(f"  - 못 씀: {h.note} ({why})")
             continue
-        seen.append(
-            Seen(h.note, bv.view.ids, bv.view.pixels, correction.actual(bv.view.q), bv.jitter_px)
-        )
+        q = correction.actual(bv.view.q)
+        seen.append(Seen(h.note, bv.view.ids, bv.view.pixels, q, bv.jitter_px))
+        if Z_start is None:
+            T = board_pose(bv.view, BOARD, K)
+            if T is not None:
+                Z_start = model.link5(q) @ X @ T
     out: dict[str, Any] = {
         "run": run.folder.name,
         "camera": camera.folder.name,
         "limit_mm": LIMIT_MM,
+        "standing": standing,
     }
-    if len(seen) < 3:
+    if len(seen) < 3 or Z_start is None:
         print(f"- 쓸 보드 사진이 {len(seen)}장이라 판정하지 않는다 (3장은 있어야 한다)")
         return out
-    Z_fit = refit_board(model, X, seen, K, Z_ref)
+    if standing:
+        return analyse_standing(model, X, K, seen, Z_start, out)
+    Z_fit = refit_board(model, X, seen, K, Z_start)
     moved_mm, moved_deg = difference(Z_ref, Z_fit)
     rows = []
     for s in seen:
@@ -236,6 +252,62 @@ def analyse(
     return out
 
 
+def analyse_standing(
+    model: RobotModel, X: Mat, K: Mat, seen: list[Seen], Z_start: Mat, out: dict[str, Any]
+) -> dict[str, Any]:
+    """세운 보드 판의 판정: 이 판의 사진만으로 보드 자리를 풀고, 그 자리로 사진마다의 어긋남을 본다 (모형이 자세마다
+    같은 보드를 같은 자리로 보는가). 푼 보드 자리도 알린다 (받침대를 둔 자리와 견준다)."""
+    Z_fit = refit_board(model, X, seen, K, Z_start)
+    rows = []
+    for s in seen:
+        fit_px, fit_mm = miss(model, X, Z_fit, s, K)
+        rows.append(
+            {
+                "note": s.note,
+                "corners": len(s.ids),
+                "jitter_px": s.jitter_px,
+                "refit_px": fit_px,
+                "refit_mm": fit_mm,
+            }
+        )
+    corners = BOARD.corners()
+    center = Z_fit[:3, :3] @ corners.mean(axis=0) + Z_fit[:3, 3]
+    n = -Z_fit[:3, 2]
+    facing = math.degrees(math.atan2(float(n[1]), float(n[0])))
+    tilt = math.degrees(math.asin(max(-1.0, min(1.0, float(n[2])))))
+    moved_mm, moved_deg = difference(Z_start, Z_fit)
+    print(
+        f"- 보드 사진 {len(seen)}장. 다시 푼 보드: 무늬 가운데 ({center[0] * 1e3:.1f}, {center[1] * 1e3:.1f}, "
+        f"{center[2] * 1e3:.1f}) mm, 무늬가 보는 방위 {facing:.1f}°, 하늘 쪽으로 젖힘 {tilt:+.1f}° "
+        f"(첫 사진의 PnP에서 {moved_mm:.1f} mm, {moved_deg:.2f}° 옮겼다)"
+    )
+    worst = sorted(rows, key=lambda r: -r["refit_mm"])[:3]
+    print(
+        "- 어긋남이 큰 사진: "
+        + ", ".join(
+            f"{r['note']} {r['refit_mm']:.2f} mm ({r['refit_px']:.2f}화소, 모서리 {r['corners']}개)"
+            for r in worst
+        )
+    )
+    fit_all = overall_mm(model, X, Z_fit, seen, K)
+    fit_p90 = float(np.percentile([r["refit_mm"] for r in rows], 90))
+    print(
+        f"- 판정 (모든 모서리의 RMS, 기준 {LIMIT_MM:g} mm): 다시 푼 자리로 {fit_all:.2f} mm "
+        f"({'지남' if fit_all <= LIMIT_MM else '넘음'}, 사진의 90%가 {fit_p90:.2f} mm 안)"
+    )
+    out.update(
+        {
+            "refit_rms_mm": fit_all,
+            "board_refit": Z_fit.tolist(),
+            "board_center_mm": (center * 1e3).tolist(),
+            "board_facing_deg": facing,
+            "board_tilt_deg": tilt,
+            "photos": rows,
+        }
+    )
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     parser = argparse.ArgumentParser(description="손목 D405 캘리브레이션 확인 판의 분석")
@@ -247,6 +319,11 @@ def main(argv: list[str] | None = None) -> int:
         "--model", type=Path, default=MODEL, help="로봇 모델 파일 (관절 각 보정이 실린 것)"
     )
     parser.add_argument("--reference", type=Path, default=REFERENCE, help="손-눈과 보드 자리")
+    parser.add_argument(
+        "--standing",
+        action="store_true",
+        help="세운 보드 판: 셋째·넷째 판의 보드 자리와 견주지 않고 첫 사진의 보드 자리에서 풀기 시작한다",
+    )
     args = parser.parse_args(argv)
     reference = json.loads(args.reference.read_text(encoding="utf-8"))
     out = analyse(
@@ -254,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
         CameraRecord.load(args.camera),
         RobotModel.load(args.model),
         reference,
+        args.standing,
     )
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"check-{args.run.name}.json"
