@@ -50,8 +50,8 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use horibot_api::{
     API_VERSION, Answer, Backend, CameraInfo, Client, ClientKind, Enable, Envelope, Event,
-    FromController, Geometry, GripperState, Heat, HeatState, Hello, JogFrame, JogKind, JogMode,
-    JogSpeed, JogStatus as ApiJog, Limits, Near as ApiNear, Pose as ApiPose, ReasonKind,
+    FromController, Geometry, GripperState, Heat, HeatState, HeldGrip, Hello, JogFrame, JogKind,
+    JogMode, JogSpeed, JogStatus as ApiJog, Limits, Near as ApiNear, Pose as ApiPose, ReasonKind,
     RecordsStatus, Reply, ReplyCode, State, StepSize, Subscribe, ToController, compatible,
 };
 use tokio::sync::{mpsc as tmpsc, watch};
@@ -1537,8 +1537,10 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
             grip: gripper.grip,
             load_percent: gripper_servo.map(|(_, s)| percent(s.load)),
             temp_c: gripper_servo.and_then(|(id, _)| judged(id)),
-            // 잡은 쪽은 0050의 만드는 순서 3(벌려 잡기)에서 채운다
-            held: None,
+            held: gripper.held.as_ref().map(|held| HeldGrip {
+                outward: held.outward,
+                width_mm: round(held.width_mm, 1e-3),
+            }),
         }),
         jog: ApiJog {
             input: view.jog_input,

@@ -146,7 +146,7 @@ pub enum Finished {
 /// 이 이벤트가 그 명령의 끝이면 끝난 모양.
 pub fn end_of(event: &Event, command: CommandRef) -> Option<Finished> {
     match event {
-        Event::Done { command: c } if *c == command => Some(Finished::Done),
+        Event::Done { command: c, .. } if *c == command => Some(Finished::Done),
         Event::GripperDone {
             command: c,
             grasped,

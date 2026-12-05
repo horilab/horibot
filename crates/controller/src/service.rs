@@ -1085,7 +1085,9 @@ fn ending_of(activity: &Activity, events: &[Event]) -> Ending {
         Activity::Move { cmd: Some(cmd), .. } | Activity::Grip { cmd: Some(cmd), .. } => events
             .iter()
             .find_map(|event| match event {
-                Event::Done { command } | Event::GripperDone { command, .. } if command == cmd => {
+                Event::Done { command, .. } | Event::GripperDone { command, .. }
+                    if command == cmd =>
+                {
                     Some(Ending::Done)
                 }
                 Event::Failed { command, .. } if command == cmd => Some(Ending::Failed),

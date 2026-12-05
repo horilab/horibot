@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera::CameraInfo;
 use crate::common::{
-    Client, CommandRef, JogFrame, JogKind, JogMode, JogSpeed, Mode, NamedPose, Pose, StepSize,
-    TorqueBand,
+    Client, CommandRef, GuardTrip, JogFrame, JogKind, JogMode, JogSpeed, Mode, NamedPose, Pose,
+    StepSize, TorqueBand,
 };
 
 /// 컨트롤러가 보내는 메시지 종류와 내용.
@@ -618,6 +618,9 @@ pub enum Event {
     Done {
         /// 끝난 명령
         command: CommandRef,
+        /// 지킴이에 걸려 섰다 (지킴이 있는 직선, 0050의 9). 물러나기면 물러난 뒤에 온다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<GuardTrip>,
     },
     /// 그리퍼가 섰다
     #[schemars(title = "GripperDoneEvent")]

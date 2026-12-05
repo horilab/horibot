@@ -135,6 +135,8 @@ pub struct GripperSettings {
     pub speed: f64,
     /// 목표 폭에서 이만큼 안이면 닿은 것이고, 그 전에 막혀 부하가 오르면 잡은 것이다 [mm]
     pub grasp_tolerance: f64,
+    /// 쥔 것 풀기가 폭을 받지 않았을 때 잡은 폭에서 반대로 가는 거리 [mm] (0050의 8)
+    pub release: f64,
 }
 
 /// 실행 루프의 기준값 (docs/decisions/0032-run-loop.md). 재기 전의 값은 로봇 설정에 시험값이라고 적는다.
@@ -1035,6 +1037,7 @@ struct GripperFile {
     force_percent: f64,
     speed_mm_s: f64,
     grasp_tolerance_mm: f64,
+    release_mm: f64,
     zero_raw: Option<u16>,
     direction: Option<i8>,
     position_offset: Option<i32>,
@@ -1054,6 +1057,7 @@ impl GripperFile {
             ("max_width_mm", self.max_width_mm),
             ("speed_mm_s", self.speed_mm_s),
             ("grasp_tolerance_mm", self.grasp_tolerance_mm),
+            ("release_mm", self.release_mm),
         ] {
             if !(value.is_finite() && value > 0.0) {
                 problems.push(format!("gripper.{key}는 0보다 크다: {value}"));
@@ -1098,6 +1102,7 @@ impl GripperFile {
             max_width: self.max_width_mm,
             speed: self.speed_mm_s,
             grasp_tolerance: self.grasp_tolerance_mm,
+            release: self.release_mm,
         })
     }
 }
@@ -1376,6 +1381,7 @@ max_width_mm = 60
 force_percent = 15
 speed_mm_s = 20
 grasp_tolerance_mm = 1.0
+release_mm = 6
 zero_raw = 2048
 direction = 1
 position_offset = 0

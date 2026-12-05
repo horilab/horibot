@@ -36,10 +36,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use horibot_api::{
     Answer, Client, ClientKind, CommandRef, Enable, Event, FaultCause, Frame, Grip as ApiGrip,
-    GripperGrasp, GripperOpen, Jog, JogStep, Mode as ControlMode, Motion, MoveJoint, MoveLine,
-    NamedPose, PauseCause, Phase, Plan, PlanMotion, PoseList, PoseName, PoseSet, Reason,
-    ReasonKind, Reply, ReplyCode, RunPlan, Safety, SetMode, SetSpeed, StopCause, Target,
-    ToController, TorqueBand, WarningCause,
+    GripperGrasp, GripperOpen, GripperRelease, Guard, GuardCause, GuardThen, GuardTrip, HeldGrip,
+    Jog, JogStep, Mode as ControlMode, Motion, MoveJoint, MoveLine, NamedPose, PauseCause, Phase,
+    Plan, PlanMotion, PoseList, PoseName, PoseSet, Reason, ReasonKind, Reply, ReplyCode, RunPlan,
+    Safety, SetMode, SetSpeed, StopCause, Target, ToController, TorqueBand, WarningCause,
 };
 use horibot_servo::feetech::ServoBus;
 
@@ -57,7 +57,9 @@ use crate::motion::{Goal, Job, Leg, Outcome, Planned, Refused, Worker};
 use crate::plan::Planner;
 use crate::poses::{self, AppPose, AppPoses};
 use crate::record::{self, SERVO_FIELDS};
-use crate::runloop::{FaultKind, Grip, Mode as LoopMode, RunLoop, Trajectory};
+use crate::runloop::{
+    FaultKind, Grip, GuardHit, GuardSign, LineGuard, Mode as LoopMode, RunLoop, Trajectory,
+};
 use crate::settings::{GRIPPER_IDS, JOINT_NAMES, Settings};
 
 /// 꺼짐에서 서보를 읽는 간격 [s] (상태 화면에 자세와 온도를 보인다)
@@ -198,6 +200,10 @@ pub enum Activity {
         /// 가려는 폭 [mm]
         width: f64,
         grasp: bool,
+        /// 벌려 잡기 (0050의 8)
+        outward: bool,
+        /// 쥔 것 풀기 (0050의 8)
+        release: bool,
     },
     Jog,
     Wake,
@@ -228,6 +234,8 @@ pub struct GripperView {
     /// 가려는 폭 [mm]
     pub target: f64,
     pub grip: ApiGrip,
+    /// 잡고 있는 것 (0050의 8): 막혀 서 있을 때만 있다
+    pub held: Option<HeldGrip>,
 }
 
 /// 서보 버스를 쥔 모양.
@@ -242,6 +250,28 @@ enum Power<B: ServoBus> {
     Taken,
 }
 
+/// 그리퍼 명령이 바라는 끝 (0050의 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GripGoal {
+    /// 열기: 막힘 없이 그 폭에 닿는다
+    Open,
+    /// 잡기: 그 폭 전에 막혀 선다. `outward`면 넓히는 쪽(벌려 잡기)이다
+    Grasp { outward: bool },
+    /// 쥔 것 풀기: 막힘 없이 그 폭에 닿는다 (잡은 쪽의 반대)
+    Release,
+}
+
+/// 이동 하나에 붙는 몫 (지킴이 있는 직선, 0050의 9).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct MoveExtra {
+    /// 지킴이: 직선에만 있다
+    guard: Option<Guard>,
+    /// 지킴이에 걸려 물러나는 이동이다: 끝나면 이 까닭을 끝 이벤트에 싣는다
+    after: Option<GuardTrip>,
+    /// 줄에서 시작한 목표 [rad]: 지킴이에 걸린 거리와 물러날 쪽을 셀 때 쓴다
+    start: Option<[f64; 6]>,
+}
+
 /// 계획을 기다리는 명령.
 struct Pending {
     cmd: Option<CommandRef>,
@@ -249,10 +279,12 @@ struct Pending {
 }
 
 enum PendingItem {
-    Move(Leg),
+    /// 이동 하나: 다리와 그 몫 (지킴이, 물러나기)
+    Move(Leg, MoveExtra),
     Grip {
-        width: f64,
-        grasp: bool,
+        /// 갈 폭 [mm]. 쥔 것 풀기에서 없으면 시작할 때 잡은 폭에서 정한다
+        width: Option<f64>,
+        goal: GripGoal,
     },
     /// 계획만 받기: 다리들(경유 자세 묶음이면 여럿), 빠르기, 받은 손님의 연결 번호, 정밀하게 서기
     Plan {
@@ -262,10 +294,7 @@ enum PendingItem {
         precise: bool,
     },
     /// 계획 실행: 들고 있는 계획의 번호와 보낸 손님의 연결 번호
-    Run {
-        plan: u64,
-        session: Option<u64>,
-    },
+    Run { plan: u64, session: Option<u64> },
 }
 
 /// 계획만 받기로 세운 계획 (계획 실행을 기다린다).
@@ -298,10 +327,13 @@ enum Item {
         legs: VecDeque<Trajectory>,
         end: [f64; 6],
         speed: MoveSpeed,
+        /// 상자에 둔다: 그리퍼 명령보다 크게 커지지 않게 (clippy::large_enum_variant)
+        extra: Box<MoveExtra>,
     },
     Grip {
-        width: f64,
-        grasp: bool,
+        /// 갈 폭 [mm]: 쥔 것 풀기는 시작할 때 정해진다
+        width: Option<f64>,
+        goal: GripGoal,
     },
 }
 
@@ -497,6 +529,43 @@ fn same_client(a: &Client, b: &Client) -> bool {
 /// 받지 않는 까닭: 답의 갈래와 글.
 type Refusal = (ReplyCode, String);
 
+/// API의 지킴이를 실행 루프의 기준으로 바꾼다 (뒤처짐은 rad).
+fn line_guard(guard: &Guard) -> LineGuard {
+    LineGuard {
+        load_change: guard.load_change_percent,
+        lag: guard.lag_deg.map(f64::to_radians),
+    }
+}
+
+/// 지킴이의 값을 본다 (0050의 9): 기준이 하나 이상이고, 기준과 물러날 거리는 0보다 크다.
+fn check_guard(guard: &Guard) -> Result<(), String> {
+    let positive = |value: Option<f64>| value.is_none_or(|v| v.is_finite() && v > 0.0);
+    if guard.load_change_percent.is_none() && guard.lag_deg.is_none() {
+        return Err("지킴이에는 부하 바뀜이나 뒤처짐 기준이 하나 이상 있어야 한다".to_owned());
+    }
+    if !positive(guard.load_change_percent) || !positive(guard.lag_deg) {
+        return Err(format!("지킴이 기준은 0보다 크다: {guard:?}"));
+    }
+    if let GuardThen::Retreat { distance_mm } = guard.then
+        && !(distance_mm.is_finite() && distance_mm > 0.0)
+    {
+        return Err(format!("물러날 거리는 0보다 크다: {distance_mm} mm"));
+    }
+    Ok(())
+}
+
+/// 지킴이에 걸린 까닭의 글 (사람이 읽는다).
+fn trip_text(trip: &GuardTrip) -> String {
+    let (what, unit) = match trip.cause {
+        GuardCause::Load => ("부하 바뀜", "%"),
+        GuardCause::Lag => ("뒤처짐", "°"),
+    };
+    format!(
+        "J{} {what} {:.1}{unit}, 기준 {:.1}{unit}, {:.1} mm 간 자리",
+        trip.joint, trip.value, trip.limit, trip.traveled_mm
+    )
+}
+
 /// 일어나서 홈 자세로 가는 길 후보 (차례대로 본다): 곧게, 쉬는 자세 위를 거쳐, J2만 세워 선반에서 뜬 뒤. 설치 설정에
 /// 준비 자세가 있으면 `home`은 그 자세다.
 pub fn wake_routes(q: &[f64; 6], above: &[f64; 6], home: &[f64; 6]) -> Vec<Vec<Leg>> {
@@ -651,6 +720,8 @@ pub struct Arm<B: ServoBus> {
     next_plan: u64,
     /// 마지막으로 시킨 그리퍼 폭 [mm]
     grip_target: f64,
+    /// 마지막 그리퍼 명령이 넓히는 쪽이었다: 막혀 섰으면 벌려 잡은 것이다 (0050의 8)
+    grip_outward: bool,
     /// 응용 자세 (0050의 6)
     poses: AppPoses,
     procedure: Option<Procedure>,
@@ -750,6 +821,7 @@ impl<B: ServoBus> Arm<B> {
             plans: VecDeque::new(),
             next_plan: 0,
             grip_target: 0.0,
+            grip_outward: false,
             poses: parts.poses,
             procedure: None,
             pad: PadKeys::default(),
@@ -895,17 +967,27 @@ impl<B: ServoBus> Arm<B> {
             ToController::Shutdown => self.shutdown_by(&client, cmd),
             ToController::Recover => Some(self.recover_by(&client)),
             ToController::MoveJoint(MoveJoint { to, speed_percent }) => {
-                self.move_by(&client, cmd, to, speed_percent, false)
+                self.move_by(&client, cmd, to, speed_percent, false, None)
             }
-            ToController::MoveLine(MoveLine { to, speed_mm_s }) => {
-                self.move_by(&client, cmd, to, speed_mm_s, true)
-            }
+            ToController::MoveLine(MoveLine {
+                to,
+                speed_mm_s,
+                guard,
+            }) => self.move_by(&client, cmd, to, speed_mm_s, true, guard),
             ToController::GripperOpen(GripperOpen { width_mm, queued }) => {
                 let width = width_mm.unwrap_or_else(|| self.max_width());
-                self.grip_by(&client, cmd, width, false, queued)
+                self.grip_by(&client, cmd, Some(width), GripGoal::Open, queued)
             }
-            ToController::GripperGrasp(GripperGrasp { width_mm, queued }) => {
-                self.grip_by(&client, cmd, width_mm, true, queued)
+            ToController::GripperGrasp(GripperGrasp {
+                width_mm,
+                outward,
+                queued,
+            }) => {
+                let goal = GripGoal::Grasp { outward };
+                self.grip_by(&client, cmd, Some(width_mm), goal, queued)
+            }
+            ToController::GripperRelease(GripperRelease { width_mm, queued }) => {
+                self.grip_by(&client, cmd, width_mm, GripGoal::Release, queued)
             }
             ToController::Pause => Some(self.pause_by(&client)),
             ToController::Resume => Some(self.resume_by(&client)),
@@ -1085,12 +1167,14 @@ impl<B: ServoBus> Arm<B> {
             },
             Some(Running {
                 cmd,
-                item: Item::Grip { width, grasp },
+                item: Item::Grip { width, goal },
                 ..
             }) => Activity::Grip {
                 cmd: *cmd,
-                width: *width,
-                grasp: *grasp,
+                width: width.unwrap_or_default(),
+                grasp: matches!(goal, GripGoal::Grasp { .. }),
+                outward: matches!(goal, GripGoal::Grasp { outward: true }),
+                release: *goal == GripGoal::Release,
             },
             None => Activity::Idle,
         }
@@ -1152,6 +1236,13 @@ impl<B: ServoBus> Arm<B> {
                             Grip::Moving => ApiGrip::Moving,
                             Grip::Reached(_) => ApiGrip::Reached,
                             Grip::Grasped(_) => ApiGrip::Grasped,
+                        },
+                        held: match grip {
+                            Grip::Grasped(width_mm) => Some(HeldGrip {
+                                outward: self.grip_outward,
+                                width_mm,
+                            }),
+                            _ => None,
                         },
                     });
                 }
@@ -1810,6 +1901,7 @@ impl<B: ServoBus> Arm<B> {
         to: Target,
         speed: Option<f64>,
         line: bool,
+        guard: Option<Guard>,
     ) -> Option<Reply> {
         if let Err((code, why)) = self.accept_motion(client) {
             return Some(reply(code, why));
@@ -1830,6 +1922,11 @@ impl<B: ServoBus> Arm<B> {
             Ok(goal) => goal,
             Err(why) => return Some(reply(ReplyCode::BadValue, why)),
         };
+        if let Some(guard) = &guard
+            && let Err(why) = check_guard(guard)
+        {
+            return Some(reply(ReplyCode::BadValue, why));
+        }
         let leg = if line {
             if let Some(v) = speed
                 && !(v.is_finite() && v > 0.0)
@@ -1861,7 +1958,13 @@ impl<B: ServoBus> Arm<B> {
         self.clear_passing_reason();
         self.waiting.push_back(Pending {
             cmd,
-            item: PendingItem::Move(leg),
+            item: PendingItem::Move(
+                leg,
+                MoveExtra {
+                    guard,
+                    ..MoveExtra::default()
+                },
+            ),
         });
         self.pump_planning();
         None
@@ -2055,6 +2158,7 @@ impl<B: ServoBus> Arm<B> {
                 legs: stored.planned.legs.into(),
                 end: stored.planned.end,
                 speed: stored.speed,
+                extra: Box::default(),
             },
         });
         ok()
@@ -2168,18 +2272,19 @@ impl<B: ServoBus> Arm<B> {
         &mut self,
         client: &Client,
         cmd: Option<CommandRef>,
-        width: f64,
-        grasp: bool,
+        width: Option<f64>,
+        goal: GripGoal,
         queued: bool,
     ) -> Option<Reply> {
-        // 뜨겁고 보호 정지 중인 팔: 사람 쪽은 그리퍼를 열 수 있다 (쥔 물건을 놓고 쉬러 보낸다). 닫지는 않는다
+        // 뜨겁고 보호 정지 중인 팔: 사람 쪽은 그리퍼를 열거나 쥔 것을 풀 수 있다 (쥔 물건을 놓고 쉬러 보낸다). 잡지는
+        // 않는다
         let escape = self.hot_stop();
         let accepted = if !escape {
             self.accept_motion(client)
-        } else if grasp {
+        } else if matches!(goal, GripGoal::Grasp { .. }) {
             Err((
                 ReplyCode::BadState,
-                "뜨거워 선 팔은 그리퍼를 열기만 한다 (닫지 않는다)".to_owned(),
+                "뜨거워 선 팔은 그리퍼를 열거나 쥔 것을 풀기만 한다 (잡지 않는다)".to_owned(),
             ))
         } else if self.phase != Phase::Ready {
             Err((ReplyCode::BadState, "준비가 아니다".to_owned()))
@@ -2200,14 +2305,16 @@ impl<B: ServoBus> Arm<B> {
             return Some(reply(ReplyCode::BadState, "그리퍼가 없다"));
         }
         let max = self.max_width();
-        if !(width.is_finite() && (0.0..=max).contains(&width)) {
+        if let Some(width) = width
+            && !(width.is_finite() && (0.0..=max).contains(&width))
+        {
             return Some(reply(
                 ReplyCode::BadValue,
                 format!("그리퍼 폭은 0 ~ {max} mm다: {width}"),
             ));
         }
         if escape {
-            return Some(self.open_while_hot(width, queued));
+            return Some(self.grip_while_hot(width, goal, queued));
         }
         self.clear_passing_reason();
         if queued {
@@ -2219,7 +2326,7 @@ impl<B: ServoBus> Arm<B> {
             }
             self.waiting.push_back(Pending {
                 cmd,
-                item: PendingItem::Grip { width, grasp },
+                item: PendingItem::Grip { width, goal },
             });
             self.pump_planning();
             return None;
@@ -2235,17 +2342,17 @@ impl<B: ServoBus> Arm<B> {
                 "그리퍼가 다른 명령을 하는 중이다",
             ));
         }
-        let Power::On(run) = &mut self.power else {
-            return Some(reply(ReplyCode::BadState, "토크가 꺼져 있다"));
+        let width = match self.start_grip(width, goal) {
+            Ok(width) => width,
+            Err((code, why)) => return Some(reply(code, why)),
         };
-        if let Err(why) = run.grip(width) {
-            return Some(reply(ReplyCode::Failed, why));
-        }
-        self.grip_target = width;
         if self.running.is_none() {
             self.running = Some(Running {
                 cmd,
-                item: Item::Grip { width, grasp },
+                item: Item::Grip {
+                    width: Some(width),
+                    goal,
+                },
                 since: self.now,
             });
             Some(ok())
@@ -2258,22 +2365,96 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    /// 뜨겁고 보호 정지 중인 팔의 그리퍼를 연다 ([`Arm::grip_by`]가 조건을 본 뒤): 지금 폭보다 넓게, 바로만 연다
-    /// (줄은 보호 정지 동안 돌지 않는다). 도는 명령으로 두지 않아 끝 이벤트는 없다: 폭과 상태는 상태에 보인다.
-    fn open_while_hot(&mut self, width: f64, queued: bool) -> Reply {
+    /// 그리퍼 명령을 실행 루프에 넘긴다 (바로, 줄에서 시작할 때, 뜨거워 선 팔): 쥔 것 풀기는 폭을 정하고(주지
+    /// 않았으면 잡은 폭에서 로봇 설정의 풀기 거리만큼 반대로) 잡은 쪽의 반대인지 보며, 잡기는 가는 쪽이 명령과
+    /// 맞는지 본 뒤 움직인다. 넘긴 폭을 돌려준다.
+    fn start_grip(&mut self, width: Option<f64>, goal: GripGoal) -> Result<f64, Refusal> {
+        let held = self.held();
+        let max = self.max_width();
+        let release = self
+            .settings
+            .gripper
+            .as_ref()
+            .map_or(0.0, |gripper| gripper.release);
+        let Power::On(run) = &mut self.power else {
+            return Err((ReplyCode::BadState, "토크가 꺼져 있다".to_owned()));
+        };
+        let Some((now, _)) = run.gripper() else {
+            return Err((ReplyCode::BadState, "그리퍼가 없다".to_owned()));
+        };
+        let (width, outward) = match goal {
+            GripGoal::Open => {
+                let width = width.unwrap_or(max);
+                (width, width > now)
+            }
+            GripGoal::Grasp { outward } => {
+                let Some(width) = width else {
+                    return Err((ReplyCode::BadValue, "잡기에는 폭이 있어야 한다".to_owned()));
+                };
+                if outward && width <= now {
+                    return Err((
+                        ReplyCode::BadValue,
+                        format!("벌려 잡기는 지금 폭 {now:.1} mm보다 넓은 폭을 준다: {width} mm"),
+                    ));
+                }
+                if !outward && width >= now {
+                    return Err((
+                        ReplyCode::BadValue,
+                        format!("닫아 잡기는 지금 폭 {now:.1} mm보다 좁은 폭을 준다: {width} mm"),
+                    ));
+                }
+                (width, outward)
+            }
+            GripGoal::Release => {
+                let Some(held) = held else {
+                    return Err((
+                        ReplyCode::BadState,
+                        "잡은 것이 없다 (쥔 것 풀기는 잡은 뒤에 한다)".to_owned(),
+                    ));
+                };
+                let width = width.unwrap_or_else(|| {
+                    let away = if held.outward { -release } else { release };
+                    (held.width_mm + away).clamp(0.0, max)
+                });
+                let fits = if held.outward {
+                    width < held.width_mm
+                } else {
+                    width > held.width_mm
+                };
+                if !fits {
+                    let side = if held.outward { "벌려" } else { "닫아" };
+                    return Err((
+                        ReplyCode::BadValue,
+                        format!(
+                            "쥔 것 풀기는 잡은 쪽의 반대로 간다: {side} 잡은 폭 {:.1} mm에서 {width} mm는 맞지 않다",
+                            held.width_mm
+                        ),
+                    ));
+                }
+                (width, !held.outward)
+            }
+        };
+        run.grip(width).map_err(|why| (ReplyCode::Failed, why))?;
+        self.grip_target = width;
+        self.grip_outward = outward;
+        Ok(width)
+    }
+
+    /// 뜨겁고 보호 정지 중인 팔의 그리퍼를 열거나 쥔 것을 푼다 ([`Arm::grip_by`]가 조건을 본 뒤): 바로만 움직인다
+    /// (줄은 보호 정지 동안 돌지 않는다). 열기는 지금 폭보다 넓게만 간다. 도는 명령으로 두지 않아 끝 이벤트는 없다:
+    /// 폭과 상태는 상태에 보인다.
+    fn grip_while_hot(&mut self, width: Option<f64>, goal: GripGoal, queued: bool) -> Reply {
         if queued {
             return reply(
                 ReplyCode::BadState,
                 "뜨거워 선 팔의 그리퍼는 바로 연다 (줄에 세우지 않는다)",
             );
         }
-        let Power::On(run) = &mut self.power else {
-            return reply(ReplyCode::BadState, "토크가 꺼져 있다");
-        };
-        let Some((now, _)) = run.gripper() else {
-            return reply(ReplyCode::BadState, "그리퍼가 없다");
-        };
-        if width < now {
+        if goal == GripGoal::Open
+            && let Power::On(run) = &self.power
+            && let (Some(width), Some((now, _))) = (width, run.gripper())
+            && width < now
+        {
             return reply(
                 ReplyCode::BadState,
                 format!(
@@ -2281,14 +2462,31 @@ impl<B: ServoBus> Arm<B> {
                 ),
             );
         }
-        if let Err(why) = run.grip(width) {
-            return reply(ReplyCode::Failed, why);
+        match self.start_grip(width, goal) {
+            Ok(_) if goal == GripGoal::Release => reply(
+                ReplyCode::Ok,
+                "뜨거워 선 팔이 쥔 것을 풀었다 (끝 이벤트는 없다)",
+            ),
+            Ok(_) => reply(
+                ReplyCode::Ok,
+                "뜨거워 선 팔의 그리퍼를 열었다 (끝 이벤트는 없다)",
+            ),
+            Err((code, why)) => reply(code, why),
         }
-        self.grip_target = width;
-        reply(
-            ReplyCode::Ok,
-            "뜨거워 선 팔의 그리퍼를 열었다 (끝 이벤트는 없다)",
-        )
+    }
+
+    /// 잡고 있는 것 (0050의 8): 그리퍼가 막혀 서 있으면 마지막으로 간 쪽과 그 폭이다. 쥔 것 풀기는 그 반대로 간다.
+    fn held(&self) -> Option<HeldGrip> {
+        match &self.power {
+            Power::On(run) => match run.gripper() {
+                Some((_, Grip::Grasped(width_mm))) => Some(HeldGrip {
+                    outward: self.grip_outward,
+                    width_mm,
+                }),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn pause_by(&mut self, client: &Client) -> Reply {
@@ -2799,16 +2997,16 @@ impl<B: ServoBus> Arm<B> {
                 return;
             };
             match pending.item {
-                PendingItem::Grip { width, grasp } => {
+                PendingItem::Grip { width, goal } => {
                     if let Some(cmd) = pending.cmd {
                         self.answer(cmd, ok());
                     }
                     self.queue.push_back(Queued {
                         cmd: pending.cmd,
-                        item: Item::Grip { width, grasp },
+                        item: Item::Grip { width, goal },
                     });
                 }
-                PendingItem::Move(leg) => {
+                PendingItem::Move(leg, extra) => {
                     let start = self.plan_end.unwrap_or_else(|| self.current_target());
                     self.next_job += 1;
                     let id = self.next_job;
@@ -2827,7 +3025,7 @@ impl<B: ServoBus> Arm<B> {
                         id,
                         Pending {
                             cmd: pending.cmd,
-                            item: PendingItem::Move(leg),
+                            item: PendingItem::Move(leg, extra),
                         },
                     ));
                 }
@@ -2926,19 +3124,21 @@ impl<B: ServoBus> Arm<B> {
             }
             return;
         }
-        let speed = match &pending.item {
-            PendingItem::Move(Leg::Line { speed, .. }) => MoveSpeed::Line(*speed),
-            PendingItem::Move(Leg::Joint { speed, .. } | Leg::Precise { speed, .. }) => {
-                MoveSpeed::Joint(*speed)
+        // 지킴이에 걸려 물러나는 이동: 처음 명령을 받을 때 이미 답했다
+        let retreat = matches!(&pending.item, PendingItem::Move(_, extra) if extra.after.is_some());
+        let (speed, extra) = match pending.item {
+            PendingItem::Move(Leg::Line { speed, .. }, extra) => (MoveSpeed::Line(speed), extra),
+            PendingItem::Move(Leg::Joint { speed, .. } | Leg::Precise { speed, .. }, extra) => {
+                (MoveSpeed::Joint(speed), extra)
             }
             // 그리퍼 명령과 계획 실행은 계획하지 않는다 (pump_planning). 계획만 받기는 위에서 답했다
             PendingItem::Grip { .. } | PendingItem::Run { .. } | PendingItem::Plan { .. } => {
-                MoveSpeed::Joint(1.0)
+                (MoveSpeed::Joint(1.0), MoveExtra::default())
             }
         };
         match outcome {
             Ok(planned) => {
-                if let Some(cmd) = pending.cmd {
+                if !retreat && let Some(cmd) = pending.cmd {
                     self.answer(cmd, reply(ReplyCode::Ok, planned.nearest.clone()));
                 }
                 self.plan_end = Some(planned.end);
@@ -2948,8 +3148,23 @@ impl<B: ServoBus> Arm<B> {
                         legs: planned.legs.into(),
                         end: planned.end,
                         speed,
+                        extra: Box::new(extra),
                     },
                 });
+            }
+            Err(refused) if retreat => {
+                let why = match refused {
+                    Refused::BadValue(why) | Refused::Blocked(why) => why,
+                };
+                if let Some(command) = pending.cmd {
+                    let trip = extra.after.as_ref().map(trip_text).unwrap_or_default();
+                    self.event(Event::Failed {
+                        command,
+                        detail: format!(
+                            "지킴이에 걸려 섰는데({trip}) 물러나는 길을 찾지 못했다: {why}"
+                        ),
+                    });
+                }
             }
             Err(refused) => {
                 // 사람 쪽의 이동이 막혔으면 까닭 카드에도 보인다 (응용은 답으로 안다)
@@ -2984,20 +3199,42 @@ impl<B: ServoBus> Arm<B> {
         };
         // 도는 명령의 결과: 아직이면 없다. 끝났으면 낼 이벤트(번호가 없는 명령은 없다), 못 끝냈으면 까닭
         let mut result: Option<Result<Option<Event>, String>> = None;
+        // 지킴이에 걸려 섰다: 까닭, 이동의 몫, 끝 자세, 빠르기
+        let mut tripped: Option<(GuardHit, MoveExtra, [f64; 6], MoveSpeed)> = None;
         let paused = self.paused;
         if let Some(running) = &mut self.running {
             let cmd = running.cmd;
             match &mut running.item {
-                Item::Move { legs, .. } => {
-                    // 멈춤(허용이 놓임 포함)이면 다음 다리를 넣지 않는다. 다 갔으면 끝낸다
-                    if run.mode() == &LoopMode::Holding && (legs.is_empty() || !paused) {
-                        result = match legs.pop_front() {
-                            Some(next) => run.submit(next).err().map(Err),
-                            None => Some(Ok(cmd.map(|command| Event::Done { command }))),
-                        };
+                Item::Move {
+                    legs,
+                    end,
+                    speed,
+                    extra,
+                } => {
+                    if run.mode() == &LoopMode::Holding {
+                        if let Some(hit) = run.take_guard_hit() {
+                            tripped = Some((hit, (**extra).clone(), *end, *speed));
+                        } else if legs.is_empty() || !paused {
+                            // 멈춤(허용이 놓임 포함)이면 다음 다리를 넣지 않는다. 다 갔으면 끝낸다
+                            result = match legs.pop_front() {
+                                Some(next) => match run.submit(next) {
+                                    Ok(()) => extra
+                                        .guard
+                                        .as_ref()
+                                        .and_then(|guard| run.guard(line_guard(guard)).err())
+                                        .map(Err),
+                                    Err(why) => Some(Err(why)),
+                                },
+                                None => Some(Ok(cmd.map(|command| Event::Done {
+                                    command,
+                                    guard: extra.after.clone(),
+                                }))),
+                            };
+                        }
                     }
                 }
-                Item::Grip { grasp, .. } => {
+                Item::Grip { goal, .. } => {
+                    let goal = *goal;
                     let done = |grasped: bool, width_mm: f64| {
                         Ok(cmd.map(|command| Event::GripperDone {
                             command,
@@ -3007,14 +3244,24 @@ impl<B: ServoBus> Arm<B> {
                     };
                     result = match run.gripper().map(|(_, grip)| grip) {
                         None => Some(Err("그리퍼가 없다".to_owned())),
-                        Some(Grip::Reached(width)) if *grasp => Some(Err(format!(
-                            "못 잡았다: 막힌 것 없이 {width:.1} mm까지 닫혔다"
-                        ))),
-                        Some(Grip::Reached(width)) => Some(done(false, width)),
-                        Some(Grip::Grasped(width)) if *grasp => Some(done(true, width)),
-                        Some(Grip::Grasped(width)) => {
-                            Some(Err(format!("여는 길이 막혀 {width:.1} mm에서 섰다")))
-                        }
+                        Some(Grip::Reached(width)) => match goal {
+                            GripGoal::Grasp { outward } => {
+                                let how = if outward { "넓혔다" } else { "닫혔다" };
+                                Some(Err(format!(
+                                    "못 잡았다: 막힌 것 없이 {width:.1} mm까지 {how}"
+                                )))
+                            }
+                            GripGoal::Open | GripGoal::Release => Some(done(false, width)),
+                        },
+                        Some(Grip::Grasped(width)) => match goal {
+                            GripGoal::Grasp { .. } => Some(done(true, width)),
+                            GripGoal::Open => {
+                                Some(Err(format!("여는 길이 막혀 {width:.1} mm에서 섰다")))
+                            }
+                            GripGoal::Release => {
+                                Some(Err(format!("푸는 길이 막혀 {width:.1} mm에서 섰다")))
+                            }
+                        },
                         _ if self.now - running.since > GRIP_TIMEOUT => {
                             Some(Err(format!("그리퍼가 {GRIP_TIMEOUT} s 안에 서지 않았다")))
                         }
@@ -3022,6 +3269,11 @@ impl<B: ServoBus> Arm<B> {
                     };
                 }
             }
+        }
+        if let Some((hit, extra, end, speed)) = tripped {
+            let cmd = self.running.take().and_then(|running| running.cmd);
+            self.guard_stopped(cmd, &hit, extra, end, speed);
+            return;
         }
         match result {
             None => {}
@@ -3062,18 +3314,41 @@ impl<B: ServoBus> Arm<B> {
                 mut legs,
                 end,
                 speed,
+                mut extra,
             } => {
                 let Some(first) = legs.pop_front() else {
                     if let Some(cmd) = next.cmd {
-                        self.event(Event::Done { command: cmd });
+                        self.event(Event::Done {
+                            command: cmd,
+                            guard: extra.after,
+                        });
                     }
                     return;
                 };
-                match run.submit(first) {
+                let mut start = [0.0; 6];
+                for (slot, target) in start.iter_mut().zip(run.targets()) {
+                    *slot = *target;
+                }
+                let mut started = run.submit(first);
+                if started.is_ok()
+                    && let Some(guard) = &extra.guard
+                {
+                    started = run.guard(line_guard(guard));
+                    if started.is_err() {
+                        run.stop();
+                    }
+                }
+                match started {
                     Ok(()) => {
+                        extra.start = Some(start);
                         self.running = Some(Running {
                             cmd: next.cmd,
-                            item: Item::Move { legs, end, speed },
+                            item: Item::Move {
+                                legs,
+                                end,
+                                speed,
+                                extra,
+                            },
                             since: self.now,
                         });
                     }
@@ -3088,16 +3363,18 @@ impl<B: ServoBus> Arm<B> {
                     }
                 }
             }
-            Item::Grip { width, grasp } => match run.grip(width) {
-                Ok(()) => {
-                    self.grip_target = width;
+            Item::Grip { width, goal } => match self.start_grip(width, goal) {
+                Ok(width) => {
                     self.running = Some(Running {
                         cmd: next.cmd,
-                        item: Item::Grip { width, grasp },
+                        item: Item::Grip {
+                            width: Some(width),
+                            goal,
+                        },
                         since: self.now,
                     });
                 }
-                Err(why) => {
+                Err((_, why)) => {
                     if let Some(cmd) = next.cmd {
                         self.event(Event::Failed {
                             command: cmd,
@@ -3107,6 +3384,97 @@ impl<B: ServoBus> Arm<B> {
                     self.drop_line("앞 명령이 시작하지 못했다");
                 }
             },
+        }
+    }
+
+    /// 지킴이에 걸려 섰다 (0050의 9): 까닭과 간 거리를 셈하고 줄의 다음 명령은 버린다 (이 직선의 끝 자세에서
+    /// 계획했다). 버티기면 끝을 알리고, 물러나기면 이 직선이 들어온 쪽으로 직선을 계획해 물러난 뒤 알린다 (그 끝
+    /// 이벤트에 까닭을 싣는다).
+    fn guard_stopped(
+        &mut self,
+        cmd: Option<CommandRef>,
+        hit: &GuardHit,
+        extra: MoveExtra,
+        end: [f64; 6],
+        speed: MoveSpeed,
+    ) {
+        let now = self.current_target();
+        let start = extra.start.unwrap_or(now);
+        let kinematics = &self.settings.kinematics;
+        let tip = |q: &[f64; 6]| kinematics.tool_pose(q).position;
+        let measured: Option<Vec<f64>> = hit.measured.iter().copied().collect();
+        let at = measured
+            .and_then(|q| <[f64; 6]>::try_from(q).ok())
+            .unwrap_or(now);
+        let (from, to, reached) = (tip(&start), tip(&end), tip(&at));
+        let traveled = (0..3)
+            .map(|k| (reached[k] - from[k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        // 이 직선이 가려던 쪽 [m]: 물러나기는 그 반대로 간다
+        let way: [f64; 3] = std::array::from_fn(|k| to[k] - from[k]);
+        let (cause, value, limit) = match hit.sign {
+            GuardSign::Load => (GuardCause::Load, hit.value, hit.limit),
+            GuardSign::Lag => (
+                GuardCause::Lag,
+                hit.value.to_degrees(),
+                hit.limit.to_degrees(),
+            ),
+        };
+        let trip = GuardTrip {
+            cause,
+            joint: u8::try_from(hit.index + 1).unwrap_or(u8::MAX),
+            value,
+            limit,
+            traveled_mm: traveled * 1e3,
+        };
+        self.drop_line("지킴이에 걸려 섰다");
+        match extra.guard.map(|guard| guard.then) {
+            Some(GuardThen::Retreat { distance_mm }) => {
+                let length = way.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if length < 1e-9 {
+                    if let Some(command) = cmd {
+                        self.event(Event::Failed {
+                            command,
+                            detail: format!(
+                                "지킴이에 걸려 섰는데({}) 직선의 길이가 0이라 물러날 쪽을 모른다",
+                                trip_text(&trip)
+                            ),
+                        });
+                    }
+                    return;
+                }
+                let offset = way.map(|v| -v / length * distance_mm * 1e-3);
+                let leg = Leg::Line {
+                    goal: Goal::Offset {
+                        tool_frame: false,
+                        offset,
+                    },
+                    speed: match speed {
+                        MoveSpeed::Line(speed) => speed,
+                        MoveSpeed::Joint(_) => None,
+                    },
+                };
+                self.waiting.push_front(Pending {
+                    cmd,
+                    item: PendingItem::Move(
+                        leg,
+                        MoveExtra {
+                            after: Some(trip),
+                            ..MoveExtra::default()
+                        },
+                    ),
+                });
+                self.pump_planning();
+            }
+            _ => {
+                if let Some(command) = cmd {
+                    self.event(Event::Done {
+                        command,
+                        guard: Some(trip),
+                    });
+                }
+            }
         }
     }
 
@@ -4648,7 +5016,7 @@ mod tests {
         rig.tick_with(None);
         assert_eq!(rig.code(1, 4), ReplyCode::Ok);
         rig.until(3000, "옮기기", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 4))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 4))
         });
         assert_eq!(rig.targets_deg(), away);
         rig.send(&who, 5, move_to(named("demo/홈"), None));
@@ -4658,7 +5026,7 @@ mod tests {
         rig.send(&who, 6, pose_set("demo/홈", Some(away)));
         assert_eq!(rig.code(1, 6), ReplyCode::Ok);
         rig.until(3000, "응용 자세로", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 5))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 5))
         });
         assert_eq!(rig.targets_deg(), HOME);
         rig.send(&who, 7, move_to(named("demo/없는 자세"), None));
@@ -4804,7 +5172,7 @@ mod tests {
         rig.tick_with(None);
         assert_eq!(rig.code(1, 4), ReplyCode::Ok);
         rig.until(3000, "계획 실행", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 4))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 4))
         });
         assert_eq!(rig.targets_deg(), goal);
         // 한 번 세운 계획은 다시 세우지 않는다
@@ -4818,7 +5186,7 @@ mod tests {
         rig.tick_with(None);
         assert_eq!(rig.code(1, 7), ReplyCode::Ok);
         rig.until(3000, "홈 자세로", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 7))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 7))
         });
         rig.send(&who, 8, ToController::RunPlan(RunPlan { plan: stale }));
         rig.tick_with(None);
@@ -4870,7 +5238,7 @@ mod tests {
         rig.tick_with(None);
         assert_eq!(rig.code(1, 5), ReplyCode::Ok);
         rig.until(4000, "계획 실행", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 5))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 5))
         });
         let end = path_deg.last().unwrap();
         let reached = rig.targets_deg();
@@ -4911,13 +5279,13 @@ mod tests {
         rig.tick_with(None);
         assert_eq!(rig.code(1, 3), ReplyCode::Ok);
         rig.until(3000, "홈 자세로", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 3))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 3))
         });
         rig.send(&who, 4, move_to(named("ready"), None));
         rig.tick_with(None);
         assert_eq!(rig.code(1, 4), ReplyCode::Ok);
         rig.until(3000, "준비 자세로", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 4))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 4))
         });
         assert_eq!(rig.targets_deg(), ready);
     }
@@ -5050,7 +5418,7 @@ mod tests {
         rig.tick_with(None);
         assert_eq!(rig.code(2, 3), ReplyCode::Ok);
         rig.until(2000, "이동", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 3))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 3))
         });
         assert_eq!(rig.targets_deg(), ABOVE);
     }
@@ -5071,11 +5439,21 @@ mod tests {
                 Some(100.0),
             ),
         );
+        // 손가락은 닫혀(0 mm) 있다: 열어 둔 뒤 닫아 잡는다
+        rig.send(
+            &who,
+            20,
+            ToController::GripperOpen(GripperOpen {
+                width_mm: Some(30.0),
+                queued: true,
+            }),
+        );
         rig.send(
             &who,
             12,
             ToController::GripperGrasp(GripperGrasp {
                 width_mm: 0.0,
+                outward: false,
                 queued: true,
             }),
         );
@@ -5094,7 +5472,7 @@ mod tests {
         rig.send(&who, 15, move_to(named("nowhere"), None));
         assert_eq!(rig.code(1, 15), ReplyCode::BadValue);
         rig.ticks(5);
-        for id in [10, 11, 12, 13] {
+        for id in [10, 11, 20, 12, 13] {
             assert_eq!(rig.code(1, id), ReplyCode::Ok, "{id}");
         }
         assert_eq!(rig.code(1, 14), ReplyCode::Blocked);
@@ -5105,7 +5483,7 @@ mod tests {
             .events
             .iter()
             .filter_map(|event| match event {
-                Event::Done { command } => Some(format!("끝 {}", command.id)),
+                Event::Done { command, .. } => Some(format!("끝 {}", command.id)),
                 Event::Failed { command, .. } => Some(format!("실패 {}", command.id)),
                 Event::Cancelled { command } => Some(format!("취소 {}", command.id)),
                 _ => None,
@@ -5114,6 +5492,195 @@ mod tests {
         // 그리퍼가 빈손으로 닫혀 못 잡았다: 뒤의 이동은 버린다
         assert_eq!(order, ["끝 10", "끝 11", "실패 12", "취소 13"]);
         assert_eq!(rig.targets_deg(), [10.0, 0.0, 30.0, 0.0, 0.0, 0.0]);
+    }
+
+    fn grasp(width_mm: f64, outward: bool) -> ToController {
+        ToController::GripperGrasp(GripperGrasp {
+            width_mm,
+            outward,
+            queued: false,
+        })
+    }
+
+    fn release(width_mm: Option<f64>) -> ToController {
+        ToController::GripperRelease(GripperRelease {
+            width_mm,
+            queued: false,
+        })
+    }
+
+    #[test]
+    fn a_spread_grasp_is_held_outward_and_released_the_other_way() {
+        let grip = |rig: &Rig| rig.arm.view().gripper.map(|gripper| gripper.grip);
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        // 가는 쪽이 맞지 않는 잡기는 받지 않는다: 손가락이 닫혀(0 mm) 있어 닫아 잡기는 갈 데가 없다
+        rig.send(&who, 3, grasp(0.0, false));
+        assert_eq!(rig.code(1, 3), ReplyCode::BadValue);
+        // 잡은 것이 없으면 풀지 않는다
+        rig.send(&who, 4, release(None));
+        assert_eq!(rig.code(1, 4), ReplyCode::BadState);
+        // 블록 홈에 손가락을 넣고 벌린다: 30 mm를 향해 가다 홈 벽에 막힌다
+        rig.send(&who, 5, grasp(30.0, true));
+        assert_eq!(rig.code(1, 5), ReplyCode::Ok);
+        rig.ticks(40);
+        rig.fake(11).held = true;
+        rig.until(600, "벌려 잡음", |rig| {
+            grip(rig) == Some(ApiGrip::Grasped)
+        });
+        let held = rig.arm.view().gripper.unwrap().held.unwrap();
+        assert!(held.outward, "{held:?}");
+        assert!(held.width_mm > 3.0 && held.width_mm < 15.0, "{held:?}");
+        // 벌려 잡은 채 더 벌리는 풀기는 잡은 쪽이라 받지 않는다
+        rig.send(&who, 6, release(Some(held.width_mm + 5.0)));
+        assert_eq!(rig.code(1, 6), ReplyCode::BadValue);
+        // 폭을 주지 않으면 잡은 폭에서 풀기 거리(6 mm)만큼 좁힌다
+        rig.fake(11).held = false;
+        rig.send(&who, 7, release(None));
+        assert_eq!(rig.code(1, 7), ReplyCode::Ok);
+        rig.until(600, "풀림", |rig| grip(rig) == Some(ApiGrip::Reached));
+        let gripper = rig.arm.view().gripper.unwrap();
+        assert!(
+            (gripper.width - (held.width_mm - 6.0)).abs() < 1.0,
+            "{gripper:?}"
+        );
+        assert_eq!(gripper.held, None);
+        // 벌려 잡기는 지금보다 넓게만 간다
+        rig.send(&who, 8, grasp(gripper.width - 1.0, true));
+        assert_eq!(rig.code(1, 8), ReplyCode::BadValue);
+    }
+
+    /// 위로 30 mm 가는 지킴이 있는 직선 (10 mm/s, 부하 바뀜 10 %)
+    fn guarded_up(then: GuardThen) -> ToController {
+        ToController::MoveLine(MoveLine {
+            to: Target::Offset {
+                frame: Frame::Base,
+                offset_mm: [0.0, 0.0, 30.0],
+            },
+            speed_mm_s: Some(10.0),
+            guard: Some(Guard {
+                load_change_percent: Some(10.0),
+                lag_deg: None,
+                then,
+            }),
+        })
+    }
+
+    /// 그 명령의 끝 이벤트에 실린 지킴이 까닭
+    fn done_trip(rig: &Rig, id: u64) -> Option<GuardTrip> {
+        rig.events.iter().find_map(|event| match event {
+            Event::Done { command, guard } if command.id == id => guard.clone(),
+            _ => None,
+        })
+    }
+
+    fn done(rig: &Rig, id: u64) -> bool {
+        rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == id))
+    }
+
+    /// 일어나 직선을 시작할 자세로 간다: 홈 자세에서는 위로 가는 직선이 막혀, a_plan_starts_where_the_line_ends와
+    /// 같은 자세에서 시작한다
+    fn wake_for_lines(rig: &mut Rig, who: &Client) {
+        rig.wake(who);
+        let q_deg = [10.0, 20.0, 60.0, 100.0, 90.0, 0.0];
+        rig.send(who, 30, move_to(Target::Joints { q_deg }, None));
+        rig.until(3000, "직선 시작 자세", |rig| done(rig, 30));
+        assert_eq!(rig.code(1, 30), ReplyCode::Ok);
+    }
+
+    #[test]
+    fn a_guarded_line_holds_where_it_stopped_and_drops_the_rest_of_the_line() {
+        let mut rig = rig();
+        let who = tool();
+        wake_for_lines(&mut rig, &who);
+        rig.send(&who, 3, guarded_up(GuardThen::Hold));
+        rig.send(&who, 4, move_to(named("home"), None));
+        rig.until(300, "직선 시작", |rig| {
+            rig.arm.motion() == Motion::Moving
+        });
+        rig.ticks(100);
+        for id in [3, 4] {
+            assert_eq!(rig.code(1, id), ReplyCode::Ok, "{id}");
+        }
+        assert!(!done(&rig, 3));
+        rig.fake(3).held = true; // 끝점이 물건에 닿아 J3가 더 가지 못한다
+        rig.until(200, "지킴이", |rig| done(rig, 3));
+        let trip = done_trip(&rig, 3).expect("끝 이벤트에 까닭이 실린다");
+        assert_eq!((trip.cause, trip.joint), (GuardCause::Load, 3));
+        assert!(trip.value > trip.limit && trip.limit == 10.0, "{trip:?}");
+        assert!(
+            trip.traveled_mm > 3.0 && trip.traveled_mm < 30.0,
+            "{trip:?}"
+        );
+        // 줄의 나머지는 버리고(이 직선의 끝에서 계획했다) 선 자리에서 버틴다
+        assert!(rig.has(|e| matches!(e, Event::Cancelled { command } if command.id == 4)));
+        assert_eq!(rig.arm.motion(), Motion::Still);
+    }
+
+    #[test]
+    fn a_guarded_line_retreats_the_way_it_came_and_then_reports() {
+        let tip = |rig: &Rig| {
+            let q = rig.arm.view().targets;
+            rig.arm.settings.kinematics.tool_pose(&q).position
+        };
+        let mut rig = rig();
+        let who = tool();
+        wake_for_lines(&mut rig, &who);
+        let start = tip(&rig);
+        rig.send(&who, 3, guarded_up(GuardThen::Retreat { distance_mm: 5.0 }));
+        rig.until(300, "직선 시작", |rig| {
+            rig.arm.motion() == Motion::Moving
+        });
+        rig.ticks(150);
+        rig.fake(3).held = true;
+        rig.until(100, "지킴이", |rig| rig.arm.motion() == Motion::Stopping);
+        rig.fake(3).held = false; // 물러나면 닿은 것에서 떨어진다
+        assert!(!done(&rig, 3), "물러난 뒤에 알린다");
+        rig.until(1500, "물러남", |rig| done(rig, 3));
+        let trip = done_trip(&rig, 3).expect("끝 이벤트에 까닭이 실린다");
+        assert_eq!(trip.cause, GuardCause::Load);
+        let end = tip(&rig);
+        // 걸린 자리에서 감속해 조금 더 간 뒤 들어온 길로 5 mm 내려왔다
+        let rose = (end[2] - start[2]) * 1e3;
+        let expected = trip.traveled_mm - 5.0;
+        assert!(
+            rose > expected - 0.1 && rose < expected + 2.0,
+            "{rose} {trip:?}"
+        );
+        assert!((end[0] - start[0]).abs() < 1e-4 && (end[1] - start[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_retreat_with_no_way_back_fails_the_command() {
+        let mut rig = rig();
+        let who = tool();
+        wake_for_lines(&mut rig, &who);
+        rig.send(
+            &who,
+            3,
+            guarded_up(GuardThen::Retreat {
+                distance_mm: 2000.0,
+            }),
+        );
+        rig.until(300, "직선 시작", |rig| {
+            rig.arm.motion() == Motion::Moving
+        });
+        rig.ticks(100);
+        rig.fake(3).held = true;
+        rig.until(300, "실패", |rig| {
+            rig.has(|e| matches!(e, Event::Failed { command, .. } if command.id == 3))
+        });
+        let detail = rig
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::Failed { command, detail } if command.id == 3 => Some(detail.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(detail.contains("물러나는 길을 찾지 못했다"), "{detail}");
+        assert!(!done(&rig, 3));
     }
 
     #[test]
@@ -5147,7 +5714,7 @@ mod tests {
         rig.send(&who, 23, ToController::Resume);
         assert_eq!(rig.code(1, 23), ReplyCode::Ok);
         rig.until(2000, "첫 이동", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 20))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 20))
         });
         // 둘째 이동 중에 남이 보낸 정지: 서고, 줄을 버리고, 조종권을 푼다
         rig.ticks(20);
@@ -5654,7 +6221,7 @@ mod tests {
         rig.send(&who, 4, ToController::Resume);
         assert_eq!(rig.code(3, 4), ReplyCode::Ok);
         rig.held_until(&who, 3000, "끝", |rig| {
-            rig.has(|e| matches!(e, Event::Done { command } if command.id == 2))
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 2))
         });
         assert!((rig.targets_deg()[0] - 40.0).abs() < 1e-6);
         assert!(rig.arm.view().reason.is_none());
@@ -5872,6 +6439,7 @@ mod tests {
         let grasp = |width_mm: f64| {
             ToController::GripperGrasp(GripperGrasp {
                 width_mm,
+                outward: false,
                 queued: false,
             })
         };
@@ -5916,6 +6484,47 @@ mod tests {
         rig.tick_with(None);
         assert_eq!(rig.code(1, 11), ReplyCode::Ok);
         rig.until(6000, "앉기", |rig| rig.arm.phase() == Phase::Off);
+    }
+
+    #[test]
+    fn a_hot_stopped_arm_releases_what_it_holds_for_a_person() {
+        let grip = |rig: &Rig| rig.arm.view().gripper.map(|gripper| gripper.grip);
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(
+            &who,
+            3,
+            ToController::GripperOpen(GripperOpen {
+                width_mm: Some(40.0),
+                queued: false,
+            }),
+        );
+        rig.ticks(400);
+        rig.send(&who, 4, grasp(5.0, false));
+        rig.ticks(60);
+        rig.fake(11).held = true;
+        rig.until(600, "잡음", |rig| grip(rig) == Some(ApiGrip::Grasped));
+        heat(&mut rig, 2);
+        rig.until(300, "과열 정지", |rig| rig.arm.hot_stop());
+        rig.send(&who, 5, ToController::TakeControl);
+        assert_eq!(rig.code(1, 5), ReplyCode::Ok);
+        // 응용은 풀지 못한다
+        rig.send(&app(), 2, release(None));
+        assert_eq!(rig.code(2, 2), ReplyCode::BadState);
+        // 사람 쪽은 쥔 것을 푼다: 닫아 잡았으니 잡은 폭에서 풀기 거리만큼 연다
+        let held = rig.arm.view().gripper.unwrap().held.unwrap();
+        assert!(!held.outward);
+        rig.fake(11).held = false;
+        rig.send(&who, 6, release(None));
+        assert_eq!(rig.code(1, 6), ReplyCode::Ok);
+        rig.until(600, "풀림", |rig| grip(rig) == Some(ApiGrip::Reached));
+        let width = rig.arm.view().gripper.unwrap().width;
+        assert!(
+            (width - (held.width_mm + 6.0)).abs() < 1.0,
+            "{width} {held:?}"
+        );
+        assert!(rig.arm.hot_stop());
     }
 
     /// 꺼짐에서 한 번 튀어 읽힌 온도로는 일어나기를 막지 않는다: 점검은 꺼짐에서 읽어 온 판단 값(가운데 값)을 본다.

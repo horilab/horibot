@@ -94,6 +94,47 @@ pub struct Trajectory {
     pub points: Vec<(f64, Vec<f64>)>,
 }
 
+/// 지킴이 있는 직선의 기준 (docs/decisions/0050-application-path.md의 9): 위층이 궤적을 넣은 뒤
+/// [`RunLoop::guard`]로 단다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineGuard {
+    /// 팔 관절 하나라도 부하가 직선을 시작할 때보다 이만큼 [%] 넘게 바뀌면(어느 쪽이든) 선다
+    pub load_change: Option<f64>,
+    /// 팔 관절 하나라도 목표보다 이만큼 [rad] 넘게 뒤처지면 선다
+    pub lag: Option<f64>,
+}
+
+/// 지킴이가 본 기준.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardSign {
+    /// 부하가 바뀌었다
+    Load,
+    /// 목표보다 뒤처졌다
+    Lag,
+}
+
+/// 지킴이에 걸린 까닭 ([`RunLoop::take_guard_hit`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardHit {
+    pub sign: GuardSign,
+    /// 기준을 넘은 팔 관절의 차례 (0부터, 궤적의 관절 순서)
+    pub index: usize,
+    /// 넘은 값: 부하면 [%], 뒤처짐이면 [rad]
+    pub value: f64,
+    /// 그 기준 (단위는 값과 같다)
+    pub limit: f64,
+    /// 걸린 박자에 읽은 팔 관절 각 [rad] ([`RunLoop::measured`]와 같다)
+    pub measured: Vec<Option<f64>>,
+}
+
+/// 지키는 중인 지킴이.
+#[derive(Debug, Clone, PartialEq)]
+struct GuardWatch {
+    guard: LineGuard,
+    /// 직선을 시작할 때 읽은 팔 관절의 부하 [%] (궤적의 관절 순서)
+    start_load: Vec<Option<f64>>,
+}
+
 /// 실행 루프에 단 관절 각 보정: 보정 값, 버팀 토크를 셈할 설계 기구학, 든 짐.
 #[derive(Debug, Clone)]
 struct AngleCorrection {
@@ -335,6 +376,12 @@ pub struct RunLoop<B: ServoBus> {
     lagging: Vec<f64>,
     /// 팔 관절마다 부하가 기준 이상인 채 흐른 시간 [s]
     straining: Vec<f64>,
+    /// 지키는 중인 지킴이 (지킴이 있는 직선, 0050의 9)
+    guard: Option<GuardWatch>,
+    /// 지킴이에 걸린 까닭: 위층이 가져갈 때까지 둔다 (새 궤적을 받으면 버린다)
+    guard_hit: Option<GuardHit>,
+    /// 지킴이에 걸려 선 뒤에는 처짐 보정을 쌓지 않는다 (더 밀지 않는다). 새 궤적이나 조그를 시작하면 푼다
+    sag_held: bool,
 }
 
 impl<B: ServoBus> RunLoop<B> {
@@ -432,6 +479,9 @@ impl<B: ServoBus> RunLoop<B> {
             since_jog_command: f64::INFINITY,
             lagging: Vec::new(),
             straining: Vec::new(),
+            guard: None,
+            guard_hit: None,
+            sag_held: false,
         };
         match run.hold_present_goals() {
             Ok(()) => Ok(run),
@@ -775,6 +825,7 @@ impl<B: ServoBus> RunLoop<B> {
             self.fault(FaultKind::Effort, Some(self.ids[index]), reason);
             return &self.mode;
         }
+        self.watch_guard();
         let before = self.following.clone();
         let advanced = if self.mode == Mode::Jogging {
             self.advance_jog(dt)
@@ -855,8 +906,93 @@ impl<B: ServoBus> RunLoop<B> {
             ramp: None,
             ending: false,
         });
+        self.guard = None;
+        self.guard_hit = None;
+        self.sag_held = false;
         self.mode = Mode::Moving;
         Ok(())
+    }
+
+    /// 지킴이를 단다 (0050의 9): 막 받은 궤적을 재생하는 동안 박자마다 팔 관절의 부하 바뀜과 뒤처짐을 보고, 기준을
+    /// 넘으면 정지처럼 같은 길에서 감속해 선다. 부하는 지금(직선을 시작할 때) 읽은 값과 견주고, 뒤처짐은 따르는
+    /// 목표와 읽은 위치의 차이다. 걸린 까닭은 [`RunLoop::take_guard_hit`]로 가져가고, 선 뒤에는 처짐 보정을 쌓지
+    /// 않는다. 궤적을 재생하는 중일 때만 단다.
+    pub fn guard(&mut self, guard: LineGuard) -> Result<(), String> {
+        if self.mode != Mode::Moving {
+            return Err("궤적을 재생하는 중이 아니라 지킴이를 달지 않는다".to_owned());
+        }
+        let valid = |value: Option<f64>| value.is_none_or(|v| v.is_finite() && v > 0.0);
+        if (guard.load_change.is_none() && guard.lag.is_none())
+            || !valid(guard.load_change)
+            || !valid(guard.lag)
+        {
+            return Err(format!("지킴이 기준은 하나 이상이고 0보다 크다: {guard:?}"));
+        }
+        let start_load = self.ids.iter().map(|&id| self.load_now(id)).collect();
+        self.guard = Some(GuardWatch { guard, start_load });
+        self.guard_hit = None;
+        Ok(())
+    }
+
+    /// 지킴이에 걸린 까닭을 가져간다 (한 번만 나온다).
+    pub fn take_guard_hit(&mut self) -> Option<GuardHit> {
+        self.guard_hit.take()
+    }
+
+    /// 마지막에 읽은 서보의 부하 [%].
+    fn load_now(&self, id: u8) -> Option<f64> {
+        self.states
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, state)| f64::from(state.load) / 10.0)
+    }
+
+    /// 지킴이의 한 박자 ([`RunLoop::guard`]): 궤적을 재생하는 동안만 본다. 기준을 넘은 것이 여럿이면 기준에 견주어
+    /// 가장 많이 넘은 것을 까닭으로 남긴다. 궤적이 끝났거나 버려졌으면 지킴이를 뗀다.
+    fn watch_guard(&mut self) {
+        if self.playing.is_none() {
+            self.guard = None;
+            return;
+        }
+        if self.mode != Mode::Moving {
+            return;
+        }
+        let Some(watch) = &self.guard else {
+            return;
+        };
+        let mut worst: Option<(f64, GuardHit)> = None;
+        for (index, &id) in self.ids.iter().enumerate() {
+            let load = match (watch.guard.load_change, watch.start_load.get(index)) {
+                (Some(limit), Some(&Some(start))) => self
+                    .load_now(id)
+                    .map(|now| (GuardSign::Load, (now - start).abs(), limit)),
+                _ => None,
+            };
+            let lag = watch.guard.lag.and_then(|limit| {
+                self.angle_now(id)
+                    .map(|now| (GuardSign::Lag, (self.following[index] - now).abs(), limit))
+            });
+            for (sign, value, limit) in load.into_iter().chain(lag) {
+                let ratio = value / limit;
+                if value > limit && worst.as_ref().is_none_or(|(most, _)| ratio > *most) {
+                    let hit = GuardHit {
+                        sign,
+                        index,
+                        value,
+                        limit,
+                        measured: Vec::new(),
+                    };
+                    worst = Some((ratio, hit));
+                }
+            }
+        }
+        if let Some((_, mut hit)) = worst {
+            hit.measured = self.measured();
+            self.guard = None;
+            self.guard_hit = Some(hit);
+            self.sag_held = true;
+            self.begin_stopping();
+        }
     }
 
     /// 속도 비율 (0보다 크고 1 이하).
@@ -1083,6 +1219,7 @@ impl<B: ServoBus> RunLoop<B> {
                 cartesian,
             });
         }
+        self.sag_held = false;
         self.mode = Mode::Jogging;
     }
 
@@ -1594,7 +1731,8 @@ impl<B: ServoBus> RunLoop<B> {
             self.settings.sag_max,
             self.settings.sag_breakaway,
         );
-        if gain <= 0.0 {
+        // 지킴이에 걸려 섰다: 쌓은 보정을 그대로 두고 더 밀지 않는다 (0050의 9)
+        if gain <= 0.0 || self.sag_held {
             return;
         }
         for (index, &was) in before.iter().enumerate() {
@@ -2625,6 +2763,121 @@ mod tests {
         };
         assert!(reason.contains("j3: 부하"), "{reason}");
         assert!((195..=205).contains(&ticks), "{ticks}");
+    }
+
+    /// 지킴이에 걸릴 때까지 박자를 돌린다 (`most` 박자까지). 걸린 까닭과 걸리기까지의 박자 수.
+    fn until_tripped(run: &mut RunLoop<Bus<FakePort>>, most: usize) -> (GuardHit, usize) {
+        for ticks in 0..most {
+            run.tick(DT);
+            if let Some(hit) = run.take_guard_hit() {
+                return (hit, ticks);
+            }
+        }
+        panic!("지킴이에 걸리지 않았다: {:?}", run.mode());
+    }
+
+    #[test]
+    fn a_guard_needs_a_playing_trajectory_and_a_limit() {
+        let mut run = two_joints();
+        let load = LineGuard {
+            load_change: Some(10.0),
+            lag: None,
+        };
+        assert!(run.guard(load).is_err(), "서 있으면 달지 않는다");
+        run.submit(line([0.2, 0.1], 2.0)).unwrap();
+        for bad in [
+            LineGuard {
+                load_change: None,
+                lag: None,
+            },
+            LineGuard {
+                load_change: Some(-1.0),
+                lag: None,
+            },
+            LineGuard {
+                load_change: None,
+                lag: Some(f64::NAN),
+            },
+        ] {
+            assert!(run.guard(bad).is_err(), "{bad:?}");
+        }
+        run.guard(load).unwrap();
+        until_holding(&mut run);
+        assert!(run.take_guard_hit().is_none(), "걸리지 않고 끝까지 갔다");
+        // 궤적이 끝난 다음 박자에 지킴이를 뗀다 (지킴이는 박자의 앞에서 본다)
+        run.tick(DT);
+        assert!(run.guard.is_none(), "궤적이 끝나면 지킴이를 뗀다");
+    }
+
+    #[test]
+    fn a_load_change_trips_the_guard_and_freezes_sag_correction() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 20.0;
+        let mut run = two_joints_with(settings);
+        run.submit(line([0.2, 0.1], 2.0)).unwrap();
+        run.guard(LineGuard {
+            load_change: Some(10.0),
+            lag: None,
+        })
+        .unwrap();
+        for _ in 0..20 {
+            run.tick(DT);
+        }
+        assert!(
+            run.take_guard_hit().is_none(),
+            "따라가는 동안은 걸리지 않는다"
+        );
+        // 블록에 닿아 j4가 더 가지 못한다: 서보가 토크 한도껏 민다 (부하 0 → 40 %)
+        fake(&mut run, 1).held = true;
+        // j4는 박자마다 1/3칸쯤 가서, 가짜 서보는 목표가 한 칸 앞설 때부터 민다 (부하가 오른다)
+        let (hit, ticks) = until_tripped(&mut run, 20);
+        assert!(ticks <= 6, "{ticks}");
+        assert_eq!((hit.sign, hit.index), (GuardSign::Load, 1));
+        assert!(hit.value > hit.limit && hit.limit == 10.0, "{hit:?}");
+        assert_eq!(hit.measured.len(), 2);
+        // 정지처럼 같은 길에서 감속해 서고, 선 뒤에는 처짐 보정을 쌓지 않아 더 밀지 않는다
+        assert_eq!(run.mode(), &Mode::Stopping);
+        until_holding(&mut run);
+        let goal = fake(&mut run, 1).get(reg::GOAL_POSITION);
+        for _ in 0..100 {
+            run.tick(DT);
+        }
+        assert_eq!(fake(&mut run, 1).get(reg::GOAL_POSITION), goal);
+        assert_eq!(run.mode(), &Mode::Holding);
+        // 다음 궤적은 처짐 보정을 다시 쌓는다
+        fake(&mut run, 1).held = false;
+        let here = run.targets().to_vec();
+        run.submit(Trajectory {
+            points: vec![(0.0, here.clone()), (0.5, here)],
+        })
+        .unwrap();
+        assert!(!run.sag_held);
+    }
+
+    #[test]
+    fn a_lagging_joint_trips_the_guard() {
+        let mut run = two_joints();
+        // j3가 0.2 rad/s로 간다: 막히면 뒤처짐이 박자마다 0.002 rad씩 는다
+        run.submit(line([0.4, 0.2], 2.0)).unwrap();
+        run.guard(LineGuard {
+            load_change: None,
+            lag: Some(0.02),
+        })
+        .unwrap();
+        for _ in 0..20 {
+            run.tick(DT);
+        }
+        assert!(
+            run.take_guard_hit().is_none(),
+            "따라가는 동안은 걸리지 않는다"
+        );
+        fake(&mut run, 0).held = true;
+        let (hit, ticks) = until_tripped(&mut run, 50);
+        assert!((8..=13).contains(&ticks), "{ticks}");
+        assert_eq!((hit.sign, hit.index), (GuardSign::Lag, 0));
+        assert!(hit.value > 0.02 && hit.value < 0.03, "{hit:?}");
+        until_holding(&mut run);
+        assert!(run.take_guard_hit().is_none(), "까닭은 한 번만 나온다");
     }
 
     #[test]

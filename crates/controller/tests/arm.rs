@@ -262,7 +262,7 @@ impl<B: ServoBus> Sim<B> {
     fn done(&self, id: u64) -> bool {
         self.events
             .iter()
-            .any(|e| matches!(e, Event::Done { command } if command.id == id))
+            .any(|e| matches!(e, Event::Done { command, .. } if command.id == id))
     }
 }
 
@@ -334,6 +334,7 @@ fn the_arm_wakes_moves_and_rests_on_the_simulation() {
                 offset_mm: [0.0, 0.0, 30.0],
             },
             speed_mm_s: Some(20.0),
+            guard: None,
         }),
     );
     sim.send(

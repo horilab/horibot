@@ -338,6 +338,7 @@ fn the_service_runs_a_day_on_the_simulation() {
                     offset_mm: [0.0, 0.0, 30.0],
                 },
                 speed_mm_s: Some(20.0),
+                guard: None,
             }))
             .await
             .unwrap();

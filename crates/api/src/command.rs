@@ -5,7 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    ClientKind, Frame, JogFrame, JogKind, JogSpeed, Mode, PoseList, PoseName, PoseSet, StepSize,
+    ClientKind, Frame, Guard, JogFrame, JogKind, JogSpeed, Mode, PoseList, PoseName, PoseSet,
+    StepSize,
 };
 
 /// 손님이 보내는 메시지 종류와 내용.
@@ -51,15 +52,19 @@ pub enum ToController {
     /// 관절 이동: 관절마다 곧게 간다 (모든 관절이 같이 출발해 같이 선다)
     #[schemars(title = "MoveJointMsg")]
     MoveJoint(MoveJoint),
-    /// 직선 이동: 끝점이 곧게 간다
+    /// 직선 이동: 끝점이 곧게 간다. 지킴이를 주면 지킴이 있는 직선이다 (0050의 9)
     #[schemars(title = "MoveLineMsg")]
     MoveLine(MoveLine),
     /// 그리퍼 열기
     #[schemars(title = "GripperOpenMsg")]
     GripperOpen(GripperOpen),
-    /// 그리퍼로 잡기
+    /// 그리퍼로 잡기: 닫아 잡거나 벌려 잡는다 (0050의 8)
     #[schemars(title = "GripperGraspMsg")]
     GripperGrasp(GripperGrasp),
+    /// 쥔 것 풀기 (0050의 8): 잡은 쪽의 반대로 간다 (벌려 잡았으면 좁히고, 닫아 잡았으면 넓힌다). 잡은 것이 없으면
+    /// 받지 않는다. 과열로 보호 정지한 팔에서도 사람 쪽은 받는다 (응용은 받지 않는다)
+    #[schemars(title = "GripperReleaseMsg")]
+    GripperRelease(GripperRelease),
     /// 멈춤: 감속해 서고 줄은 그대로 둔다
     #[schemars(title = "PauseMsg")]
     Pause,
@@ -207,6 +212,10 @@ pub struct MoveLine {
     /// 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_mm_s: Option<f64>,
+    /// 지킴이 (0050의 9): 가는 동안 기준을 넘으면 같은 길에서 감속해 서고, 끝 이벤트에 까닭을 싣는다. 걸리면 줄의
+    /// 다음 명령은 버린다 (그 명령들은 이 직선의 끝 자세에서 계획했다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<Guard>,
 }
 
 /// 계획만 받기.
@@ -275,9 +284,25 @@ pub struct GripperOpen {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GripperGrasp {
-    /// 이 폭을 향해 닫는다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
+    /// 이 폭을 향해 간다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
     /// 멈춘다)
     pub width_mm: f64,
+    /// 벌려 잡기: 넓히는 쪽으로 간다 (블록 홈에 손가락을 넣고 벌린다). 없거나 거짓이면 닫아 잡는다. 시작할 때의
+    /// 폭에서 보아 가는 쪽이 맞지 않으면 시작하지 않는다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outward: bool,
+    /// 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+    pub queued: bool,
+}
+
+/// 쥔 것 풀기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GripperRelease {
+    /// 풀어 갈 폭 [mm]: 잡은 폭에서 반대쪽이어야 한다. 없으면 잡은 폭에서 로봇 설정의 풀기 거리(`[gripper]
+    /// release_mm`)만큼 반대로 간다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_mm: Option<f64>,
     /// 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
     pub queued: bool,
 }

@@ -3518,6 +3518,17 @@
             "command": {
               "$ref": "#/$defs/CommandRef",
               "description": "끝난 명령"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardTrip"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "지킴이에 걸려 섰다 (지킴이 있는 직선, 0050의 9). 물러나기면 물러난 뒤에 온다"
             }
           },
           "required": [
@@ -4409,7 +4420,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.13",
+  "x-api-version": "0.14",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

@@ -449,6 +449,32 @@ class Frame(StrEnum):
     """
 
 
+class GuardHold(BaseModel):
+    """
+    선 자리에서 버틴다. 처짐 보정은 멈춘다: 더 밀지 않는다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["hold"] = "hold"
+
+
+class GuardRetreat(BaseModel):
+    """
+    들어온 길로 이만큼 물러나 선다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["retreat"] = "retreat"
+    distance_mm: float
+    """
+    물러날 거리 [mm]
+    """
+
+
 class GripperOpen(BaseModel):
     """
     그리퍼 열기.
@@ -477,8 +503,32 @@ class GripperGrasp(BaseModel):
     )
     width_mm: float
     """
-    이 폭을 향해 닫는다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
+    이 폭을 향해 간다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
     멈춘다)
+    """
+    outward: bool | None = None
+    """
+    벌려 잡기: 넓히는 쪽으로 간다 (블록 홈에 손가락을 넣고 벌린다). 없거나 거짓이면 닫아 잡는다. 시작할 때의
+    폭에서 보아 가는 쪽이 맞지 않으면 시작하지 않는다
+    """
+    queued: bool
+    """
+    줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+    """
+
+
+class GripperRelease(BaseModel):
+    """
+    쥔 것 풀기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    width_mm: float | None = None
+    """
+    풀어 갈 폭 [mm]: 잡은 폭에서 반대쪽이어야 한다. 없으면 잡은 폭에서 로봇 설정의 풀기 거리(`[gripper]
+    release_mm`)만큼 반대로 간다
     """
     queued: bool
     """
@@ -1253,21 +1303,6 @@ class LockState(BaseModel):
     """
 
 
-class DoneEvent(BaseModel):
-    """
-    이동이 끝났다
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    kind: Literal["done"] = "done"
-    command: CommandRef
-    """
-    끝난 명령
-    """
-
-
 class GripperDoneEvent(BaseModel):
     """
     그리퍼가 섰다
@@ -1479,6 +1514,21 @@ class PoseChangedEvent(BaseModel):
     by: Client
     """
     바꾼 손님
+    """
+
+
+class GuardCause(StrEnum):
+    """
+    지킴이의 기준 종류.
+    """
+
+    load = "load"
+    """
+    부하가 바뀌었다
+    """
+    lag = "lag"
+    """
+    목표보다 뒤처졌다
     """
 
 
@@ -1715,7 +1765,7 @@ class GripperOpenMsg(BaseModel):
 
 class GripperGraspMsg(BaseModel):
     """
-    그리퍼로 잡기
+    그리퍼로 잡기: 닫아 잡거나 벌려 잡는다 (0050의 8)
     """
 
     id: Annotated[int | None, Field(ge=0)] = None
@@ -1735,6 +1785,31 @@ class GripperGraspMsg(BaseModel):
     """
     type: Literal["gripper_grasp"] = "gripper_grasp"
     body: GripperGrasp
+
+
+class GripperReleaseMsg(BaseModel):
+    """
+    쥔 것 풀기 (0050의 8): 잡은 쪽의 반대로 간다 (벌려 잡았으면 좁히고, 닫아 잡았으면 넓힌다). 잡은 것이 없으면
+    받지 않는다. 과열로 보호 정지한 팔에서도 사람 쪽은 받는다 (응용은 받지 않는다)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["gripper_release"] = "gripper_release"
+    body: GripperRelease
 
 
 class SetSpeedMsg(BaseModel):
@@ -1912,24 +1987,26 @@ class OffsetTarget(BaseModel):
     """
 
 
-class MoveLine(BaseModel):
+class Guard(BaseModel):
     """
-    직선 이동.
+    지킴이 (docs/decisions/0050-application-path.md의 9): 지킴이 있는 직선이 가는 동안 이 기준을 넘으면 같은 길에서
+    감속해 선다. 기준은 적어도 하나 준다. 밀기, 빼기, 홈에 넣기, 놓을 때 닿을 때까지 내려가기에 쓴다.
     """
 
     model_config = ConfigDict(
         extra="forbid",
     )
-    to: Annotated[
-        JointsTarget | PoseTarget | NamedTarget | OffsetTarget,
-        Field(discriminator="kind"),
-    ]
+    load_change_percent: float | None = None
     """
-    갈 곳
+    팔 관절 하나라도 부하가 직선을 시작할 때보다 이만큼 [%] 넘게 바뀌면(어느 쪽이든) 선다
     """
-    speed_mm_s: float | None = None
+    lag_deg: float | None = None
     """
-    끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+    팔 관절 하나라도 목표보다 이만큼 [°] 넘게 뒤처지면 선다
+    """
+    then: Annotated[GuardHold | GuardRetreat, Field(discriminator="kind")]
+    """
+    선 뒤에 할 일
     """
 
 
@@ -2408,6 +2485,33 @@ class WarningEvent(BaseModel):
     """
 
 
+class GuardTrip(BaseModel):
+    """
+    지킴이에 걸려 선 까닭: 끝 이벤트에 싣는다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cause: GuardCause
+    joint: Annotated[int, Field(ge=0, le=255)]
+    """
+    기준을 넘은 관절 (1 ~ 6)
+    """
+    value: float
+    """
+    넘은 값: 부하면 [%], 뒤처짐이면 [°]
+    """
+    limit: float
+    """
+    그 기준: 단위는 값과 같다
+    """
+    traveled_mm: float
+    """
+    직선을 시작한 자리에서 지킴이에 걸린 자리까지 끝점이 간 거리 [mm]
+    """
+
+
 class CameraOffResult(BaseModel):
     """
     끄기에서 카메라 파이 하나를 끈 결과.
@@ -2550,30 +2654,6 @@ class SetModeMsg(BaseModel):
     body: SetMode
 
 
-class MoveLineMsg(BaseModel):
-    """
-    직선 이동: 끝점이 곧게 간다
-    """
-
-    id: Annotated[int | None, Field(ge=0)] = None
-    """
-    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
-    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
-    """
-    seq: Annotated[int, Field(ge=0)]
-    """
-    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
-    것을 버린다)
-    """
-    t: Annotated[int, Field(ge=0)]
-    """
-    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
-    값을 읽은 박자의 때다
-    """
-    type: Literal["move_line"] = "move_line"
-    body: MoveLine
-
-
 class JogMsg(BaseModel):
     """
     조그 (흐름): 누르는 동안 계속 보낸다 (50 ms마다). 0.2초 안에 다음 것이 오지 않으면 감속해 선다. 번호를 주지
@@ -2642,6 +2722,32 @@ class MoveJoint(BaseModel):
     speed_percent: float | None = None
     """
     빠르기 [%]: 실행 루프의 속도·가속·저크 한계에 곱한다 (1 ~ 100). 없으면 100
+    """
+
+
+class MoveLine(BaseModel):
+    """
+    직선 이동.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    to: Annotated[
+        JointsTarget | PoseTarget | NamedTarget | OffsetTarget,
+        Field(discriminator="kind"),
+    ]
+    """
+    갈 곳
+    """
+    speed_mm_s: float | None = None
+    """
+    끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+    """
+    guard: Guard | None = None
+    """
+    지킴이 (0050의 9): 가는 동안 기준을 넘으면 같은 길에서 감속해 서고, 끝 이벤트에 까닭을 싣는다. 걸리면 줄의
+    다음 명령은 버린다 (그 명령들은 이 직선의 끝 자세에서 계획했다)
     """
 
 
@@ -2815,6 +2921,25 @@ class State(BaseModel):
     """
 
 
+class DoneEvent(BaseModel):
+    """
+    이동이 끝났다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["done"] = "done"
+    command: CommandRef
+    """
+    끝난 명령
+    """
+    guard: GuardTrip | None = None
+    """
+    지킴이에 걸려 섰다 (지킴이 있는 직선, 0050의 9). 물러나기면 물러난 뒤에 온다
+    """
+
+
 class PowerOffEvent(BaseModel):
     """
     꺼도 된다 (끄기의 끝, 0047의 2): 팔은 쉬는 자세에서 토크가 꺼졌고 기록을 닫았다. 컨트롤러는 이 뒤에 연결을
@@ -2866,6 +2991,30 @@ class MoveJointMsg(BaseModel):
     """
     type: Literal["move_joint"] = "move_joint"
     body: MoveJoint
+
+
+class MoveLineMsg(BaseModel):
+    """
+    직선 이동: 끝점이 곧게 간다. 지킴이를 주면 지킴이 있는 직선이다 (0050의 9)
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["move_line"] = "move_line"
+    body: MoveLine
 
 
 class PlanMsg(BaseModel):
@@ -3098,6 +3247,7 @@ type Message = Annotated[
     | MoveLineMsg
     | GripperOpenMsg
     | GripperGraspMsg
+    | GripperReleaseMsg
     | PauseMsg
     | ResumeMsg
     | StopMsg
@@ -3125,5 +3275,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.13"
+API_VERSION = "0.14"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

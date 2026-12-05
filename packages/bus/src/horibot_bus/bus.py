@@ -1394,21 +1394,6 @@ class GripEnd(BaseModel):
     """
 
 
-class DoneEvent(BaseModel):
-    """
-    이동이 끝났다
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    kind: Literal["done"] = "done"
-    command: CommandRef
-    """
-    끝난 명령
-    """
-
-
 class GripperDoneEvent(BaseModel):
     """
     그리퍼가 섰다
@@ -2376,6 +2361,25 @@ class GuardTrip(BaseModel):
     traveled_mm: float
     """
     직선을 시작한 자리에서 지킴이에 걸린 자리까지 끝점이 간 거리 [mm]
+    """
+
+
+class DoneEvent(BaseModel):
+    """
+    이동이 끝났다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["done"] = "done"
+    command: CommandRef
+    """
+    끝난 명령
+    """
+    guard: GuardTrip | None = None
+    """
+    지킴이에 걸려 섰다 (지킴이 있는 직선, 0050의 9). 물러나기면 물러난 뒤에 온다
     """
 
 
@@ -3460,9 +3464,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.13"
+API_VERSION = "0.14"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "5a2ca141"
+SCHEMA_HASH = "aebf6a10"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

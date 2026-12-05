@@ -903,9 +903,22 @@ fn segment_json(segment: &Segment) -> Value {
                 json!(speed.map(|v| rounded(v * 1e3, 6))),
             );
         }
-        Activity::Grip { width, grasp, .. } => {
+        Activity::Grip {
+            width,
+            grasp,
+            outward,
+            release,
+            ..
+        } => {
             body.insert("width_mm".to_owned(), json!(rounded(width, 3)));
             body.insert("grasp".to_owned(), json!(grasp));
+            // 벌려 잡기와 쥔 것 풀기는 그때만 적는다 (0050의 8)
+            if outward {
+                body.insert("outward".to_owned(), json!(true));
+            }
+            if release {
+                body.insert("release".to_owned(), json!(true));
+            }
         }
         _ => {}
     }

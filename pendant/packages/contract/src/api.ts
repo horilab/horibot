@@ -41,6 +41,7 @@ export type ToControllerEnvelope1 =
   | MoveLineMsg
   | GripperOpenMsg
   | GripperGraspMsg
+  | GripperReleaseMsg
   | PauseMsg
   | ResumeMsg
   | StopMsg
@@ -175,6 +176,10 @@ export type Event =
   | LockedEvent
   | UnlockedEvent
   | PoseChangedEvent;
+/**
+ * 지킴이의 기준 종류.
+ */
+export type GuardCause = "load" | "lag";
 /**
  * 보호 정지의 까닭.
  */
@@ -433,7 +438,7 @@ export interface OffsetTarget {
   offset_mm: [number, number, number];
 }
 /**
- * 직선 이동: 끝점이 곧게 간다
+ * 직선 이동: 끝점이 곧게 간다. 지킴이를 주면 지킴이 있는 직선이다 (0050의 9)
  */
 export interface MoveLineMsg {
   type: "move_line";
@@ -451,6 +456,45 @@ export interface MoveLine {
    * 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
    */
   speed_mm_s?: number | null;
+  /**
+   * 지킴이 (0050의 9): 가는 동안 기준을 넘으면 같은 길에서 감속해 서고, 끝 이벤트에 까닭을 싣는다. 걸리면 줄의
+   * 다음 명령은 버린다 (그 명령들은 이 직선의 끝 자세에서 계획했다)
+   */
+  guard?: Guard | null;
+}
+/**
+ * 지킴이 (docs/decisions/0050-application-path.md의 9): 지킴이 있는 직선이 가는 동안 이 기준을 넘으면 같은 길에서
+ * 감속해 선다. 기준은 적어도 하나 준다. 밀기, 빼기, 홈에 넣기, 놓을 때 닿을 때까지 내려가기에 쓴다.
+ */
+export interface Guard {
+  /**
+   * 팔 관절 하나라도 부하가 직선을 시작할 때보다 이만큼 [%] 넘게 바뀌면(어느 쪽이든) 선다
+   */
+  load_change_percent?: number | null;
+  /**
+   * 팔 관절 하나라도 목표보다 이만큼 [°] 넘게 뒤처지면 선다
+   */
+  lag_deg?: number | null;
+  /**
+   * 선 뒤에 할 일
+   */
+  then: GuardHold | GuardRetreat;
+}
+/**
+ * 선 자리에서 버틴다. 처짐 보정은 멈춘다: 더 밀지 않는다
+ */
+export interface GuardHold {
+  kind: "hold";
+}
+/**
+ * 들어온 길로 이만큼 물러나 선다
+ */
+export interface GuardRetreat {
+  kind: "retreat";
+  /**
+   * 물러날 거리 [mm]
+   */
+  distance_mm: number;
 }
 /**
  * 그리퍼 열기
@@ -473,7 +517,7 @@ export interface GripperOpen {
   queued: boolean;
 }
 /**
- * 그리퍼로 잡기
+ * 그리퍼로 잡기: 닫아 잡거나 벌려 잡는다 (0050의 8)
  */
 export interface GripperGraspMsg {
   type: "gripper_grasp";
@@ -484,10 +528,37 @@ export interface GripperGraspMsg {
  */
 export interface GripperGrasp {
   /**
-   * 이 폭을 향해 닫는다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
+   * 이 폭을 향해 간다 [mm]. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
    * 멈춘다)
    */
   width_mm: number;
+  /**
+   * 벌려 잡기: 넓히는 쪽으로 간다 (블록 홈에 손가락을 넣고 벌린다). 없거나 거짓이면 닫아 잡는다. 시작할 때의
+   * 폭에서 보아 가는 쪽이 맞지 않으면 시작하지 않는다
+   */
+  outward?: boolean;
+  /**
+   * 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+   */
+  queued: boolean;
+}
+/**
+ * 쥔 것 풀기 (0050의 8): 잡은 쪽의 반대로 간다 (벌려 잡았으면 좁히고, 닫아 잡았으면 넓힌다). 잡은 것이 없으면
+ * 받지 않는다. 과열로 보호 정지한 팔에서도 사람 쪽은 받는다 (응용은 받지 않는다)
+ */
+export interface GripperReleaseMsg {
+  type: "gripper_release";
+  body: GripperRelease;
+}
+/**
+ * 쥔 것 풀기.
+ */
+export interface GripperRelease {
+  /**
+   * 풀어 갈 폭 [mm]: 잡은 폭에서 반대쪽이어야 한다. 없으면 잡은 폭에서 로봇 설정의 풀기 거리(`[gripper]
+   * release_mm`)만큼 반대로 간다
+   */
+  width_mm?: number | null;
   /**
    * 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
    */
@@ -1552,6 +1623,10 @@ export interface EventMsg {
 export interface DoneEvent {
   kind: "done";
   command: CommandRef1;
+  /**
+   * 지킴이에 걸려 섰다 (지킴이 있는 직선, 0050의 9). 물러나기면 물러난 뒤에 온다
+   */
+  guard?: GuardTrip | null;
 }
 /**
  * 명령 하나를 가리킨다: 보낸 연결과 그 명령의 번호 (이벤트가 어느 손님의 어느 명령인지 알린다).
@@ -1565,6 +1640,28 @@ export interface CommandRef1 {
    * 명령 번호 (봉투의 `id`)
    */
   id: number;
+}
+/**
+ * 지킴이에 걸려 선 까닭: 끝 이벤트에 싣는다.
+ */
+export interface GuardTrip {
+  cause: GuardCause;
+  /**
+   * 기준을 넘은 관절 (1 ~ 6)
+   */
+  joint: number;
+  /**
+   * 넘은 값: 부하면 [%], 뒤처짐이면 [°]
+   */
+  value: number;
+  /**
+   * 그 기준: 단위는 값과 같다
+   */
+  limit: number;
+  /**
+   * 직선을 시작한 자리에서 지킴이에 걸린 자리까지 끝점이 간 거리 [mm]
+   */
+  traveled_mm: number;
 }
 /**
  * 그리퍼가 섰다
@@ -1964,4 +2061,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.13";
+export const API_VERSION = "0.14";

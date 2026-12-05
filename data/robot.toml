@@ -253,8 +253,9 @@ direction = -1
 d_gain = 96 # 22: 느린 움직임 재기로 골랐다 (2026-11-29, 0042): 1·2°/s의 섰다 뛰기가 D 32의 10·18번에서 0·0번이 됐다
 
 # 그리퍼 (0030, 0032): id(11부터), model, pinion_radius_mm, max_width_mm, force_percent(쥐는 힘, 과부하 기준보다 낮게),
-# speed_mm_s, grasp_tolerance_mm, 그리고 닫은 자리(손가락이 맞닿은 자리)를 영점처럼 재서 적는 position_offset, zero_raw,
-# direction. 힘과 빠르기는 시험값이고, 쥐는 힘은 박스를 쥐어 보고 정한다.
+# speed_mm_s, grasp_tolerance_mm, release_mm(쥔 것 풀기가 폭을 받지 않았을 때 잡은 폭에서 반대로 가는 거리, 0050의 8),
+# 그리고 닫은 자리(손가락이 맞닿은 자리)를 영점처럼 재서 적는 position_offset, zero_raw, direction. 힘과 빠르기는
+# 시험값이고, 쥐는 힘은 박스를 쥐어 보고 정한다.
 [gripper]
 id = 11
 model = "STS3215"
@@ -263,6 +264,7 @@ max_width_mm = 60 # 설계 값
 force_percent = 15
 speed_mm_s = 20
 grasp_tolerance_mm = 1.0
+release_mm = 6 # 가정 값 (0050의 8): 블록 날 기록으로 다시 본다
 # 영점 (2026-11-19, records/servo/2026-11-19_222630_zero): 서보로 손가락을 닫아 맞닿은 자리(힘 15 %, 짐 4 %에서 멈춤)에서
 # 쟀다. 서보 값이 늘면 닫히다 막히고, 줄이면 막힘 없이 벌어진다.
 position_offset = -588

@@ -16,9 +16,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horibot_api::{
     Backend, ClientKind, CommandRef, Event, FaultCause, Frame, Grip, GripperGrasp, GripperOpen,
-    Jog, JogFrame, JogKind, JogSpeed, JogStatus, JogStep, Mode, Motion, MoveJoint, MoveLine,
-    PauseCause, Phase, ReasonKind, RecordsStatus, ReplyCode, Safety, SetMode, SetSpeed, State,
-    StepSize, StopCause, Target, ToController, Urgency,
+    GripperRelease, Guard, GuardCause, GuardThen, GuardTrip, Jog, JogFrame, JogKind, JogSpeed,
+    JogStatus, JogStep, Mode, Motion, MoveJoint, MoveLine, PauseCause, Phase, ReasonKind,
+    RecordsStatus, ReplyCode, Safety, SetMode, SetSpeed, State, StepSize, StopCause, Target,
+    ToController, Urgency,
 };
 use horibot_client::{
     DEFAULT_URL, ENABLE_PERIOD, Enabling, Finished, Robot, StateAt, code_name, end_of,
@@ -41,9 +42,12 @@ const USAGE: &str = "\
   recover                       확인: 보호 정지나 고장의 까닭을 본 뒤 준비로 돌린다
   mode <manual|auto>            모드를 바꾼다 (응용은 자동 모드에서만 움직인다)
   move-joint <자세 | J1 … J6>    관절 이동: 이름 붙은 자세(home 등)나 관절 각 여섯 [°]
-  move-line <자세 | x y z>       직선 이동: 이름 붙은 자세나, 끝점을 지금 자리에서 옮길 거리 [mm] (방향은 그대로)
+  move-line <자세 | x y z>       직선 이동: 이름 붙은 자세나, 끝점을 지금 자리에서 옮길 거리 [mm] (방향은 그대로).
+                                --guard-load나 --guard-lag를 주면 지킴이에 걸릴 때 감속해 선다
   gripper open [폭]             그리퍼를 연다 (폭 [mm]을 주지 않으면 다 연다)
   gripper grasp <폭>            그 폭 [mm]을 향해 닫아 잡는다
+  gripper spread <폭>           그 폭 [mm]을 향해 벌려 잡는다 (블록 홈에 손가락을 넣고 벌린다)
+  gripper release [폭]          쥔 것을 푼다: 잡은 쪽의 반대로 간다 (폭을 주지 않으면 로봇 설정의 풀기 거리만큼)
   stop                          정지: 서고 줄을 비운다 (조종권 없이 된다)
   speed <%>                     속도 비율 (1 ~ 100): 모든 이동과 조그의 빠르기에 곱한다
   jog <joint|cartesian> <a1 … a6>
@@ -59,6 +63,9 @@ const USAGE: &str = "\
                    누른 채 보낸다 (시뮬레이션에서 펜던트의 규칙을 볼 때)
   --speed <값>     move-joint의 빠르기 [%] (기본 50), move-line의 끝점 빠르기 [mm/s] (기본은 로봇 설정)
   --tool           move-line의 거리를 도구 좌표계로 본다 (기본은 베이스 좌표계)
+  --guard-load <%> move-line의 지킴이: 팔 관절 하나라도 부하가 직선을 시작할 때보다 이만큼 넘게 바뀌면 선다
+  --guard-lag <°>  move-line의 지킴이: 팔 관절 하나라도 목표보다 이만큼 넘게 뒤처지면 선다
+  --retreat <mm>   지킴이에 걸려 선 뒤 들어온 길로 이만큼 물러난다 (주지 않으면 선 자리에서 버틴다)
   --json           state를 JSON 한 줄로 보인다 (관절 각을 자르지 않고: 다른 프로그램이 읽는다)
   --frame <base|tool>
                    직교 조그와 걸음의 기준 (기본 base: 사람이 선 자리에서 본 쪽)
@@ -91,9 +98,16 @@ enum Command {
     Recover,
     Mode(Mode),
     MoveJoint(Target),
-    MoveLine(Target),
+    /// 직선 이동과 지킴이
+    MoveLine(Target, Option<Guard>),
     GripperOpen(Option<f64>),
-    GripperGrasp(f64),
+    /// 잡을 폭 [mm]과 벌려 잡기
+    GripperGrasp {
+        width: f64,
+        outward: bool,
+    },
+    /// 풀어 갈 폭 [mm] (없으면 로봇 설정의 풀기 거리)
+    GripperRelease(Option<f64>),
     Stop,
     Speed(f64),
     /// 조그와 보내는 시간 [s]
@@ -174,6 +188,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut frame = None;
     let mut level = None;
     let mut seconds = None;
+    let mut guard_load = None;
+    let mut guard_lag = None;
+    let mut retreat = None;
     let mut words: Vec<String> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -203,6 +220,18 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 }
                 seconds = Some(value);
             }
+            "--guard-load" => {
+                let text = args.next().ok_or("--guard-load 뒤에 값이 없다")?;
+                guard_load = Some(number(&text, "부하 바뀜")?);
+            }
+            "--guard-lag" => {
+                let text = args.next().ok_or("--guard-lag 뒤에 값이 없다")?;
+                guard_lag = Some(number(&text, "뒤처짐")?);
+            }
+            "--retreat" => {
+                let text = args.next().ok_or("--retreat 뒤에 거리가 없다")?;
+                retreat = Some(number(&text, "물러남")?);
+            }
             "-h" | "--help" => return Err(String::new()),
             // 음수(-30)는 값이다
             other if other.starts_with("--") => return Err(format!("모르는 옵션이다: {other}")),
@@ -217,6 +246,20 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         } else {
             Err(format!("{first} 뒤에는 값이 없다: {}", values.join(" ")))
         }
+    };
+    // 지킴이: 기준을 하나라도 주면 생기고, 물러나기는 기준과 같이 준다 (값의 범위는 컨트롤러가 본다)
+    let guard = if guard_load.is_some() || guard_lag.is_some() {
+        Some(Guard {
+            load_change_percent: guard_load,
+            lag_deg: guard_lag,
+            then: retreat.map_or(GuardThen::Hold, |distance_mm| GuardThen::Retreat {
+                distance_mm,
+            }),
+        })
+    } else if retreat.is_some() {
+        return Err("--retreat는 --guard-load나 --guard-lag와 같이 쓴다".to_owned());
+    } else {
+        None
     };
     let command = match first.as_str() {
         "state" => none(Command::State)?,
@@ -250,23 +293,42 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 return Err("move-joint 뒤에는 자세 이름 하나나 관절 각 여섯 [°]이다".to_owned());
             }
         }),
-        "move-line" => Command::MoveLine(match values.as_slice() {
-            [pose] if pose.parse::<f64>().is_err() => Target::Named {
-                name: (*pose).to_owned(),
+        "move-line" => Command::MoveLine(
+            match values.as_slice() {
+                [pose] if pose.parse::<f64>().is_err() => Target::Named {
+                    name: (*pose).to_owned(),
+                },
+                [x, y, z] => Target::Offset {
+                    frame: if tool { Frame::Tool } else { Frame::Base },
+                    offset_mm: [number(x, "거리")?, number(y, "거리")?, number(z, "거리")?],
+                },
+                _ => {
+                    return Err(
+                        "move-line 뒤에는 자세 이름 하나나 옮길 거리 x y z [mm]다".to_owned()
+                    );
+                }
             },
-            [x, y, z] => Target::Offset {
-                frame: if tool { Frame::Tool } else { Frame::Base },
-                offset_mm: [number(x, "거리")?, number(y, "거리")?, number(z, "거리")?],
-            },
-            _ => {
-                return Err("move-line 뒤에는 자세 이름 하나나 옮길 거리 x y z [mm]다".to_owned());
-            }
-        }),
+            guard.clone(),
+        ),
         "gripper" => match values.as_slice() {
             ["open"] => Command::GripperOpen(None),
             ["open", width] => Command::GripperOpen(Some(number(width, "폭")?)),
-            ["grasp", width] => Command::GripperGrasp(number(width, "폭")?),
-            _ => return Err("gripper 뒤에는 open [폭]이나 grasp <폭>이다".to_owned()),
+            ["grasp", width] => Command::GripperGrasp {
+                width: number(width, "폭")?,
+                outward: false,
+            },
+            ["spread", width] => Command::GripperGrasp {
+                width: number(width, "폭")?,
+                outward: true,
+            },
+            ["release"] => Command::GripperRelease(None),
+            ["release", width] => Command::GripperRelease(Some(number(width, "폭")?)),
+            _ => {
+                return Err(
+                    "gripper 뒤에는 open [폭], grasp <폭>, spread <폭>, release [폭]이다"
+                        .to_owned(),
+                );
+            }
         },
         "jog" => {
             let (kind, axes) = jog_axes(&values, "jog")?;
@@ -312,11 +374,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         }
         other => return Err(format!("모르는 명령이다: {other}")),
     };
-    if tool && !matches!(command, Command::MoveLine(Target::Offset { .. })) {
+    if tool && !matches!(command, Command::MoveLine(Target::Offset { .. }, _)) {
         return Err("--tool은 move-line에서 거리를 줄 때만 쓴다".to_owned());
     }
-    if speed.is_some() && !matches!(command, Command::MoveJoint(_) | Command::MoveLine(_)) {
+    if speed.is_some() && !matches!(command, Command::MoveJoint(_) | Command::MoveLine(..)) {
         return Err("--speed는 move-joint와 move-line에서만 쓴다".to_owned());
+    }
+    if guard.is_some() && !matches!(command, Command::MoveLine(..)) {
+        return Err("--guard-load, --guard-lag, --retreat는 move-line에서만 쓴다".to_owned());
     }
     let jogging = matches!(command, Command::Jog(..) | Command::Step(_));
     if (frame.is_some() || level.is_some()) && !jogging {
@@ -393,9 +458,10 @@ async fn run(args: Args) -> Result<(), Failure> {
             | Command::Rest
             | Command::Shutdown
             | Command::MoveJoint(_)
-            | Command::MoveLine(_)
+            | Command::MoveLine(..)
             | Command::GripperOpen(_)
-            | Command::GripperGrasp(_)
+            | Command::GripperGrasp { .. }
+            | Command::GripperRelease(_)
     );
     let enabling = (args.pendant && moves).then(|| robot.press_enable());
     if enabling.is_some() {
@@ -442,10 +508,11 @@ async fn run(args: Args) -> Result<(), Failure> {
             })
             .await
         }
-        Command::MoveLine(to) => {
+        Command::MoveLine(to, guard) => {
             let command = ToController::MoveLine(MoveLine {
                 to,
                 speed_mm_s: args.speed,
+                guard,
             });
             with_control(&mut robot, async |robot: &mut Robot| {
                 run_motion(robot, command).await
@@ -462,8 +529,19 @@ async fn run(args: Args) -> Result<(), Failure> {
             })
             .await
         }
-        Command::GripperGrasp(width_mm) => {
+        Command::GripperGrasp { width, outward } => {
             let command = ToController::GripperGrasp(GripperGrasp {
+                width_mm: width,
+                outward,
+                queued: false,
+            });
+            with_control(&mut robot, async |robot: &mut Robot| {
+                run_motion(robot, command).await
+            })
+            .await
+        }
+        Command::GripperRelease(width_mm) => {
+            let command = ToController::GripperRelease(GripperRelease {
                 width_mm,
                 queued: false,
             });
@@ -865,10 +943,33 @@ fn joint_text(joint: Option<u8>) -> String {
     }
 }
 
+/// 지킴이에 걸린 까닭 (컨트롤러가 까닭 카드에 쓰는 글과 같은 꼴).
+fn trip_text(trip: &GuardTrip) -> String {
+    let (what, unit) = match trip.cause {
+        GuardCause::Load => ("부하 바뀜", "%"),
+        GuardCause::Lag => ("뒤처짐", "°"),
+    };
+    format!(
+        "J{} {what} {:.1}{unit}, 기준 {:.1}{unit}, {:.1} mm 간 자리",
+        trip.joint, trip.value, trip.limit, trip.traveled_mm
+    )
+}
+
 /// 이벤트 한 줄.
 fn describe(event: &Event) -> String {
     match event {
-        Event::Done { command } => format!("끝났다 (명령 {})", command.id),
+        Event::Done {
+            command,
+            guard: None,
+        } => format!("끝났다 (명령 {})", command.id),
+        Event::Done {
+            command,
+            guard: Some(trip),
+        } => format!(
+            "지킴이에 걸려 섰다 (명령 {}): {}",
+            command.id,
+            trip_text(trip)
+        ),
         Event::GripperDone {
             grasped, width_mm, ..
         } => format!(
@@ -1222,7 +1323,102 @@ mod tests {
         );
         assert_eq!(
             args("gripper grasp 12.5").unwrap().command,
-            Command::GripperGrasp(12.5)
+            Command::GripperGrasp {
+                width: 12.5,
+                outward: false
+            }
+        );
+    }
+
+    #[test]
+    fn grippers_spread_and_release() {
+        assert_eq!(
+            args("gripper spread 30").unwrap().command,
+            Command::GripperGrasp {
+                width: 30.0,
+                outward: true
+            }
+        );
+        assert_eq!(
+            args("gripper release").unwrap().command,
+            Command::GripperRelease(None)
+        );
+        assert_eq!(
+            args("gripper release 20").unwrap().command,
+            Command::GripperRelease(Some(20.0))
+        );
+        assert!(args("gripper spread").is_err(), "벌려 잡기는 폭을 준다");
+        assert!(args("gripper release 1 2").is_err());
+    }
+
+    #[test]
+    fn lines_take_a_guard() {
+        let down = Target::Offset {
+            frame: Frame::Base,
+            offset_mm: [0.0, 0.0, -40.0],
+        };
+        assert_eq!(
+            args("move-line 0 0 -40 --guard-load 15 --retreat 5")
+                .unwrap()
+                .command,
+            Command::MoveLine(
+                down.clone(),
+                Some(Guard {
+                    load_change_percent: Some(15.0),
+                    lag_deg: None,
+                    then: GuardThen::Retreat { distance_mm: 5.0 },
+                })
+            )
+        );
+        assert_eq!(
+            args("move-line 0 0 -40 --guard-lag 2").unwrap().command,
+            Command::MoveLine(
+                down.clone(),
+                Some(Guard {
+                    load_change_percent: None,
+                    lag_deg: Some(2.0),
+                    then: GuardThen::Hold,
+                })
+            )
+        );
+        assert_eq!(
+            args("move-line 0 0 -40").unwrap().command,
+            Command::MoveLine(down, None)
+        );
+        assert!(
+            args("move-line 0 0 -40 --retreat 5").is_err(),
+            "물러나기만으로는 지킴이가 아니다"
+        );
+        assert!(
+            args("move-joint home --guard-load 15").is_err(),
+            "지킴이는 직선에만"
+        );
+        assert!(args("gripper open --guard-lag 2").is_err());
+    }
+
+    #[test]
+    fn a_guard_trip_shows_on_done() {
+        let command = CommandRef { session: 1, id: 7 };
+        assert_eq!(
+            describe(&Event::Done {
+                command,
+                guard: None
+            }),
+            "끝났다 (명령 7)"
+        );
+        let trip = GuardTrip {
+            cause: GuardCause::Load,
+            joint: 3,
+            value: 18.24,
+            limit: 15.0,
+            traveled_mm: 22.5,
+        };
+        assert_eq!(
+            describe(&Event::Done {
+                command,
+                guard: Some(trip)
+            }),
+            "지킴이에 걸려 섰다 (명령 7): J3 부하 바뀜 18.2%, 기준 15.0%, 22.5 mm 간 자리"
         );
     }
 
@@ -1244,10 +1440,13 @@ mod tests {
         let line = args("move-line 0 0 30 --tool --speed 20").unwrap();
         assert_eq!(
             line.command,
-            Command::MoveLine(Target::Offset {
-                frame: Frame::Tool,
-                offset_mm: [0.0, 0.0, 30.0]
-            })
+            Command::MoveLine(
+                Target::Offset {
+                    frame: Frame::Tool,
+                    offset_mm: [0.0, 0.0, 30.0]
+                },
+                None
+            )
         );
         assert_eq!(line.speed, Some(20.0));
         assert!(args("move-joint 1 2 3").is_err());
