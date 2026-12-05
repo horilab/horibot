@@ -212,7 +212,8 @@ def _shoulder() -> list[ArmPart]:
 def _link(group: str, key: str, joint: int, model: ServoModel) -> list[ArmPart]:
     """링크 하나: 앞 관절의 출력 원판에 앉은 링크와, 끝 집(관절 joint)의 서보와 속 부품."""
     body = ArmPart(f"{group}/{group}", f"j{joint}", links.body(key))
-    inner = j.inner_parts(model, links.NECK_END, end_skirt=True) + j.inner_hardware(model)
+    lid = links.link_cover()  # 바람이 통하는 뒷덮개 (0029)
+    inner = j.inner_parts(model, links.NECK_END, True, lid) + j.inner_hardware(model)
     return [body, *_from_joint(group, joint, inner)]
 
 

@@ -542,6 +542,27 @@ def back_cover(neck_x: float = NECK_X) -> Compound:
             )
         )
         c = solid(c - cyl_y(j.K_M3_FREE / 2, seat + 2 * LAYER - 0.01, -HT - PLATE_T + 1, x, z))
+    # 바람이 통하는 판 (0029): 통 속 빈자리 전체를 연다. 서보 뒷면은 서보 받침 판이 덮지만, 그 판도 데워져 있어
+    # 바람을 맞히면 열이 빠진다. 창의 아래 끝은 어깨 집의 목 끝(NECK_X)이다 (J1 덮개로 내린 목 아래는 막아 둔다)
+    r = R_ENTRY - j.VENT_RIM
+    half = NECK_IN - j.VENT_RIM
+    cavity = cyl_y(r, BACK_OUT - 1, BACK_IN + 1)
+    cavity += box(NECK_X + 4.0, NECK_TOP_X, BACK_OUT - 1, BACK_IN + 1, -half, half)
+    cross = (-46.0, -34.0, -22.0, -10.0, 10.0, 20.5)
+    c = j.vent(
+        c, solid(cavity), (BACK_OUT, BACK_IN), (NECK_X, r + 1), NECK_IN + 2, cross, COVER_BOSS
+    )
+    # 가름벽: 한쪽 창으로 든 바람이 받침 판 뒷면 위(틈 3 mm)로 질러 반대쪽 창으로 나가지 않고, 서보 옆 주머니를
+    # 돌아 나가게 한다. 안쪽 면에서 받침 판 뒷면 0.4 ~ 0.6 앞까지(덮개를 뽑을 때의 층 경계)이고, 뒷면 가운데의
+    # 베어링 자리와 받침 나사 머리는 비킨다
+    wall_top = BACK_OUT + math.floor((-HT - PLATE_T - 0.4 - BACK_OUT) / LAYER + 1e-6) * LAYER
+    gap = BOSS_R + 2.0
+    heads = [x for x, z in BACK_HOLES if abs(z) < 3.5]
+    for a, b in ((-FAR + 1.0, -gap), (gap, NEAR - 1.0)):
+        seg = box(a, b, BACK_IN - 0.01, wall_top, -0.6, 0.6)
+        for hx in heads:
+            seg = solid(seg - box(hx - 3.6, hx + 3.6, BACK_IN, wall_top + 1, -2, 2))
+        c = solid(c + seg)
     return c
 
 

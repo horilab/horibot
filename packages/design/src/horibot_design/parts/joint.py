@@ -199,6 +199,15 @@ WING_T = 3.0
 WING_IN = HW + 0.54  # 12.9
 COVER_BOSS = ((3.0, 16.0), (3.0, -16.0))  # 뒷덮개 나사 자리 (x, z)
 COVER_SCREW = 12.0  # 뒷덮개 나사 M3 × 12
+# 바람이 통하는 뒷덮개 (0029): 판의 통 속 빈자리 위를 열고 비늘살을 남긴다. 선풍기 바람이 서보와 서보 받침에 닿게
+# 하려는 것이다 (0032의 서보 열). 바깥 면을 바닥에 둔 채 받침 없이 뽑힌다
+VENT_RIB_W = 1.2  # 살의 폭 (바닥에서, 벽 선 셋)
+VENT_SLOT_W = 3.2  # 살 사이 (바닥에서)
+VENT_SLANT_DEG = 40.0  # 살을 가운데 쪽으로 눕힌 각 (선 채에서). 45°보다 서 있어 걸치는 면이 아니다
+VENT_SPINE_HW = 1.2  # 가운데 등뼈의 반폭
+VENT_CROSS_W = 1.6  # 가로살의 폭
+VENT_RIM = 0.5  # 창이 빈자리 가장자리에서 들어온 길이
+VENT_PAD = 1.4  # 나사 기둥 둘레에 막아 두는 판
 # 서보 뒷면 나사: STS3215는 2 mm 자가탭(가진 것은 예전 SO-101에서 뺀 둥근머리, 전체 7.16 mm), STS3250은 M2다.
 # 구멍은 흔한 M2·ST2.2 둥근머리(머리 지름 4.0, 높이 1.6, 나사산 2.2까지)가 검정 세로 구멍의 줄어듦(M3에서 약 0.3)까지
 # 넣어 걸리지 않게 낸다. 머리 밑의 살(PLATE_T)이 2.2 mm라, 가진 자가탭 나사(머리 밑 5.5 ~ 6.0으로 본다)가 서보에
@@ -641,6 +650,66 @@ def back_cover(neck_x: float, end_skirt: bool) -> Compound:
         )
         c = solid(c - cyl_y(K_M3_FREE / 2, seat + 2 * LAYER - 0.01, L1 - PLATE_T + 1, x, z))
     return c
+
+
+def _louvers(y0: float, y1: float, x0: float, x1: float, z_max: float) -> Compound:
+    """등뼈와 비늘살: 서보 좌표 x로 긴 살을 z로 늘어놓고, 안쪽 면(y1)으로 갈수록 가운데 쪽으로 눕힌다.
+
+    덮개 면을 비스듬히 치는 바람은 면을 따라 z 쪽으로 흐른다. 가운데를 두고 거울 꼴이라, 바람이 어느 쪽에서 오든
+    바람 쪽 절반은 받아들이고 반대쪽 절반은 빨려 나가는 쪽으로 눕는다.
+    """
+    shift = (y1 - y0) * math.tan(math.radians(VENT_SLANT_DEG))
+    out = box(x0, x1, y0, y1, -VENT_SPINE_HW, VENT_SPINE_HW)
+    z = VENT_SPINE_HW + VENT_SLOT_W
+    while z < z_max:
+        for sg in (1, -1):
+            a, b = sg * z, sg * (z + VENT_RIB_W)
+            pts = [(y0, a), (y0, b), (y1, b - sg * shift), (y1, a - sg * shift)]
+            out += prism_x(pts, x0, x1)
+        z += VENT_RIB_W + VENT_SLOT_W
+    return solid(out)
+
+
+def vent(
+    cover: Compound,
+    cavity: Compound,
+    plate: tuple[float, float],
+    xs: tuple[float, float],
+    z_max: float,
+    cross: tuple[float, ...],
+    bosses: tuple[tuple[float, float], ...] = COVER_BOSS,
+) -> Compound:
+    """덮개 판(plate = 바깥 면 y, 안쪽 면 y)에서 cavity 위를 열고 비늘살과 가로살(x = cross)을 남긴다.
+
+    나사 기둥 둘레(VENT_PAD)는 막아 둔다. 살은 x = xs 사이에 놓는다.
+    """
+    y0, y1 = plate
+    e = 0.05
+    keep = None
+    for x, z in bosses:
+        pad = cyl_y(COVER_BOSS_R + VENT_PAD, y0 - 2, y1 + 2, x, z)
+        keep = pad if keep is None else keep + pad
+    window = solid(cavity - keep) & box(-200, 200, y0 - e, y1 + e, -200, 200)
+    ribs = _louvers(y0 - e, y1 + e, xs[0], xs[1], z_max)
+    for x in cross:
+        cw = VENT_CROSS_W / 2
+        ribs = solid(ribs + box(x - cw, x + cw, y0 - e, y1 + e, -z_max, z_max))
+    return solid(cover - solid(solid(window) - ribs))
+
+
+def vented_back_cover(neck_x: float, end_skirt: bool = True) -> Compound:
+    """바람이 통하는 뒷덮개 (링크 끝 집, J3·J4 서보): back_cover의 판에서 통 속 빈자리 전체를 연다 (0029).
+
+    STS 관절의 서보 받침은 틀 모양이라 서보 뒷면이 창 밑에 드러난다. 손목 덮개(parts/wrist.py)는 바깥 면으로
+    D405 선이 지나가고 서보가 뜨겁지 않아 back_cover를 그대로 쓴다.
+    """
+    r = R_ENTRY - VENT_RIM
+    half = NECK_HW - 2.6 - VENT_RIM
+    cavity = cyl_y(r, BACK_OUT - 1, BACK_IN + 1)
+    cavity += box(neck_x + 3.0, -12.0, BACK_OUT - 1, BACK_IN + 1, -half, half)
+    cross = tuple(x for x in (-34.0, -25.0, -16.0, -7.0, 12.5) if x > neck_x + 5)
+    cover = back_cover(neck_x, end_skirt)
+    return vent(cover, solid(cavity), (BACK_OUT, BACK_IN), (neck_x, r + 1), r + 2, cross)
 
 
 # ------------------------------------------------------------------------------------------------

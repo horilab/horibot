@@ -1,0 +1,41 @@
+{
+ "name": "vent-covers",
+ "made": "2026-12-06T04:36:31",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-black-dd0e3b.3mf",
+   "image": "01-black-dd0e3b.png",
+   "color": "black",
+   "preset": "0.20mm Standard @BBL X1C",
+   "minutes": 51,
+   "grams": 17.9,
+   "parts": [
+    {
+     "file": "j1_cover.stl",
+     "label": "J1 뒷덮개",
+     "module": "base",
+     "count": 1,
+     "sha": "2b21c2d32455",
+     "height_mm": 5.4,
+     "base_mm2": 3050,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "link_cover.stl",
+     "label": "링크 뒷덮개",
+     "module": "links",
+     "count": 2,
+     "sha": "1068c7f4dc14",
+     "height_mm": 4.8,
+     "base_mm2": 1678,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

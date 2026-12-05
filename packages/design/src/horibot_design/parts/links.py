@@ -606,8 +606,8 @@ def body(name: str) -> Compound:
 
 
 def link_cover() -> Compound:
-    """링크 끝 집의 뒷덮개 (검정). 목이 관으로 내려가는 자리까지 덮는다."""
-    return j.back_cover(NECK_END, end_skirt=True)
+    """링크 끝 집의 뒷덮개 (검정, 바람이 통하는 판). 목이 관으로 내려가는 자리까지 덮는다."""
+    return j.vented_back_cover(NECK_END, end_skirt=True)
 
 
 # ------------------------------------------------------------------------------------------------
