@@ -2,6 +2,7 @@
 
 import csv
 import json
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -64,4 +65,32 @@ def test_snapshots_write_images_rows_and_meta(tmp_path: Path) -> None:
     with (folder / "frames.csv").open(encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert [r["depth"] for r in rows] == ["1764300000457_depth.png", "1764300000500_depth.png"]
-    assert json.loads((folder / "meta.json").read_text(encoding="utf-8")) == {"saved": 2}
+    # 파일은 뒤 스레드가 쓰고, close가 다 쓴 뒤 센 수를 남긴다
+    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    assert meta == {"saved": 2, "dropped_writes": 0}
+
+
+def test_lossless_snapshots_keep_color_and_exposure_per_frame(tmp_path: Path) -> None:
+    """버티기마다 잇단 장을 무손실로 (jenga 사진 판): 컬러도 PNG, 장마다 모드와 노출을 frames.csv에, 왼쪽 눈 영상도 쓴다."""
+    exposure = {
+        "exposure_us": 8000.0,
+        "gain": 16.0,
+        "auto_exposure": False,
+        "white_balance": 4600.0,
+    }
+    base = _frame(1_764_300_000.4567)
+    header = replace(base.header, fps=5, exposure=exposure, infrared_no=31)
+    frame = Frame(header, base.depth, base.color_yuyv, np.full((2, 4, 2), 128, dtype=np.uint8))
+    snapshots = d405_view.Snapshots(tmp_path / "view", lossless=True)
+    color = d405_view.to_bgr(frame.color_yuyv)
+    snapshots.save(frame, color)
+    snapshots.close({})
+    folder = tmp_path / "view"
+    saved = cv2.imread(str(folder / "1764300000457_color.png"), cv2.IMREAD_UNCHANGED)
+    assert saved is not None and np.array_equal(saved, color)
+    assert (folder / "1764300000457_infrared.png").exists()
+    with (folder / "frames.csv").open(encoding="utf-8") as f:
+        (row,) = list(csv.DictReader(f))
+    assert row["mode"] == "4x2@5+ir"
+    assert float(row["exposure_us"]) == 8000.0 and row["auto_exposure"] == "False"
+    assert snapshots.modes["4x2@5+ir"]["first_captured"] == header.captured

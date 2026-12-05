@@ -6,8 +6,10 @@ uv run serve.py [--tls /var/lib/horilab/tls/home.pem] [--port 443] [--camera aut
 
 - 카메라는 켤 때 고른다(auto): RealSense가 있으면 D405, 없으면 MJPEG를 내는 USB 카메라(UVC, 셀 카메라).
 - 카메라는 보는 쪽(화면, PC의 원본 받기)이 있을 때만 켠다. 원본은 zmq XPUB라 PC가 구독하면 보는 쪽으로 센다.
-- 원본(D405): 포트에 영상(머리 + 뎁스 Z16 + 컬러 YUYV, horibot_camera.message), 포트 + 1에 시계 재기. 받는 쪽은
-  PC의 tools/d405_view.py와 horibot_camera.receiver다.
+- 원본(D405): 포트에 영상(머리 + 뎁스 Z16 + 컬러 YUYV [+ 왼쪽 눈 영상 UYVY], horibot_camera.message), 포트 + 1에 시계
+  재기, 포트 + 2에 조작 통로(노출 고정, 모드 바꾸기, 상태, horibot_camera.control). 받는 쪽은 PC의
+  tools/d405_view.py와 horibot_camera.receiver, 조작은 tools/d405_control.py다. 머리에는 장마다 노출 값과 흐름 사이
+  외부 값을 싣는다.
 - 미리보기(D405): 컬러 YUYV를 Y, U, V 평면으로 나눠 simplejpeg로 누른다. 보낼 장만 누른다.
 - 미리보기(UVC): 카메라가 낸 640×480 MJPEG를 다시 누르지 않고 보낸다 (장마다 16 kB쯤, hori3 2026-12-01).
 - D405는 장이 STALL_S 동안 오지 않으면 카메라를 다시 연다 (꽂고 처음 켤 때 영상이 오지 않을 때가 있다, 0031).
@@ -19,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
 import queue
 import signal
 import threading
@@ -30,6 +33,7 @@ from typing import Any
 import zmq
 
 from horibot_camera import preview
+from horibot_camera.control import COMMANDS, CONTROL_OFFSET
 from horibot_camera.message import Header, encode, end_message, exposure_middle
 from horibot_camera.preview import Hub, Picture, Sink
 
@@ -39,6 +43,24 @@ STALL_S = 5.0  # 이만큼 장이 오지 않으면 카메라를 다시 연다
 OPEN_TRIES = 4
 RETRY_S = 10.0  # 카메라를 열지 못했을 때 다시 해 보기까지
 REPORT_S = 600.0
+COMMAND_WAIT_S = (
+    15.0  # 조작 통로가 카메라 스레드의 답을 기다리는 시간 (모드 바꾸기는 다시 열어 첫 장까지)
+)
+# 장의 노출 메타데이터 (pyrealsense2 frame_metadata_value) → 머리의 이름. 깊이 장에서 먼저 읽는다: 노출 옵션과 같은
+# 단위(µs)다. 화이트밸런스는 컬러 장에만 있다
+EXPOSURE_META = (
+    ("actual_exposure", "exposure_us"),
+    ("gain_level", "gain"),
+    ("auto_exposure", "auto_exposure"),
+    ("white_balance", "white_balance"),
+)
+STATE_OPTIONS = (  # 상태에 보이는 센서 옵션 (pyrealsense2 option)
+    "enable_auto_exposure",
+    "exposure",
+    "gain",
+    "enable_auto_white_balance",
+    "white_balance",
+)
 
 
 def temperature() -> float | None:
@@ -121,6 +143,47 @@ class Raw:
             rep.close(0)
 
 
+class Control:
+    """조작 통로 (zmq REP, 원본 포트 + 2, horibot_camera.control): JSON 명령 하나에 JSON 답 하나. 명령 하나가 틀려도
+    통로는 계속 돈다."""
+
+    def __init__(self, port: int, handle: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+        self.port = port
+        self.handle = handle
+        self.ctx = zmq.Context()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(2)
+        self.ctx.term()
+
+    def _serve(self) -> None:
+        rep = self.ctx.socket(zmq.REP)
+        rep.bind(f"tcp://*:{self.port}")
+        try:
+            while not self._stop.is_set():
+                if not rep.poll(200):
+                    continue
+                raw = rep.recv()
+                try:
+                    command = json.loads(raw)
+                    if not isinstance(command, dict) or command.get("cmd") not in COMMANDS:
+                        raise ValueError(
+                            f"cmd는 {', '.join(COMMANDS)} 가운데 하나다: {raw[:200]!r}"
+                        )
+                    answer = self.handle(command)
+                except Exception as error:
+                    answer = {"ok": False, "error": str(error)}
+                rep.send(json.dumps(answer, ensure_ascii=False).encode())
+        finally:
+            rep.close(0)
+
+
 # --- D405 ---------------------------------------------------------------------------------------------
 
 
@@ -139,17 +202,110 @@ def lens_values(stream: Any) -> dict[str, Any]:
     }
 
 
+def frame_meta(frame: Any, key: Any) -> float | None:
+    """장의 메타데이터 하나 (pyrealsense2 frame_metadata_value). 없으면 None."""
+    return frame.get_frame_metadata(key) if frame.supports_frame_metadata(key) else None
+
+
+def stream_extrinsics(streams: dict[str, Any]) -> dict[str, Any]:
+    """흐름 사이의 공장 외부 값 ({"color->depth": …}): rotation은 librealsense대로 열 차례 9개, translation은 m."""
+    out: dict[str, Any] = {}
+    names = list(streams)
+    for k, a in enumerate(names):
+        for b in names[k + 1 :]:
+            e = streams[a].get_extrinsics_to(streams[b])
+            out[f"{a}->{b}"] = {
+                "rotation": [float(v) for v in e.rotation],
+                "translation_m": [float(v) for v in e.translation],
+            }
+    return out
+
+
+def exposure_setting(command: dict[str, Any]) -> dict[str, Any]:
+    """exposure 명령 → 카메라에 걸 노출: {"auto": True} 또는 exposure_us, gain(, white_balance). lock은 D405가 푼다."""
+    if command.get("auto"):
+        return {"auto": True}
+    try:
+        out = {"exposure_us": float(command["exposure_us"]), "gain": float(command["gain"])}
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(
+            "노출을 고정하려면 exposure_us와 gain을 준다 (아니면 auto나 lock)"
+        ) from error
+    if command.get("white_balance") is not None:
+        out["white_balance"] = float(command["white_balance"])
+    return out
+
+
+def mode_setting(command: dict[str, Any]) -> tuple[int, int, int, bool]:
+    """mode 명령 → (폭, 높이, 초당 장, 왼쪽 눈 영상을 같이 받는지)."""
+    try:
+        width, height, fps = int(command["width"]), int(command["height"]), int(command["fps"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("mode 명령에는 width, height, fps를 준다") from error
+    return width, height, fps, bool(command.get("infrared", False))
+
+
+def apply_exposure(sensor: Any, setting: dict[str, Any]) -> None:
+    """센서(D405는 Stereo Module 하나)에 노출을 건다. 값은 옵션의 걸음과 범위에 맞춘다."""
+    import pyrealsense2 as rs
+
+    def put(option: Any, value: float) -> None:
+        r = sensor.get_option_range(option)
+        step = r.step if r.step > 0 else 1.0
+        sensor.set_option(
+            option, min(max(round((value - r.min) / step) * step + r.min, r.min), r.max)
+        )
+
+    if setting.get("auto"):
+        sensor.set_option(rs.option.enable_auto_exposure, 1)
+        if sensor.supports(rs.option.enable_auto_white_balance):
+            sensor.set_option(rs.option.enable_auto_white_balance, 1)
+        return
+    # 값을 먼저 넣고 자동을 끈다 (끄는 순간의 장이 공장 기본 값으로 찍히지 않게). 자동이 켜진 동안 값을 받지 않는
+    # 센서면 끈 뒤에 다시 넣는다
+    with contextlib.suppress(RuntimeError):
+        put(rs.option.exposure, setting["exposure_us"])
+        put(rs.option.gain, setting["gain"])
+    sensor.set_option(rs.option.enable_auto_exposure, 0)
+    put(rs.option.exposure, setting["exposure_us"])
+    put(rs.option.gain, setting["gain"])
+    if "white_balance" in setting and sensor.supports(rs.option.white_balance):
+        sensor.set_option(rs.option.enable_auto_white_balance, 0)
+        put(rs.option.white_balance, setting["white_balance"])
+
+
+def sensor_options(sensor: Any) -> dict[str, float]:
+    import pyrealsense2 as rs
+
+    out = {}
+    for name in STATE_OPTIONS:
+        option = getattr(rs.option, name)
+        if sensor.supports(option):
+            out[name] = sensor.get_option(option)
+    return out
+
+
 class D405:
-    """D405: 뎁스와 컬러(YUYV)를 같이 받아 원본은 PC로, 컬러는 미리보기로 넘긴다."""
+    """D405: 뎁스와 컬러(YUYV), 고르면 왼쪽 눈 영상(UYVY, 라이브러리 이름 infrared)을 같이 받아 원본은 PC로, 컬러는
+    미리보기로 넘긴다. 노출과 모드는 조작 통로(request)가 바꾼다."""
 
     camera = "D405"
 
     def __init__(self, width: int, height: int, fps: int, raw: Raw | None) -> None:
         self.width, self.height, self.fps = width, height, fps
+        self.infrared = False
         self.raw = raw
         self.seq = 0  # 원본을 보낸 번호 (서비스가 켜질 때 0부터. 카메라를 다시 켜도 이어 센다)
         self.gaps = {"depth": 0, "color": 0, "depth_repeats": 0}
         self.reopened = 0
+        self.exposure: dict[str, Any] = {"auto": True}  # 카메라를 열 때마다 걸 노출
+        self.last_exposure: dict[str, Any] | None = None  # 마지막 장의 노출 (메타데이터)
+        self.extrinsics: dict[str, Any] | None = None
+        self.streaming = False  # 카메라 스레드가 장을 받는 중 (명령을 장 사이에 처리한다)
+        self._lock = threading.Lock()
+        self._commands: queue.Queue[tuple[dict[str, Any], queue.Queue[dict[str, Any]]]] = (
+            queue.Queue()
+        )
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -163,106 +319,273 @@ class D405:
         if self._thread is not None:
             self._thread.join(5)
 
-    def _open(self) -> tuple[Any, float, dict[str, Any]]:
+    # --- 조작 통로 ---
+
+    def request(self, command: dict[str, Any]) -> dict[str, Any]:
+        """조작 통로의 명령 (Control 스레드에서 부른다). 카메라가 켜져 있으면 카메라 스레드가 장 사이에 처리한다."""
+        with self._lock:
+            if not self.streaming:
+                return self._offline(command)
+            reply: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
+            self._commands.put((command, reply))
+        try:
+            return reply.get(timeout=COMMAND_WAIT_S)
+        except queue.Empty:
+            return {
+                "ok": False,
+                "error": f"카메라가 {COMMAND_WAIT_S:.0f} s 안에 명령을 처리하지 않았다",
+            }
+
+    def state(self, sensor: Any = None) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "camera": self.camera,
+            "streaming": self.streaming,
+            "mode": {
+                "width": self.width,
+                "height": self.height,
+                "fps": self.fps,
+                "infrared": self.infrared,
+            },
+            "exposure_setting": self.exposure,
+            "last_exposure": self.last_exposure,
+            "extrinsics": self.extrinsics,
+        }
+        if sensor is not None:
+            out["options"] = sensor_options(sensor)
+        return out
+
+    def _offline(self, command: dict[str, Any]) -> dict[str, Any]:
+        """카메라가 꺼져 있을 때: 설정만 바꿔 다음에 열 때 건다 (self._lock 안에서 부른다)."""
+        try:
+            if command["cmd"] == "exposure":
+                if command.get("lock"):
+                    raise ValueError(
+                        "카메라가 꺼져 있어 지금 노출을 모른다: 영상을 받는 쪽이 붙은 뒤에 고정한다"
+                    )
+                self.exposure = exposure_setting(command)
+            elif command["cmd"] == "mode":
+                self.width, self.height, self.fps, self.infrared = mode_setting(command)
+            return {"ok": True, **self.state()}
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+
+    def _online(
+        self, command: dict[str, Any], sensor: Any
+    ) -> tuple[dict[str, Any], tuple[int, int, int, bool] | None]:
+        """카메라 스레드에서 명령 하나: (답, 모드를 바꿨으면 앞 모드). 모드를 바꾸면 답은 다시 연 뒤에 한다."""
+        try:
+            if command["cmd"] == "exposure":
+                if command.get("lock"):
+                    last = self.last_exposure or {}
+                    if last.get("exposure_us") is None or last.get("gain") is None:
+                        raise ValueError("장의 노출 메타데이터가 없어 고정할 값을 모른다")
+                    setting = {
+                        "exposure_us": float(last["exposure_us"]),
+                        "gain": float(last["gain"]),
+                    }
+                    if last.get("white_balance") is not None:
+                        setting["white_balance"] = float(last["white_balance"])
+                else:
+                    setting = exposure_setting(command)
+                apply_exposure(sensor, setting)
+                self.exposure = setting
+            elif command["cmd"] == "mode":
+                previous = (self.width, self.height, self.fps, self.infrared)
+                wanted = mode_setting(command)
+                if wanted != previous:
+                    self.width, self.height, self.fps, self.infrared = wanted
+                    return {}, previous
+            return {"ok": True, **self.state(sensor)}, None
+        except Exception as error:
+            return {"ok": False, "error": str(error)}, None
+
+    # --- 카메라 스레드 ---
+
+    def _open(
+        self, tries: int = OPEN_TRIES
+    ) -> tuple[Any, Any, float, dict[str, Any], dict[str, Any]]:
+        """카메라를 연다. 모드를 바꿀 때는 한 번만 열어 본다 (USB 2 대역이 모자란 모드는 장이 오지 않는다: 바로 앞
+        모드로 돌아간다)."""
         import pyrealsense2 as rs
 
-        for attempt in range(1, OPEN_TRIES + 1):
+        for attempt in range(1, tries + 1):
             config = rs.config()
             config.enable_stream(rs.stream.depth, self.width, self.height, rs.format.z16, self.fps)
             config.enable_stream(rs.stream.color, self.width, self.height, rs.format.yuyv, self.fps)
+            if self.infrared:
+                # 왼쪽 눈의 색 흐름 (인덱스 0의 UYVY): 깊이와 외부 값이 항등이다
+                config.enable_stream(
+                    rs.stream.infrared, 0, self.width, self.height, rs.format.uyvy, self.fps
+                )
             pipe = rs.pipeline()
-            profile = pipe.start(config)
+            profile = pipe.start(config)  # 없는 모드면 여기서 RuntimeError
+            sensor = profile.get_device().first_depth_sensor()
+            apply_exposure(sensor, self.exposure)
             ok, _ = pipe.try_wait_for_frames(FIRST_FRAME_MS)
             if ok:
-                scale = profile.get_device().first_depth_sensor().get_depth_scale()
-                lens = {
-                    name: lens_values(profile.get_stream(stream))
-                    for name, stream in (("color", rs.stream.color), ("depth", rs.stream.depth))
+                streams = {
+                    "color": profile.get_stream(rs.stream.color),
+                    "depth": profile.get_stream(rs.stream.depth),
                 }
-                return pipe, scale, lens
+                if self.infrared:
+                    streams["infrared"] = profile.get_stream(rs.stream.infrared)
+                lens = {name: lens_values(stream) for name, stream in streams.items()}
+                return pipe, sensor, sensor.get_depth_scale(), lens, stream_extrinsics(streams)
             pipe.stop()
             print(
                 f"D405를 열었지만 {FIRST_FRAME_MS} ms 안에 장이 오지 않았다 ({attempt}번째)",
                 flush=True,
             )
-        raise RuntimeError(f"D405를 {OPEN_TRIES}번 열었지만 영상이 오지 않았다")
+        raise RuntimeError(f"D405를 {tries}번 열었지만 영상이 오지 않았다")
 
     def _run(self, sink: Sink) -> None:
         import pyrealsense2 as rs
 
         meta_key = rs.frame_metadata_value
 
-        def meta(frame: Any, key: Any) -> float | None:
-            return frame.get_frame_metadata(key) if frame.supports_frame_metadata(key) else None
+        def exposure_of(depth: Any, color: Any) -> dict[str, Any] | None:
+            out: dict[str, Any] = {}
+            for key, name in EXPOSURE_META:
+                value = frame_meta(depth, getattr(meta_key, key))
+                out[name] = (
+                    value if value is not None else frame_meta(color, getattr(meta_key, key))
+                )
+            if all(v is None for v in out.values()):
+                return None
+            if out["auto_exposure"] is not None:
+                out["auto_exposure"] = bool(out["auto_exposure"])
+            return out
 
+        # 모드 바꾸기의 답: (답 큐, 시작한 때, 앞 모드). 새 모드의 첫 장에서 답한다
+        pending: tuple[queue.Queue[dict[str, Any]], float, tuple[int, int, int, bool]] | None = None
         while not self._stop.is_set():
             try:
-                pipe, scale, lens = self._open()
+                pipe, sensor, scale, lens, extrinsics = self._open(1 if pending else OPEN_TRIES)
             except RuntimeError as error:
+                if pending is not None:
+                    reply, _, previous = pending
+                    self.width, self.height, self.fps, self.infrared = previous
+                    reply.put(
+                        {"ok": False, "error": f"그 모드로 열지 못해 앞 모드로 돌아갔다: {error}"}
+                    )
+                    pending = None
+                    continue
                 sink.status(False, str(error))
                 self._stop.wait(RETRY_S)
                 continue
+            with self._lock:
+                self.streaming = True
+                self.extrinsics = extrinsics
             sink.status(True)
             last: tuple[int, int] | None = None
             last_frame = time.monotonic()
+            reopen = False
             try:
-                while not self._stop.is_set():
+                while not self._stop.is_set() and not reopen:
                     ok, frames = pipe.try_wait_for_frames(1000)
                     now = time.monotonic()
-                    if not ok:
-                        if now - last_frame > STALL_S:
-                            print(
-                                f"{STALL_S:.0f}초 동안 장이 오지 않아 D405를 다시 연다", flush=True
-                            )
-                            sink.status(False, "장이 오지 않아 카메라를 다시 여는 중")
-                            self.reopened += 1
+                    if ok:
+                        received = time.time()
+                        depth, color = frames.get_depth_frame(), frames.get_color_frame()
+                        infrared = (
+                            frames.first_or_default(rs.stream.infrared) if self.infrared else None
+                        )
+                        if depth and color and (infrared is None or infrared):
+                            last_frame = now
+                            self.last_exposure = exposure_of(depth, color)
+                            self._send(sink, depth, color, infrared, received, scale, lens, last)
+                            last = (depth.get_frame_number(), color.get_frame_number())
+                            if pending is not None:
+                                reply, started, _ = pending
+                                answer = {"switch_s": round(now - started, 3), **self.state(sensor)}
+                                reply.put({"ok": True, **answer})
+                                pending = None
+                    elif now - last_frame > STALL_S:
+                        print(f"{STALL_S:.0f}초 동안 장이 오지 않아 D405를 다시 연다", flush=True)
+                        sink.status(False, "장이 오지 않아 카메라를 다시 여는 중")
+                        self.reopened += 1
+                        break
+                    while not reopen:  # 조작 통로의 명령은 장 사이에 처리한다
+                        try:
+                            command, reply = self._commands.get_nowait()
+                        except queue.Empty:
                             break
-                        continue
-                    received = time.time()
-                    depth, color = frames.get_depth_frame(), frames.get_color_frame()
-                    if not depth or not color:
-                        continue
-                    last_frame = now
-                    numbers = (depth.get_frame_number(), color.get_frame_number())
-                    if last is not None:
-                        self.gaps["depth"] += max(0, numbers[0] - last[0] - 1)
-                        self.gaps["color"] += max(0, numbers[1] - last[1] - 1)
-                        self.gaps["depth_repeats"] += numbers[0] == last[0]
-                    last = numbers
-                    captured = exposure_middle(
-                        depth.get_timestamp(),
-                        meta(depth, meta_key.frame_timestamp),
-                        meta(depth, meta_key.sensor_timestamp),
-                    )
-                    color_bytes = bytes(color.get_data())
-                    if self.raw is not None and self.raw.subscribed:
-                        header = Header(
-                            seq=self.seq,
-                            depth_no=numbers[0],
-                            color_no=numbers[1],
-                            width=self.width,
-                            height=self.height,
-                            depth_scale=scale,
-                            captured=captured,
-                            received=received,
-                            sent=time.time(),
-                            intrinsics=lens,
-                        )
-                        self.raw.send(encode(header, bytes(depth.get_data()), color_bytes))
-                        self.seq += 1
-                    sink.picture(
-                        Picture(
-                            captured_ms=(captured if captured is not None else received) * 1000,
-                            width=self.width,
-                            height=self.height,
-                            make_jpeg=lambda data=color_bytes: preview.yuyv_jpeg(
-                                data, self.width, self.height
-                            ),
-                        )
-                    )
+                        answer, previous = self._online(command, sensor)
+                        if previous is None:
+                            reply.put(answer)
+                        else:
+                            pending = (reply, now, previous)
+                            reopen = True
             finally:
                 pipe.stop()
+        with self._lock:
+            self.streaming = False
+            while True:
+                try:
+                    command, reply = self._commands.get_nowait()
+                except queue.Empty:
+                    break
+                reply.put(self._offline(command))
+        if pending is not None:
+            pending[0].put({"ok": False, "error": "모드를 바꾸는 중에 카메라를 껐다"})
         sink.status(False)
+
+    def _send(
+        self,
+        sink: Sink,
+        depth: Any,
+        color: Any,
+        infrared: Any,
+        received: float,
+        scale: float,
+        lens: dict[str, Any],
+        last: tuple[int, int] | None,
+    ) -> None:
+        """장 하나를 원본(구독하는 쪽이 있으면)과 미리보기로 넘기고 빠진 장을 센다."""
+        import pyrealsense2 as rs
+
+        meta_key = rs.frame_metadata_value
+        numbers = (depth.get_frame_number(), color.get_frame_number())
+        if last is not None:
+            self.gaps["depth"] += max(0, numbers[0] - last[0] - 1)
+            self.gaps["color"] += max(0, numbers[1] - last[1] - 1)
+            self.gaps["depth_repeats"] += numbers[0] == last[0]
+        captured = exposure_middle(
+            depth.get_timestamp(),
+            frame_meta(depth, meta_key.frame_timestamp),
+            frame_meta(depth, meta_key.sensor_timestamp),
+        )
+        color_bytes = bytes(color.get_data())
+        if self.raw is not None and self.raw.subscribed:
+            header = Header(
+                seq=self.seq,
+                depth_no=numbers[0],
+                color_no=numbers[1],
+                width=self.width,
+                height=self.height,
+                depth_scale=scale,
+                captured=captured,
+                received=received,
+                sent=time.time(),
+                intrinsics=lens,
+                fps=self.fps,
+                exposure=self.last_exposure,
+                extrinsics=self.extrinsics,
+                infrared_no=infrared.get_frame_number() if infrared else None,
+            )
+            ir_bytes = bytes(infrared.get_data()) if infrared else None
+            self.raw.send(encode(header, bytes(depth.get_data()), color_bytes, ir_bytes))
+            self.seq += 1
+        sink.picture(
+            Picture(
+                captured_ms=(captured if captured is not None else received) * 1000,
+                width=self.width,
+                height=self.height,
+                make_jpeg=lambda data=color_bytes, w=self.width, h=self.height: preview.yuyv_jpeg(
+                    data, w, h
+                ),
+            )
+        )
 
     def summary(self) -> dict[str, Any]:
         return {"sent": self.seq, "gaps": self.gaps, "reopened": self.reopened}
@@ -367,7 +690,10 @@ def main() -> None:
     parser.add_argument("--camera", choices=("auto", "d405", "uvc"), default="auto")
     parser.add_argument("--device", default="/dev/video0", help="USB 카메라 (uvc)")
     parser.add_argument(
-        "--raw-port", type=int, default=5555, help="D405 원본 (포트 + 1은 시계 재기)"
+        "--raw-port",
+        type=int,
+        default=5555,
+        help="D405 원본 (포트 + 1은 시계 재기, + 2는 조작 통로)",
     )
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
@@ -376,9 +702,13 @@ def main() -> None:
 
     kind = pick_camera(args.camera)
     raw: Raw | None = None
+    control: Control | None = None
     if kind == "d405":
         raw = Raw(args.raw_port)
-        source: preview.Source = D405(args.width, args.height, args.fps, raw)
+        d405 = D405(args.width, args.height, args.fps, raw)
+        control = Control(args.raw_port + CONTROL_OFFSET, d405.request)
+        control.start()
+        source: preview.Source = d405
     else:
         source = Uvc(args.device, args.width, args.height)
     print(f"카메라: {source.camera} ({kind}), 온도 {temperature()} °C", flush=True)
@@ -386,6 +716,8 @@ def main() -> None:
         with contextlib.suppress(asyncio.CancelledError, KeyboardInterrupt):
             asyncio.run(serve(source, raw, args))
     finally:
+        if control is not None:
+            control.close()
         if raw is not None and isinstance(source, D405):
             summary = source.summary()
             for _ in range(3):

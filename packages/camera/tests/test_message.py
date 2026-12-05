@@ -1,5 +1,8 @@
 """영상 메시지 형식 (docs/decisions/0039-camera-stream.md)."""
 
+import json
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -41,6 +44,42 @@ def test_sizes_must_match_the_header() -> None:
     parts = [bytes(p) for p in encode(header, good, good)]
     with pytest.raises(ValueError, match="장 크기"):
         decode([parts[0], parts[1], bytes(10)])
+
+
+def test_infrared_part_and_exposure_round_trip() -> None:
+    """왼쪽 눈 영상을 같이 받으면 넷째 부분이 붙고, 머리에 노출과 외부 값이 실린다."""
+    rng = np.random.default_rng(2)
+    extr = {
+        "color->depth": {"rotation": [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0], "translation_m": [0.0] * 3}
+    }
+    exposure = {
+        "exposure_us": 8000.0,
+        "gain": 16.0,
+        "auto_exposure": False,
+        "white_balance": 4600.0,
+    }
+    header = replace(_header(), fps=5, exposure=exposure, extrinsics=extr, infrared_no=33)
+    depth, color, infrared = (
+        rng.integers(0, 255, size=(3, 4, 2), dtype=np.uint8).tobytes() for _ in range(3)
+    )
+    frame = decode([bytes(p) for p in encode(header, depth, color, infrared)])
+    assert isinstance(frame, Frame)
+    assert frame.header == header
+    assert frame.infrared_uyvy is not None
+    assert frame.infrared_uyvy.tobytes() == infrared
+    with pytest.raises(ValueError, match="infrared_no"):
+        encode(_header(), depth, color, infrared)
+
+
+def test_unknown_header_fields_are_dropped() -> None:
+    """새 칸을 싣는 파이와 옛 받는 쪽이 같이 돈다: 모르는 칸은 버린다."""
+    good = bytes(4 * 3 * 2)
+    head, depth, color = encode(_header(), good, good)
+    newer = json.dumps({**json.loads(bytes(head)), "later_field": 1}).encode()
+    frame = decode([newer, depth, color])
+    assert isinstance(frame, Frame)
+    assert frame.header == _header()
+    assert frame.infrared_uyvy is None
 
 
 def test_end_message_carries_the_summary() -> None:
