@@ -20,3 +20,15 @@ unsafe_code = "deny"
 # 올리지 않아 실행 루프에는 차이가 없다.
 [profile.release]
 debug = "line-tables-only"
+
+# 개발·시험 빌드: 셈이 무거운 쪽(부딪힘 검사, 기구학, 바깥 꾸러미)은 최적화한다. 시뮬레이션 시나리오 시험의 부딪힘
+# 검사가 최적화 없는 속도에 묶여 시험 하나가 4분 넘게 걸렸다 (2026-12-06). 자주 고치는 컨트롤러 같은 우리 코드는
+# 그대로 두어 고친 뒤 컴파일이 빠르다.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.horibot-collision]
+opt-level = 2
+
+[profile.dev.package.horibot-kinematics]
+opt-level = 2

@@ -67,7 +67,7 @@ horibot: GitHub 조직 horilab의 로봇 레포. 3D 프린터로 출력한 부�
   - `uv run pytest` (평소 17초쯤, 2026-11-30). 부품 형상 시험(뽑을 수 있는지, 겹침, 끼움, 나사, 멈춤, 쉬는 자세 둘레 틈)과 작업 안내 사이트·3D 페이지를 만드는 시험은 평소 돌리지 않는다: 부품 형상 코드를 고쳤거나 뽑기 전에는 `--shapes`, 사이트나 3D 페이지를 다시 올리기 전에는 `--pages`를 붙인다 (둘 다 붙여 처음부터 돌리면 5분쯤). 입력이 바뀌었는데 돌리지 않은 시험이 있으면 끝에 한 줄로 알린다. 설계 시험은 그 시험이 쓰는 입력(import를 따라간 모듈, 그 코드에 적힌 `params/`·`data/`·`docs/`의 파일, 모듈 옆의 페이지·사이트 틀, 설계 패키지가 쓰는 라이브러리의 판)이 지난 통과 때와 같으면 건너뛴다(`packages/design/tests/conftest.py`, `build/test-cache/`). 결과가 의심되면 `--rerun-design`으로 다 다시 돌린다. 프로세스 수는 루트 `conftest.py`가 고르고(평소 넷, 무거운 판은 CPU 수만큼), 파일 하나만 볼 때는 `-n 0`을 붙인다
   - `cargo fmt --all --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`
-  - `cargo test --workspace`
+  - `cargo nextest run --workspace` (시험 묶음을 한꺼번에 돌린다, 2분 반쯤, 2026-12-06. 설정은 `.config/nextest.toml`, 까는 법은 [setup.md](docs/setup.md#8-rust)). 고치는 동안은 바뀐 크레이트의 시험만 이름으로 돌리고(`cargo nextest run -p <크레이트> <이름>`), 전체는 커밋 전에 한 번 돌린다
   - `pendant`에서 `corepack pnpm format:check`, `corepack pnpm lint`, `corepack pnpm typecheck`, `corepack pnpm test` (vitest: 조각, 3D 조각, 허용 버튼, 연결, 뽑은 TypeScript 타입이 정의 파일과 같은지, 레포의 모양 파일이 부딪힘 자료와 같은 자리인지)
 - 펜던트 화면 ([0048](docs/decisions/0048-pendant-screen.md)의 9): 모두 `pendant`에서 `corepack pnpm <명령>`으로 돌린다 (pnpm은 늘 corepack으로 부른다, [setup.md](docs/setup.md#3-레포-받기)). 꾸러미 맞추기는 `install`, 만들기는 `build`(`app/dist/`), 고치는 동안 보기는 `dev`(Vite가 `/api`를 `127.0.0.1:5700`의 컨트롤러 서비스로 넘긴다). 끝에서 끝까지 시험은 `e2e`다 (1분 반쯤): 화면을 만들고 시뮬레이션 서버, 가짜 카메라(카메라 파이와 같은 미리보기 코드), `serve --sim --pendant`를 띄워, 헤드리스 크롬을 폰처럼 열고(첫 화면은 LTE처럼 느린 망에서) 손가락으로 하루의 앞부분을 돈다. 단계마다 그림을 보려면 `e2e --shots <폴더>`
 - 팔 설계 검토와 3D 페이지 ([0029](docs/decisions/0029-joint-parts.md)):

@@ -1,0 +1,15 @@
+# cargo nextest run --workspace: 시험 묶음을 차례로가 아니라 한꺼번에 돌린다 (cargo test는 한 묶음이 끝나야 다음 묶음을
+# 돌려, 4분 넘는 시뮬레이션 시나리오 묶음 뒤에 나머지가 줄을 섰다). 문서 시험(doctest)은 없다.
+
+# 시뮬레이션 서버(Python MuJoCo)를 띄우는 시험은 동시에 몇 개까지만 돈다: 한꺼번에 몰리면 서버에 붙기가 늦어 떨어진다
+# (2026-12-06, 무거운 검사를 같이 돌렸을 때 보정 시나리오가 서버에 붙지 못했다)
+[test-groups]
+sim = { max-threads = 6 }
+
+[[profile.default.overrides]]
+filter = 'package(horibot-controller) & (binary(arm) | binary(jog) | binary(scripts) | binary(serve) | binary(sim_loop))'
+test-group = 'sim'
+
+[profile.default]
+# 오래 걸리는 시험을 알린다 (60초마다)
+slow-timeout = "60s"

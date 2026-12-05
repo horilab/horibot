@@ -138,6 +138,7 @@ code --install-extension rust-lang.rust-analyzer
 - 도구 모음 판은 레포의 `rust-toolchain.toml`이 정한다. 레포에서 cargo를 처음 쓰면 rustup이 그 판과 파이용 대상(aarch64 리눅스)을 받는다. 받지 않으면 레포 폴더에서 `rustup toolchain install`을 한다.
 - 파이용 빌드 도구(cargo-zigbuild, zig)는 `uv sync`가 레포 환경에 깐다 ([0026](decisions/0026-pi-runtime-deploy-records.md)).
 - WSL 안의 Rust는 쓰지 않는다. 파이용 실행 파일도 Windows에서 교차 컴파일한다 ([0026](decisions/0026-pi-runtime-deploy-records.md)).
+- 시험은 cargo-nextest로 돌린다 (시험 묶음을 한꺼번에 돌린다, 설정은 레포의 `.config/nextest.toml`). GitHub 릴리스의 Windows 판(`cargo-nextest-<판>-x86_64-pc-windows-msvc.zip`)을 받아 GitHub이 보이는 SHA-256과 맞춘 뒤 `cargo-nextest.exe`를 `%USERPROFILE%\.cargo\bin`에 둔다. 올린 지 일주일이 안 된 판은 받지 않는다 (2026-12-06에 0.9.152).
 
 ## 9. 컨트롤러 파이
 
