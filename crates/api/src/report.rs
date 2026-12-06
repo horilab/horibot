@@ -259,7 +259,9 @@ pub struct State {
     pub running: Option<CommandRef>,
     /// 줄에서 기다리는 명령 수
     pub queued: u32,
-    /// 관절 각 [°]: 서보가 읽은 값. 읽지 못한 관절은 null이다 (서보 전원이 꺼졌을 때 등)
+    /// 관절 각 [°]: 토크가 켜진 동안은 서보가 읽은 각에 관절 각 보정(0049의 5)을 넣은 실제 관절 각이고, 꺼졌을
+    /// 때는 서보가 읽은 각 그대로다 (보정 전). 카메라 자세를 셈할 때 보정을 다시 넣지 않는다. 읽지 못한 관절은
+    /// null이다 (서보 전원이 꺼졌을 때 등)
     pub q_deg: [Option<f64>; 6],
     /// 관절 목표 [°]: 실행 루프가 따르는 값. 토크가 꺼져 있으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]

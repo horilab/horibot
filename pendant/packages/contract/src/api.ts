@@ -1323,7 +1323,9 @@ export interface State {
    */
   queued: number;
   /**
-   * 관절 각 [°]: 서보가 읽은 값. 읽지 못한 관절은 null이다 (서보 전원이 꺼졌을 때 등)
+   * 관절 각 [°]: 토크가 켜진 동안은 서보가 읽은 각에 관절 각 보정(0049의 5)을 넣은 실제 관절 각이고, 꺼졌을
+   * 때는 서보가 읽은 각 그대로다 (보정 전). 카메라 자세를 셈할 때 보정을 다시 넣지 않는다. 읽지 못한 관절은
+   * null이다 (서보 전원이 꺼졌을 때 등)
    *
    * @minItems 6
    * @maxItems 6
@@ -2159,4 +2161,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.15";
+export const API_VERSION = "0.16";
