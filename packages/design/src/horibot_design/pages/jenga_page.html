@@ -184,7 +184,7 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; line-height: 1.15; le
           <button type="button" id="view-near" data-view="near" aria-pressed="false">가까이</button>
           <button type="button" id="view-hand" data-view="hand" aria-pressed="false">손 따라가기</button>
         </div>
-        <div class="titleblock"><span id="title-scene">장면</span><span>단위 mm · <b>젠가 15층</b></span></div>
+        <div class="titleblock"><span id="title-scene">장면</span><span>단위 mm · <b>젠가 13층</b></span></div>
         <p class="gl-error" id="gl-error" hidden>이 브라우저에서 3D를 그리지 못했어요. 다른 브라우저로 열거나 하드웨어 가속을 켜 보세요.</p>
       </div>
     </section>
@@ -215,8 +215,8 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; line-height: 1.15; le
         <dl class="spec">
           <dt>탑 가운데</dt><dd>앞 170 · 왼쪽 180 (면이 책상 변과 나란히)</dd>
           <dt>집는 자리</dt><dd>앞 100~240 · 오른쪽 95~235</dd>
-          <dt>처음 쌓기</dt><dd>45개 다</dd>
-          <dt>빼기</dt><dd>4~14층 33자리 중 32 (1~3층은 안 뺌)</dd>
+          <dt>처음 쌓기</dt><dd>39개 다 (모두 위에서)</dd>
+          <dt>빼기</dt><dd>4~12층 27자리 중 26 (1~3층은 안 뺌)</dd>
           <dt>탑 위에 놓기</dt><dd>32층(576 mm)까지</dd>
           <dt>미는 높이 오차</dt><dd>1.3~1.45 mm (손가락 위아래 틈 2.5)</dd>
           <dt>대기 자세 힘</dt><dd>정격의 0.07배 이하 (홈 0.49)</dd>
@@ -527,7 +527,7 @@ const DATA = __DATA__;
     tags.push(t);
     return t;
   }
-  tag(R, DATA.tower.x, DATA.tower.y + DATA.tower.half, 300, '젠가 탑 (15층)').cond = () => !!cur && cur.tower.length > 0;
+  tag(R, DATA.tower.x, DATA.tower.y + DATA.tower.half, 300, '젠가 탑 (13층)').cond = () => !!cur && cur.tower.length > 0;
   tag(R, DATA.pick.x[1], (DATA.pick.y[0] + DATA.pick.y[1]) / 2, 1, '집는 자리 (홈이 위로)');
   tag(R, D.wall, -200, 360, '벽');
   // Scene labels (dimensions, where to put things): shown only in their scene.
