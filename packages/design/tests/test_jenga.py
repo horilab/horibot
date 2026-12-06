@@ -24,10 +24,10 @@ def test_blocks_print_flat_without_support() -> None:
         assert not mid_layer_levels(shape, up), name
         assert not [a for a in air_walls(shape, up, wall_settings(preset)) if a.blocking], name
         assert color == "white" and preset == "standard"
-    # 처음 15개 (jenga 0001): 블록 13개와 한 층 얇은 블록 둘
+    # 둘째 판: 블록 21개와 얇은 블록 셋 (판 하나에 퍼지 선을 피해 들어가는 가장 많은 수)
     assert {name: v[3:] for name, v in printed.items()} == {
-        "jenga_block": ("standard", 13),
-        "jenga_block_thin": ("standard", 2),
+        "jenga_block": ("standard", 21),
+        "jenga_block_thin": ("standard", 3),
     }
 
 

@@ -171,13 +171,16 @@ UP = (0.0, 0.0, 1.0)
 
 
 def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str, int]]:
-    """처음 15개 (jenga 0001): 블록 13개와 한 층(0.2 mm) 얇은 블록 둘. 모두 흰색 0.20mm Standard이고 끝면에 세로 홈이 있다.
+    """둘째 판 (2026-12-07, 사용자: 흰 롤이 달린 오늘 판 하나에 넣을 수 있는 만큼, 얇은 블록도 몇 개): 블록 21개와 한 층
+    (0.2 mm) 얇은 블록 셋, 24개의 판 `jenga-blocks-2`. 뱀부 스튜디오의 자동 배치로 25개부터는 맨 앞 블록이 퍼지 선에 닿아
+    검사에서 막힌다 (25, 26, 27개를 해 봤다). 얇은 블록은 탑에 헐거운 블록을 만든다 (jenga 0001, 어느 것인지 표시하지
+    않는다). 모두 흰색 0.20mm Standard이고 끝면에 세로 홈이 있다. 처음 15개와 이 판으로 시험하다가, 사용자가 다시 흰 롤로
+    바꿀 때 나머지(탑 45개와 여분)를 뽑는다.
 
-    따로 만든 시험 블록이 아니라 곧 탑에 쓸 블록이다. 이것으로 미끄러지는 각과 손 느낌, 홈으로 집기, 작은 탑에서
-    밀고 빼기와 서보 부하(얇은 블록이 헐거운 블록이 된다), D405 깊이를 본 뒤 나머지 30개를 뽑는다."""
+    처음 15개(블록 13개와 얇은 블록 둘)는 2026-12-01 `jenga-blocks-1`로 뽑았다."""
     return {
-        "jenga_block": (block(), UP, "white", "standard", 13),
-        "jenga_block_thin": (block(THIN), UP, "white", "standard", 2),
+        "jenga_block": (block(), UP, "white", "standard", 21),
+        "jenga_block_thin": (block(THIN), UP, "white", "standard", 3),
     }
 
 

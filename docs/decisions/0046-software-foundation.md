@@ -307,7 +307,7 @@ jenga/
 | `parts/jenga.py` | `jenga_design/parts/` | 그리퍼 치수도 팔 모델 입구로 받는다 |
 | `pages/jenga_page.py`, `.html` | `jenga_design/pages/` | 올린 페이지 주소는 그대로 |
 | `tests/test_jenga.py` | jenga `design/tests/` | |
-| `data/prints/jenga-blocks-1/` | jenga `data/prints/` | |
+| `data/prints/jenga-blocks-1/`, `jenga-blocks-2/` | jenga `data/prints/` | |
 | `pages/__init__.py`, `test_pages.py`의 젠가 줄 | 지운다 | |
 | CLAUDE.md의 젠가 명령 | jenga CLAUDE.md | 코드와 같이 옮긴다 |
 
@@ -434,7 +434,7 @@ jenga (horibot 쪽을 어느 정도 마친 뒤):
 
 기다리지 않고 지금 할 수 있는 것:
 
-- 블록 처음 15개의 출력 묶음은 냈다 (`jenga-blocks-1`, 옮기기 전이라 horibot에서 낸다).
+- 블록 처음 15개(`jenga-blocks-1`)와 둘째 판 24개(`jenga-blocks-2`, 2026-12-07)의 출력 묶음은 냈다 (옮기기 전이라 horibot에서 낸다).
 - 2026-12-05 밤 사진 판(밀지 않고 보기만)의 장으로 실물 인식의 학습을 실물 없이 시작했다. 밀기 기록은 첫 닿는 판(jenga [0007](https://github.com/horilab/jenga/blob/main/docs/decisions/0007-skills-learning.md)의 6의 R1)에서 받는다.
 
 펜던트 화면은 horibot 쪽 일로 위 2 뒤에 만든다. 주된 조작 기기이고(게임패드는 보조), 화면과 만드는 차례는 [0048](0048-pendant-screen.md)이다.

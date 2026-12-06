@@ -1,0 +1,41 @@
+{
+ "name": "jenga-blocks-2",
+ "made": "2026-12-07T06:38:26",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-c35861.3mf",
+   "image": "01-white-c35861.png",
+   "color": "white",
+   "preset": "0.20mm Standard @BBL X1C",
+   "minutes": 440,
+   "grams": 304.5,
+   "parts": [
+    {
+     "file": "jenga_block.stl",
+     "label": "젠가 블록",
+     "module": "jenga",
+     "count": 21,
+     "sha": "687350376a77",
+     "height_mm": 18.0,
+     "base_mm2": 1718,
+     "overhang_mm2": 58,
+     "slender": false
+    },
+    {
+     "file": "jenga_block_thin.stl",
+     "label": "젠가 블록 (한 층 얇은 것)",
+     "module": "jenga",
+     "count": 3,
+     "sha": "92bea5565666",
+     "height_mm": 17.8,
+     "base_mm2": 1718,
+     "overhang_mm2": 58,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}
