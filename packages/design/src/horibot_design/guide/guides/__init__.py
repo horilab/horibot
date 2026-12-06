@@ -7,15 +7,14 @@
 안내들로 사이트 만들기를 본다. 조립 안내가 쓰지 않는 단순한 출력(젠가 블록 등)은 사이트에 출력 안내를 두지 않는다.
 D405 받침 바꾸기도 끝나 뺐다 (2026-12-03에 달았다). 안내마다 같은 부품도 형상 파일이 따로 생겨(꼭짓점 반올림이 조금 달라
 해시가 다르다) 둘을 같이 두면 한 판의 파일 수 한도(511개)를 넘었다. 세운 보드 자리도 끝나(2026-12-04 밤에 찍었다) 목록과
-모듈에서 뺐다 (2026-12-06).
+모듈에서 뺐다 (2026-12-06). 젠가 블록 재기도 끝나(2026-12-06에 쟀다) 같은 날 뺐다.
 """
 
 from __future__ import annotations
 
-from horibot_design.guide.guides import block_measure
 from horibot_design.guide.model import Guide, PrintGuide
 
-ALL: tuple[Guide | PrintGuide, ...] = (block_measure.GUIDE,)
+ALL: tuple[Guide | PrintGuide, ...] = ()
 
 # 목록에 있는 안내에 남은, 알고 있는 검사 결과: (안내 id, 단계 id) → 까닭. guide check가 알리기만 하고 막지 않는다.
 # 안내를 실제로 한 대로 고치거나 목록에서 빼면 지운다.
