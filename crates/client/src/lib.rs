@@ -126,6 +126,7 @@ pub fn code_name(code: ReplyCode) -> &'static str {
         ReplyCode::BadState => "지금 상태에서 받지 않음",
         ReplyCode::BadValue => "값이 틀림",
         ReplyCode::Blocked => "갈 수 없음",
+        ReplyCode::Locked => "사람 확인 잠금",
         ReplyCode::Failed => "실패",
     }
 }

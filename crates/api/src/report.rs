@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera::CameraInfo;
 use crate::common::{
-    Client, CommandRef, GuardTrip, JogFrame, JogKind, JogMode, JogSpeed, Mode, NamedPose, Pose,
-    StepSize, TorqueBand,
+    Client, CommandRef, GuardTrip, JogFrame, JogKind, JogMode, JogSpeed, Mode, NamedPose, Payload,
+    Pose, StepSize, TorqueBand,
 };
 
 /// 컨트롤러가 보내는 메시지 종류와 내용.
@@ -53,6 +53,8 @@ pub enum ReplyCode {
     BadValue,
     /// 갈 수 없다: 관절 한계, IK 해 없음, 부딪힘 검사(로봇 자신과 책상·벽). 어디서 막혔는지는 `detail`에 쓴다
     Blocked,
+    /// 사람 확인 잠금이 걸려 있다 (0050의 7): 응용 쪽의 움직임은 사람 쪽 신호로 풀린 뒤에 받는다 (잠금 풀림 이벤트)
+    Locked,
     /// 그 밖
     Failed,
 }
@@ -301,10 +303,14 @@ pub struct State {
     /// 사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<LockState>,
+    /// 든 짐 (0050의 8): 알린 것이 있을 때만 있다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Payload>,
 }
 
-/// 사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.
-/// 사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다.
+/// 사람 확인 잠금 (0050의 7): 걸려 있으면 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지 않는다
+/// (답 `locked`). 팔은 토크를 켠 채 버틴다. 사람 쪽 신호(게임패드 A 1초, 펜던트의 확인, 버스의 사람 확인 키)로만
+/// 풀린다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LockState {

@@ -17,9 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use horibot_api::{
     Backend, ClientKind, CommandRef, Event, FaultCause, Frame, Grip, GripperGrasp, GripperOpen,
     GripperRelease, Guard, GuardCause, GuardThen, GuardTrip, Jog, JogFrame, JogKind, JogSpeed,
-    JogStatus, JogStep, Mode, Motion, MoveJoint, MoveLine, PauseCause, Phase, ReasonKind,
-    RecordsStatus, ReplyCode, Safety, SetMode, SetSpeed, State, StepSize, StopCause, Target,
-    ToController, Urgency,
+    JogStatus, JogStep, Lock, Mode, Motion, MoveJoint, MoveLine, PauseCause, Payload, Phase,
+    ReasonKind, RecordsStatus, ReplyCode, Safety, SetMode, SetPayload, SetSpeed, State, StepSize,
+    StopCause, Target, ToController, Urgency,
 };
 use horibot_client::{
     DEFAULT_URL, ENABLE_PERIOD, Enabling, Finished, Robot, StateAt, code_name, end_of,
@@ -34,7 +34,9 @@ const USAGE: &str = "\
 
   움직이는 명령은 끝날 때까지 기다린다. 그 사이 Ctrl+C로 끊으면 팔이 서고 보호 정지가 된다 (recover로 확인한다)
 
-  wake                          일어나기: 점검하고 토크를 켜서 홈 자세로 간다. 준비가 될 때까지 기다린다
+  wake                          일어나기: 점검하고 토크를 켜서 홈 자세로 간다 (설치 설정에 준비 자세가 있으면 준비
+                                자세로). 준비가 될 때까지 기다린다
+  wake-above                    쉬는 자세 위로 일어나기: 쉬는 자세에 앉아 있을 때만 받고, 쉬는 자세 위에서 선다
   rest                          쉬러 가기: 쉬는 자세에 앉아 토크를 끈다
   shutdown                      끄기: 쉬러 가서 토크를 끈다. 컨트롤러 파이는 남은 기록을 올리고(2분까지) 카메라
                                 파이를 끈 뒤(1분까지) \"꺼도 된다\"를 보이고 파이를 끈다 (시뮬레이션은 서비스만
@@ -50,6 +52,11 @@ const USAGE: &str = "\
   gripper release [폭]          쥔 것을 푼다: 잡은 쪽의 반대로 간다 (폭을 주지 않으면 로봇 설정의 풀기 거리만큼)
   stop                          정지: 서고 줄을 비운다 (조종권 없이 된다)
   speed <%>                     속도 비율 (1 ~ 100): 모든 이동과 조그의 빠르기에 곱한다
+  lock <까닭>                   사람 확인 잠금을 건다: 응용의 움직임을 막는다 (조종권 없이 된다. 사람 쪽은 그대로
+                                움직인다)
+  unlock                        사람 확인 잠금을 푼다: 팔이 서 있고 건 지 1초가 지났을 때
+  payload <g> <x> <y> <z>       든 짐을 알린다: 무게 [g]와 링크 6 좌표계의 무게 중심 [mm] (팔이 서 있을 때)
+  payload clear                 든 짐을 지운다
   jog <joint|cartesian> <a1 … a6>
                                 조그: 축마다 -1 ~ 1을 --for 초 동안 50 ms마다 보낸다 (허용을 누른 채). 관절은
                                 J1 ~ J6, 직교는 오른쪽·멀리·위로 옮기기와 그 축 둘레로 돌리기다
@@ -93,6 +100,8 @@ enum Command {
     State,
     Watch,
     Wake,
+    /// 쉬는 자세 위로 일어나기
+    WakeAbove,
     Rest,
     Shutdown,
     Recover,
@@ -113,6 +122,11 @@ enum Command {
     /// 조그와 보내는 시간 [s]
     Jog(Jog, f64),
     Step(JogStep),
+    /// 사람 확인 잠금 걸기와 그 까닭
+    Lock(String),
+    Unlock,
+    /// 든 짐 (없으면 지운다)
+    Payload(Option<Payload>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -265,6 +279,30 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         "state" => none(Command::State)?,
         "watch" => none(Command::Watch)?,
         "wake" => none(Command::Wake)?,
+        "wake-above" => none(Command::WakeAbove)?,
+        "unlock" => none(Command::Unlock)?,
+        "lock" => {
+            if values.is_empty() {
+                return Err("lock 뒤에는 까닭을 글로 준다 (예: lock 사람 차례)".to_owned());
+            }
+            Command::Lock(values.join(" "))
+        }
+        "payload" => match values.as_slice() {
+            ["clear"] => Command::Payload(None),
+            [mass, x, y, z] => Command::Payload(Some(Payload {
+                mass_g: number(mass, "무게")?,
+                center_mm: [
+                    number(x, "무게 중심")?,
+                    number(y, "무게 중심")?,
+                    number(z, "무게 중심")?,
+                ],
+            })),
+            _ => {
+                return Err(
+                    "payload 뒤에는 무게 [g]와 무게 중심 x y z [mm], 또는 clear다".to_owned(),
+                );
+            }
+        },
         "rest" => none(Command::Rest)?,
         "shutdown" => none(Command::Shutdown)?,
         "recover" => none(Command::Recover)?,
@@ -455,6 +493,7 @@ async fn run(args: Args) -> Result<(), Failure> {
     let moves = matches!(
         args.command,
         Command::Wake
+            | Command::WakeAbove
             | Command::Rest
             | Command::Shutdown
             | Command::MoveJoint(_)
@@ -470,7 +509,42 @@ async fn run(args: Args) -> Result<(), Failure> {
     let result = match args.command.clone() {
         Command::State => show_state(&mut robot, args.json).await,
         Command::Watch => watch(&robot).await,
-        Command::Wake => wake(&mut robot).await,
+        Command::Wake => wake(&mut robot, false).await,
+        Command::WakeAbove => wake(&mut robot, true).await,
+        Command::Lock(reason) => {
+            let (_, reply) = robot.request(ToController::Lock(Lock { reason })).await?;
+            let detail = reply.detail.unwrap_or_default();
+            if reply.code == ReplyCode::Ok {
+                // 이미 걸려 있었으면 답의 글이 그것을 알린다
+                if detail.is_empty() {
+                    println!("사람 확인 잠금을 걸었다");
+                } else {
+                    println!("{detail}");
+                }
+                Ok(())
+            } else {
+                Err(Failure(format!("{detail} ({})", code_name(reply.code))))
+            }
+        }
+        Command::Unlock => {
+            robot.command(ToController::Unlock).await?;
+            println!("사람 확인 잠금을 풀었다");
+            Ok(())
+        }
+        Command::Payload(payload) => {
+            let text = payload.as_ref().map_or_else(
+                || "든 짐을 지웠다".to_owned(),
+                |p| format!("든 짐: {} g, 무게 중심 {:?} mm", p.mass_g, p.center_mm),
+            );
+            with_control(&mut robot, async |robot: &mut Robot| {
+                robot
+                    .command(ToController::SetPayload(SetPayload { payload }))
+                    .await?;
+                println!("{text}");
+                Ok(())
+            })
+            .await
+        }
         Command::Rest => rest(&mut robot).await,
         Command::Shutdown => shutdown(&mut robot).await,
         Command::Recover => {
@@ -742,15 +816,29 @@ fn tripped(event: &Event) -> Option<Result<(), String>> {
     }
 }
 
-async fn wake(robot: &mut Robot) -> Result<(), Failure> {
+/// 일어나기. `above`면 쉬는 자세 위로 일어나기다 (쉬는 자세 위에서 선다). 가는 길이 막혀 그 자리에서 준비가 되면
+/// (준비의 글이 있으면) 실패로 알린다: 팔은 토크를 켠 채 그 자리에서 버틴다.
+async fn wake(robot: &mut Robot, above: bool) -> Result<(), Failure> {
+    let (command, goal) = if above {
+        (ToController::WakeAbove, "쉬는 자세 위")
+    } else {
+        (
+            ToController::Wake,
+            "홈 자세(설치 설정에 준비 자세가 있으면 준비 자세)",
+        )
+    };
     with_control(robot, async |robot: &mut Robot| {
-        robot.command(ToController::Wake).await?;
-        println!("일어나는 중: 점검을 마치고 토크를 켰다. 홈 자세로 간다");
+        robot.command(command).await?;
+        println!("일어나는 중: 점검을 마치고 토크를 켰다. {goal}로 간다");
         until(robot, |event| match event {
             Event::PhaseChanged {
                 phase: Phase::Ready,
-                ..
+                detail: None,
             } => Some(Ok(())),
+            Event::PhaseChanged {
+                phase: Phase::Ready,
+                detail: Some(detail),
+            } => Some(Err(format!("준비가 됐지만 {goal}에 가지 못했다: {detail}"))),
             Event::PhaseChanged {
                 phase: Phase::Off,
                 detail,
@@ -760,7 +848,7 @@ async fn wake(robot: &mut Robot) -> Result<(), Failure> {
             other => tripped(other),
         })
         .await?;
-        println!("준비: 홈 자세에서 버틴다");
+        println!("준비: {goal}에서 버틴다");
         Ok(())
     })
     .await
@@ -1234,7 +1322,19 @@ fn state_text(at: &StateAt) -> String {
             }
         ));
     }
+    if let Some(payload) = &state.payload {
+        out.push_str(&format!(
+            "든 짐      {} g, 무게 중심 {:?} mm (링크 6)\n",
+            payload.mass_g, payload.center_mm
+        ));
+    }
     out.push_str(&format!("도구       {}\n", state.tool));
+    if let Some(lock) = &state.lock {
+        out.push_str(&format!(
+            "잠금       사람 확인 잠금 ({}, {}): unlock이나 게임패드 A 1초로 푼다\n",
+            lock.reason, lock.by
+        ));
+    }
     out.push_str(&format!("조그       {}\n", jog_text(&state.jog)));
     if let Some(reason) = reason_text(state) {
         out.push_str(&format!("까닭       {reason}\n"));
@@ -1299,6 +1399,32 @@ mod tests {
             "남은 공간 4.2 GB: 기록을 열지 않았다"
         );
         assert_eq!(ago(now, now - 6 * 86_400_000), "6일 전");
+    }
+
+    /// 잠금, 든 짐, 쉬는 자세 위로 일어나기 (0050의 7, 8, 10).
+    #[test]
+    fn lock_payload_and_wake_above_parse() {
+        assert_eq!(args("wake-above").unwrap().command, Command::WakeAbove);
+        assert!(args("wake-above now").is_err());
+        assert_eq!(
+            args("lock 사람 차례").unwrap().command,
+            Command::Lock("사람 차례".to_owned())
+        );
+        assert!(args("lock").is_err(), "까닭이 없다");
+        assert_eq!(args("unlock").unwrap().command, Command::Unlock);
+        assert_eq!(
+            args("payload 11.93 0 0 118.5").unwrap().command,
+            Command::Payload(Some(Payload {
+                mass_g: 11.93,
+                center_mm: [0.0, 0.0, 118.5]
+            }))
+        );
+        assert_eq!(
+            args("payload clear").unwrap().command,
+            Command::Payload(None)
+        );
+        assert!(args("payload 12").is_err());
+        assert!(args("payload 12 a 0 0").is_err());
     }
 
     #[test]

@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    ClientKind, Frame, Guard, JogFrame, JogKind, JogSpeed, Mode, PoseList, PoseName, PoseSet,
-    StepSize,
+    ClientKind, Confirm, Frame, Guard, JogFrame, JogKind, JogSpeed, Lock, Mode, Payload, PoseList,
+    PoseName, PoseSet, StepSize,
 };
 
 /// 손님이 보내는 메시지 종류와 내용.
@@ -37,9 +37,15 @@ pub enum ToController {
     /// 모드 바꾸기 (펜던트 화면에서 길게 누른다)
     #[schemars(title = "SetModeMsg")]
     SetMode(SetMode),
-    /// 일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1)
+    /// 일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1). 설치 설정에 준비 자세가 있으면 준비
+    /// 자세로 간다 (0047의 7)
     #[schemars(title = "WakeMsg")]
     Wake,
+    /// 쉬는 자세 위로 일어나기 (0050의 10): 일어나기처럼 점검하고 토크를 켠 뒤, 쉬는 자세 위까지만 J2를 세우고 선다.
+    /// 쉬는 자세에 앉아 있을 때만 받는다 (관절마다 앉는 폭 안). 로봇 모듈이 그 뒤 장면을 피하는 길로 데려간다: 그래서
+    /// 탑 높이에 상한을 두지 않는다
+    #[schemars(title = "WakeAboveMsg")]
+    WakeAbove,
     /// 쉬러 가기: 쉬는 자세로 가는 길을 골라 앉은 뒤 토크를 끈다 (0044의 1)
     #[schemars(title = "RestMsg")]
     Rest,
@@ -120,6 +126,34 @@ pub enum ToController {
     /// 자세 목록: 답의 결과(poses)에 공통 자세와 응용 자세가 이름 차례로 온다. 움직이지 않으므로 조종권 없이 받는다
     #[schemars(title = "PoseListMsg")]
     PoseList(PoseList),
+    /// 사람 확인 잠금 걸기 (0050의 7): 걸린 동안 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지
+    /// 않는다 (답 `locked`). 걸 때 응용의 움직임은 서고 줄을 버린다. 팔은 토크를 켠 채 버틴다. 사람 쪽은 그대로 된다.
+    /// 움직임을 막기만 해서 누구나 조종권 없이 건다. 이미 걸려 있으면 그대로 두고 받는다. 사람 쪽 신호(게임패드 A
+    /// 1초, 잠금 풀기, 버스의 사람 확인)로만 풀린다
+    #[schemars(title = "LockMsg")]
+    Lock(Lock),
+    /// 사람 확인 잠금 풀기: 사람 쪽(펜던트의 확인, 명령 줄 도구)만 한다. 잠금이 걸려 있고, 팔이 서 있고, 건 지 1초가
+    /// 지났을 때만 푼다
+    #[schemars(title = "UnlockMsg")]
+    Unlock,
+    /// 사람 확인 넘기기 (0050의 7): 로봇 모듈만 보낸다. 버스의 사람 확인 키(백엔드만 쓴다)를 받았을 때 그 이름 그대로
+    /// 넘긴다. 푸는 조건은 잠금 풀기와 같다
+    #[schemars(title = "RelayConfirmMsg")]
+    RelayConfirm(Confirm),
+    /// 든 짐 알리기 (0050의 8): 쥔 물건의 무게를 관절 각 보정의 버팀 토크와 토크 띠에 넣는다. 짐이 없으면 지운다.
+    /// 조종권을 쥔 손님만 한다. 토크가 켜졌으면 팔이 서 있을 때만 받는다: 실제 관절 각은 그대로 두고 서보 목표를
+    /// 다시 셈한다 (짐에 처지는 몫을 메운다). 꺼짐에서는 두었다가 일어날 때 넣는다
+    #[schemars(title = "SetPayloadMsg")]
+    SetPayload(SetPayload),
+}
+
+/// 든 짐 알리기.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetPayload {
+    /// 든 짐. 없으면 지운다 (쥔 것을 내려놓았다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Payload>,
 }
 
 /// 인사.

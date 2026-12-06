@@ -35,12 +35,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use horibot_api::{
-    Answer, Client, ClientKind, CommandRef, Enable, Event, FaultCause, Frame, Grip as ApiGrip,
-    GripperGrasp, GripperOpen, GripperRelease, Guard, GuardCause, GuardThen, GuardTrip, HeldGrip,
-    Jog, JogStep, Mode as ControlMode, Motion, MoveJoint, MoveLine, NamedPose, PauseCause, Phase,
-    Plan, PlanMotion, PoseList, PoseName, PoseSet, Reason, ReasonKind, Reply, ReplyCode, RunPlan,
-    Safety, SetMode, SetSpeed, StopCause, Target, ToController, TorqueBand, WarningCause,
+    Answer, Client, ClientKind, CommandRef, Confirm, Enable, Event, FaultCause, Frame,
+    Grip as ApiGrip, GripperGrasp, GripperOpen, GripperRelease, Guard, GuardCause, GuardThen,
+    GuardTrip, HeldGrip, Jog, JogStep, Lock, LockState, Mode as ControlMode, Motion, MoveJoint,
+    MoveLine, NamedPose, PauseCause, Payload as ApiPayload, Phase, Plan, PlanMotion, PoseList,
+    PoseName, PoseSet, Reason, ReasonKind, Reply, ReplyCode, RunPlan, Safety, SetMode, SetPayload,
+    SetSpeed, StopCause, Target, ToController, TorqueBand, WarningCause,
 };
+use horibot_kinematics::statics::Payload;
 use horibot_servo::feetech::ServoBus;
 
 use crate::check::Console;
@@ -78,6 +80,17 @@ const SEAT_SETTLE: f64 = 0.5;
 const RECOVER_HOLD: f64 = 1.0;
 /// 게임패드 +를 이만큼 [s] 쥐면 파이를 끈다 (꺼짐에서)
 const SHUTDOWN_HOLD: f64 = 3.0;
+/// 게임패드 A를 이만큼 [s] 쥐면 사람 확인 잠금을 푼다 (0050의 7: 멈춘 뒤 확인과 같은 키, 짧게 누르면 자세 적어 두기)
+const UNLOCK_HOLD: f64 = 1.0;
+/// 사람 확인 잠금은 건 지 이만큼 [s] 지나야 푼다 (0050의 7, 가정): 거는 순간과 같은 누름이나 몰아 보낸 확인으로
+/// 풀리지 않게
+const UNLOCK_AFTER: f64 = 1.0;
+/// 잠금 까닭 글의 상한 [자]
+const LOCK_REASON_LIMIT: usize = 200;
+/// 든 짐의 상한 [kg]: 팔의 설계 가반하중 (설계 코드 `studies/skeleton.py`의 `PAYLOAD`)
+const PAYLOAD_LIMIT_KG: f64 = 0.1;
+/// 든 짐의 무게 중심은 링크 6 원점에서 이만큼 [m] 안이다 (단위를 틀린 값을 거른다)
+const PAYLOAD_REACH_M: f64 = 0.5;
 /// 서보가 답하지 않을 때의 상태 글 (서보 전원의 + 플러그를 뺀 때, 0026의 7)
 const NO_ANSWER: &str = "서보가 답하지 않는다 (서보 전원?)";
 /// 허용 신호가 이만큼 [s] 오지 않으면 뗀 것으로 본다 (0048의 2, 가정: 왕복 시간 기록으로 다시 본다)
@@ -175,6 +188,10 @@ pub struct View {
     pub reason: Option<Reason>,
     /// 허용을 쥔 쪽: 조종하는 손님이 허용을 누르고 있으면 그 손님
     pub enable: Option<Client>,
+    /// 사람 확인 잠금 (0050의 7): 걸려 있을 때만 있다
+    pub lock: Option<LockState>,
+    /// 든 짐 (0050의 8): 알린 것이 있을 때만 있다
+    pub payload: Option<ApiPayload>,
 }
 
 /// 이동의 빠르기 (기록의 구간에 남긴다).
@@ -352,6 +369,8 @@ enum Procedure {
         hold: bool,
         /// 허용이 놓여 섰다: 이어서(게임패드는 LT를 쥔 채 홈)를 받을 때까지 다음 길을 넣지 않는다
         waiting: bool,
+        /// 쉬는 자세 위에서 선다 (쉬는 자세 위로 일어나기, 0050의 10). 아니면 홈 자세나 준비 자세로 간다
+        above: bool,
     },
     Rest {
         by: Client,
@@ -566,6 +585,35 @@ fn trip_text(trip: &GuardTrip) -> String {
     )
 }
 
+/// API의 든 짐 [g, mm] → 무게 모형의 든 짐 [kg, m] (링크 6 좌표계).
+fn si_payload(payload: &ApiPayload) -> Payload {
+    Payload {
+        mass: payload.mass_g / 1000.0,
+        center: payload.center_mm.map(|v| v / 1000.0),
+    }
+}
+
+/// 든 짐의 값을 본다 (0050의 8): 무게는 0보다 크고 설계 가반하중 이하, 무게 중심은 링크 6 원점에서
+/// [`PAYLOAD_REACH_M`] 안.
+fn check_payload(payload: &ApiPayload) -> Result<(), String> {
+    let mass = payload.mass_g;
+    if !(mass.is_finite() && mass > 0.0 && mass <= PAYLOAD_LIMIT_KG * 1000.0) {
+        return Err(format!(
+            "든 짐의 무게는 0보다 크고 설계 가반하중 {:.0} g 이하다: {mass} g",
+            PAYLOAD_LIMIT_KG * 1000.0
+        ));
+    }
+    let center = payload.center_mm;
+    let reach = center.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if !(center.iter().all(|v| v.is_finite()) && reach <= PAYLOAD_REACH_M * 1000.0) {
+        return Err(format!(
+            "든 짐의 무게 중심은 링크 6 원점에서 {:.0} mm 안이다: {center:?} mm",
+            PAYLOAD_REACH_M * 1000.0
+        ));
+    }
+    Ok(())
+}
+
 /// 일어나서 홈 자세로 가는 길 후보 (차례대로 본다): 곧게, 쉬는 자세 위를 거쳐, J2만 세워 선반에서 뜬 뒤. 설치 설정에
 /// 준비 자세가 있으면 `home`은 그 자세다.
 pub fn wake_routes(q: &[f64; 6], above: &[f64; 6], home: &[f64; 6]) -> Vec<Vec<Leg>> {
@@ -724,6 +772,10 @@ pub struct Arm<B: ServoBus> {
     grip_outward: bool,
     /// 응용 자세 (0050의 6)
     poses: AppPoses,
+    /// 사람 확인 잠금 (0050의 7): 상태에 싣는 것과 건 때 [s] (단조 시계, 푸는 조건에 쓴다)
+    lock: Option<(LockState, f64)>,
+    /// 든 짐 (0050의 8): 받은 값 그대로. 실행 루프에는 SI로 넣고([`si_payload`]), 일어날 때마다 다시 넣는다
+    payload: Option<ApiPayload>,
     procedure: Option<Procedure>,
     pad: PadKeys,
     next_job: u64,
@@ -823,6 +875,8 @@ impl<B: ServoBus> Arm<B> {
             grip_target: 0.0,
             grip_outward: false,
             poses: parts.poses,
+            lock: None,
+            payload: None,
             procedure: None,
             pad: PadKeys::default(),
             next_job: 0,
@@ -962,7 +1016,8 @@ impl<B: ServoBus> Arm<B> {
                 self.flow_answer(&client, cmd, "걸음", |arm| arm.step_by(&client, step))
             }
             ToController::SetMode(SetMode { mode }) => Some(self.set_mode_by(&client, mode)),
-            ToController::Wake => Some(self.wake_by(&client)),
+            ToController::Wake => Some(self.wake_by(&client, false)),
+            ToController::WakeAbove => Some(self.wake_by(&client, true)),
             ToController::Rest => self.rest_by(&client, cmd, false),
             ToController::Shutdown => self.shutdown_by(&client, cmd),
             ToController::Recover => Some(self.recover_by(&client)),
@@ -1006,6 +1061,12 @@ impl<B: ServoBus> Arm<B> {
                 Some(self.pose_delete_by(&client, &name))
             }
             ToController::PoseList(PoseList { app }) => Some(self.pose_list(app.as_deref())),
+            ToController::Lock(Lock { reason }) => Some(self.lock_by(&client, &reason)),
+            ToController::Unlock => Some(self.unlock_by(&client)),
+            ToController::RelayConfirm(Confirm { by }) => Some(self.relay_confirm_by(&client, &by)),
+            ToController::SetPayload(SetPayload { payload }) => {
+                Some(self.payload_by(&client, payload))
+            }
         };
         if let (Some(answer), Some(cmd)) = (answer, cmd) {
             self.answer(cmd, answer);
@@ -1304,6 +1365,8 @@ impl<B: ServoBus> Arm<B> {
             tool: self.installation.tool.clone(),
             reason: self.reason.as_ref().map(|entry| entry.reason.clone()),
             enable: self.control.clone().filter(|_| self.enable_held()),
+            lock: self.lock.as_ref().map(|(state, _)| state.clone()),
+            payload: self.payload.clone(),
         }
     }
 
@@ -1632,11 +1695,13 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    /// 조종권을 받는다: 비었으면 누구나, 쥔 쪽이 있으면 사람 쪽만 가져간다 (하던 움직임은 서고 줄은 비운다).
+    /// 조종권을 받는다: 비었으면 누구나, 쥔 쪽이 있으면 사람 쪽만 가져간다 (하던 움직임은 서고 줄은 비운다). 사람
+    /// 쪽이 응용에게서 가져가면 사람 확인 잠금이 걸린다 (끼어들기, 0050의 7).
     fn take_control(&mut self, client: &Client) -> Reply {
         if self.holds_control(client) {
             return ok();
         }
+        let mut from_app = false;
         if let Some(owner) = &self.control {
             if !human_side(client.kind) {
                 return reply(
@@ -1644,6 +1709,7 @@ impl<B: ServoBus> Arm<B> {
                     format!("{}가 조종권을 쥐고 있다", owner.name),
                 );
             }
+            from_app = !human_side(owner.kind);
             self.halt("조종권을 사람 쪽이 가져갔다");
             self.set_reason(
                 ReasonKind::ClientAction,
@@ -1653,6 +1719,176 @@ impl<B: ServoBus> Arm<B> {
             );
         }
         self.set_control(Some(client.clone()));
+        if from_app {
+            self.engage_lock("사람 쪽이 응용에게서 조종권을 가져갔다", &client.name);
+        }
+        ok()
+    }
+
+    /// 지금 조종권을 응용 쪽이 쥐었다.
+    fn app_controls(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|owner| !human_side(owner.kind))
+    }
+
+    // ===== 사람 확인 잠금 (0050의 7, 0046의 8) =====
+
+    /// 잠금을 건다. 이미 걸려 있으면 그대로 둔다 (건 때와 까닭을 바꾸지 않는다: 푸는 조건의 1초가 다시 시작하지
+    /// 않게). 응용 쪽이 조종하던 움직임은 세우고 줄을 버린다. 사람 쪽이 조종하는 움직임은 그대로 둔다.
+    fn engage_lock(&mut self, reason: &str, by: &str) {
+        if self.lock.is_some() {
+            return;
+        }
+        if self.app_controls() {
+            self.halt("사람 확인 잠금이 걸렸다");
+        }
+        let state = LockState {
+            reason: reason.to_owned(),
+            by: by.to_owned(),
+            since_ms: self.clock_ms,
+        };
+        self.lock = Some((state, self.now));
+        self.outputs
+            .notes
+            .push(format!("사람 확인 잠금을 걸었다: {reason} ({by})"));
+        self.event(Event::Locked {
+            reason: reason.to_owned(),
+            by: by.to_owned(),
+        });
+    }
+
+    /// 잠금 걸기: 누구나 조종권 없이 건다 (움직임을 막기만 한다).
+    fn lock_by(&mut self, client: &Client, reason: &str) -> Reply {
+        let reason = reason.trim();
+        if reason.is_empty() || reason.chars().count() > LOCK_REASON_LIMIT {
+            return reply(
+                ReplyCode::BadValue,
+                format!("잠금의 까닭을 글로 준다 ({LOCK_REASON_LIMIT}자까지)"),
+            );
+        }
+        if let Some((lock, _)) = &self.lock {
+            return Reply {
+                code: ReplyCode::Ok,
+                detail: Some(format!(
+                    "이미 걸려 있다 ({}, {}): 그대로 둔다",
+                    lock.reason, lock.by
+                )),
+                result: None,
+            };
+        }
+        self.engage_lock(reason, &client.name);
+        ok()
+    }
+
+    /// 잠금을 푼다: 걸려 있고, 팔이 서 있고(일어나거나 쉬러 가는 중도 아니고), 건 지 [`UNLOCK_AFTER`]가 지났을
+    /// 때만. `via`는 버스의 사람 확인 키에 실린 이름이다 (로봇 모듈이 넘긴 것).
+    fn unlock(&mut self, by: &Client, via: Option<String>) -> Result<(), String> {
+        let Some((_, since)) = &self.lock else {
+            return Err("사람 확인 잠금이 걸려 있지 않다".to_owned());
+        };
+        let held = self.now - since;
+        if self.motion() != Motion::Still || self.procedure.is_some() {
+            return Err("팔이 서 있을 때 잠금을 푼다".to_owned());
+        }
+        if held < UNLOCK_AFTER {
+            return Err(format!(
+                "잠금은 건 지 {UNLOCK_AFTER:.0}초가 지난 뒤에 푼다 ({held:.1}초 지났다)"
+            ));
+        }
+        self.lock = None;
+        let place = via
+            .as_ref()
+            .map_or_else(String::new, |name| format!(", {name}"));
+        self.outputs
+            .notes
+            .push(format!("사람 확인 잠금을 풀었다 ({}{place})", by.name));
+        self.event(Event::Unlocked {
+            by: by.clone(),
+            via,
+        });
+        Ok(())
+    }
+
+    /// 잠금 풀기: 사람 쪽(펜던트의 확인, 명령 줄 도구, 시험)만 한다. 게임패드는 A 1초다 ([`Arm::handle_pad`]).
+    fn unlock_by(&mut self, client: &Client) -> Reply {
+        if !human_side(client.kind) {
+            return reply(
+                ReplyCode::BadState,
+                "잠금 풀기는 사람 쪽(펜던트, 명령 줄 도구)만 한다: 응용 화면의 확인은 버스의 사람 확인 키로 온다",
+            );
+        }
+        match self.unlock(client, None) {
+            Ok(()) => ok(),
+            Err(why) => reply(ReplyCode::BadState, why),
+        }
+    }
+
+    /// 사람 확인 넘기기: 로봇 모듈만 한다 (버스의 사람 확인 키를 받았을 때, 0050의 7).
+    fn relay_confirm_by(&mut self, client: &Client, by: &str) -> Reply {
+        if client.kind != ClientKind::RobotModule {
+            return reply(
+                ReplyCode::BadState,
+                "사람 확인 넘기기는 로봇 모듈만 한다 (버스의 사람 확인 키를 받았을 때)",
+            );
+        }
+        let by = by.trim();
+        if by.is_empty() {
+            return reply(ReplyCode::BadValue, "사람이 누른 곳의 이름을 준다");
+        }
+        match self.unlock(client, Some(by.to_owned())) {
+            Ok(()) => ok(),
+            Err(why) => reply(ReplyCode::BadState, why),
+        }
+    }
+
+    /// 응용 쪽은 잠금이 걸린 동안 움직이는 명령을 받지 않는다 (답 `locked`). 사람 쪽은 그대로 된다.
+    fn check_lock(&self, client: &Client) -> Result<(), Refusal> {
+        match &self.lock {
+            Some((lock, _)) if !human_side(client.kind) => Err((
+                ReplyCode::Locked,
+                format!(
+                    "사람 확인 잠금이 걸려 있다 ({}, {}): 사람 쪽 신호로 풀린 뒤에 받는다",
+                    lock.reason, lock.by
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    // ===== 든 짐 (0050의 8) =====
+
+    /// 든 짐 알리기: 조종권을 쥔 손님만. 토크가 켜졌으면 팔이 서 있을 때만 실행 루프에 넣는다 (실제 관절 각은
+    /// 그대로 두고 서보 목표를 다시 셈한다). 꺼짐에서는 두었다가 일어날 때 넣는다.
+    fn payload_by(&mut self, client: &Client, payload: Option<ApiPayload>) -> Reply {
+        if !self.holds_control(client) {
+            return reply(ReplyCode::NoControl, "조종권이 없다 (조종권 받기 먼저)");
+        }
+        if let Some(payload) = &payload
+            && let Err(why) = check_payload(payload)
+        {
+            return reply(ReplyCode::BadValue, why);
+        }
+        if self.procedure.is_some() {
+            return reply(ReplyCode::BadState, "일어나거나 쉬러 가는 중이다");
+        }
+        if let Power::On(run) = &mut self.power {
+            if run.mode() != &LoopMode::Holding {
+                return reply(ReplyCode::BadState, "든 짐은 팔이 서 있을 때 알린다");
+            }
+            if let Err(why) = run.set_payload(payload.as_ref().map(si_payload)) {
+                return reply(ReplyCode::BadState, why);
+            }
+        }
+        let text = match &payload {
+            Some(p) => format!(
+                "든 짐: {:.2} g, 무게 중심 {:?} mm ({})",
+                p.mass_g, p.center_mm, client.name
+            ),
+            None => format!("든 짐을 지웠다 ({})", client.name),
+        };
+        self.outputs.notes.push(text);
+        self.payload = payload;
         ok()
     }
 
@@ -1672,15 +1908,13 @@ impl<B: ServoBus> Arm<B> {
                 "모드는 사람 쪽(펜던트, 게임패드, 명령 줄 도구)만 바꾼다",
             );
         }
-        if mode == ControlMode::Manual
-            && self
-                .control
-                .as_ref()
-                .is_some_and(|owner| !human_side(owner.kind))
-        {
-            // 응용의 움직임은 자동 모드에서만 받는다: 쥔 응용을 세우고 조종권을 푼다
+        if mode == ControlMode::Manual && self.app_controls() {
+            // 응용의 움직임은 자동 모드에서만 받는다: 쥔 응용을 세우고 조종권을 푼다. 사람이 응용을 끊었으니 잠금이
+            // 걸린다 (끼어들기, 0050의 7): 수동에서 조그한 뒤 자동으로 돌려도 사람이 확인하기 전에는 응용이 움직이지
+            // 않는다
             self.halt("수동 모드로 바꿨다");
             self.set_control(None);
+            self.engage_lock("사람 쪽이 수동 모드로 바꿔 응용을 세웠다", &client.name);
         }
         self.set_mode(mode);
         ok()
@@ -1702,7 +1936,10 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    fn wake_by(&mut self, client: &Client) -> Reply {
+    /// 일어나기. `above`면 쉬는 자세 위에서 선다 (쉬는 자세 위로 일어나기, 0050의 10): 쉬는 자세에 앉아 있을 때만
+    /// 받는다. 쉬는 자세 ↔ 쉬는 자세 위는 아래팔을 선반에서 띄우는 곧은 길이라, 컨트롤러가 모르는 책상 위 물체에
+    /// 닿지 않는다. 그 뒤는 로봇 모듈이 장면을 피하는 길로 간다.
+    fn wake_by(&mut self, client: &Client, above: bool) -> Reply {
         // 허용으로 선 일어나기에 같은 명령: 이어 간다
         if self.phase == Phase::Waking && self.procedure_waiting() {
             return self.continue_by(client);
@@ -1713,10 +1950,50 @@ impl<B: ServoBus> Arm<B> {
         if self.phase != Phase::Off {
             return reply(ReplyCode::BadState, "꺼짐이 아니다");
         }
+        if above && let Err(why) = self.seated_off() {
+            return reply(ReplyCode::BadState, why);
+        }
         let hold = self.gated(client);
-        match self.wake(hold) {
+        match self.wake(hold, above) {
             Ok(()) => ok(),
             Err(why) => reply(ReplyCode::BadState, why),
+        }
+    }
+
+    /// 꺼짐에서 쉬는 자세에 앉아 있나 (쉬는 자세 위로 일어나기의 조건): 읽은 각이 쉬는 자세에서 관절마다 앉는 폭
+    /// 안이다. 꺼짐의 상태는 보정 전 서보 각이라, 실물에서 서보 각으로 맞춘 쉬는 자세(로봇 설정의 `servo_poses`)와
+    /// 견준다 (그렇게 적지 않았으면 관절 각의 쉬는 자세).
+    fn seated_off(&self) -> Result<(), String> {
+        let rest = self
+            .settings
+            .servo_poses
+            .get("rest")
+            .copied()
+            .unwrap_or(self.rest);
+        let within = self.settings.seat_within();
+        let q = self.view().q;
+        let mut worst: Option<(usize, f64)> = None;
+        for k in 0..6 {
+            let off = (q[k] - rest[k]).abs();
+            if !off.is_finite() {
+                return Err(format!(
+                    "J{}의 각을 읽지 못해 쉬는 자세에 앉았는지 모른다",
+                    k + 1
+                ));
+            }
+            if off > within && worst.is_none_or(|(_, w)| off > w) {
+                worst = Some((k, off));
+            }
+        }
+        match worst {
+            Some((k, off)) => Err(format!(
+                "쉬는 자세에 앉아 있지 않다: J{} {:.1}°가 쉬는 자세에서 {:.1}° 떨어졌다 (앉는 폭 {:.1}°). 사람 쪽 일어나기로 일으킨다",
+                k + 1,
+                q[k].to_degrees(),
+                off.to_degrees(),
+                within.to_degrees()
+            )),
+            None => Ok(()),
         }
     }
 
@@ -1813,6 +2090,7 @@ impl<B: ServoBus> Arm<B> {
                     .to_owned(),
             ));
         }
+        self.check_lock(client)?;
         self.check_enable(client)
     }
 
@@ -2217,7 +2495,9 @@ impl<B: ServoBus> Arm<B> {
         let Some(masses) = self.settings.correction.masses() else {
             return Vec::new();
         };
-        precise::bands(masses, &self.settings.design(), q, None)
+        // 토크에는 든 짐이 든다 (0050의 4)
+        let payload = self.payload.as_ref().map(si_payload);
+        precise::bands(masses, &self.settings.design(), q, payload)
             .iter()
             .map(|band| TorqueBand {
                 joint: band.joint,
@@ -2505,6 +2785,9 @@ impl<B: ServoBus> Arm<B> {
     fn resume_by(&mut self, client: &Client) -> Reply {
         if !self.holds_control(client) {
             return reply(ReplyCode::NoControl, "조종권이 없다");
+        }
+        if let Err((code, why)) = self.check_lock(client) {
+            return reply(code, why);
         }
         // 뜨겁고 보호 정지 중인 팔을 쉬러 보내다 멈춘 흐름은 확인 전에도 이어 간다
         if self.safety != Safety::Normal && !(self.hot_stop() && self.retreating()) {
@@ -3534,10 +3817,15 @@ impl<B: ServoBus> Arm<B> {
     }
 
     /// 정지: 누구나 보낸다. 하던 움직임을 세우고 줄을 버리고 조종권을 푼다 (0047의 3). 누가 했는지를 까닭에 10초
-    /// 남긴다 (0048의 3의 "다른 쪽이 한 일").
+    /// 남긴다 (0048의 3의 "다른 쪽이 한 일"). 사람 쪽이 응용을 세우면 사람 확인 잠금이 걸린다 (끼어들기, 0050의 7):
+    /// 풀린 조종권을 응용이 다시 받아 바로 이어 움직이지 않게 한다.
     fn stop(&mut self, by: &Client, why: &str) {
+        let from_app = human_side(by.kind) && self.app_controls();
         self.halt(why);
         self.set_control(None);
+        if from_app {
+            self.engage_lock(&format!("사람 쪽이 응용을 세웠다: {why}"), &by.name);
+        }
         self.set_reason(
             ReasonKind::ClientAction,
             format!("{why} ({})", by.name),
@@ -3850,6 +4138,14 @@ impl<B: ServoBus> Arm<B> {
                         .notes
                         .push(format!("관절 각 보정을 달지 못했다: {why}"));
                 }
+                // 든 짐은 실행 루프마다 다시 넣는다 (꺼짐에서 알린 것, 쉬었다 일어난 것)
+                if let Some(payload) = &self.payload
+                    && let Err(why) = run.set_payload(Some(si_payload(payload)))
+                {
+                    self.outputs
+                        .notes
+                        .push(format!("든 짐을 넣지 못했다: {why}"));
+                }
                 let _ = run.set_speed(self.speed);
                 Ok(run)
             }
@@ -3907,8 +4203,9 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    /// 일어나기를 시작한다: 도구를 알아보고, 점검하고, 토크를 켠다. 판단 창이 차면 홈 자세로 간다.
-    fn wake(&mut self, hold: bool) -> Result<(), String> {
+    /// 일어나기를 시작한다: 도구를 알아보고, 점검하고, 토크를 켠다. 판단 창이 차면 홈 자세(준비 자세가 있으면 그것)로,
+    /// `above`면 쉬는 자세 위로 간다.
+    fn wake(&mut self, hold: bool, above: bool) -> Result<(), String> {
         let bus = match std::mem::replace(&mut self.power, Power::Taken) {
             Power::Off(joints) => joints.into_bus(),
             Power::Bus(bus) => bus,
@@ -3927,6 +4224,7 @@ impl<B: ServoBus> Arm<B> {
                     step: WakeStep::Settling,
                     hold,
                     waiting: false,
+                    above,
                 });
                 Ok(())
             }
@@ -4032,9 +4330,12 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    /// 일어날 때 가는 자세의 이름 (알림 글): 설치 설정에 준비 자세가 있으면 그것, 없으면 홈 자세.
-    fn wake_goal(&self) -> &'static str {
-        if self.installation.ready.is_some() {
+    /// 일어날 때 가는 자세의 이름 (알림 글): 쉬는 자세 위로 일어나면 쉬는 자세 위, 설치 설정에 준비 자세가 있으면
+    /// 그것, 없으면 홈 자세.
+    fn wake_goal(&self, above: bool) -> &'static str {
+        if above {
+            "쉬는 자세 위"
+        } else if self.installation.ready.is_some() {
             "설치 설정의 준비 자세"
         } else {
             "홈 자세"
@@ -4044,18 +4345,24 @@ impl<B: ServoBus> Arm<B> {
     /// 흐름의 길이 골라졌다.
     fn route_ready(&mut self, outcome: Outcome) {
         match self.procedure.take() {
-            Some(Procedure::Wake { hold, waiting, .. }) => match outcome {
+            Some(Procedure::Wake {
+                hold,
+                waiting,
+                above,
+                ..
+            }) => match outcome {
                 Ok(planned) => {
                     self.outputs.notes.push(format!(
                         "일어나기: 길 {}로 {}로 간다 ({})",
                         planned.route + 1,
-                        self.wake_goal(),
+                        self.wake_goal(above),
                         planned.nearest
                     ));
                     self.procedure = Some(Procedure::Wake {
                         step: WakeStep::Moving(planned.legs.into()),
                         hold,
                         waiting,
+                        above,
                     });
                 }
                 Err(refused) => {
@@ -4065,7 +4372,7 @@ impl<B: ServoBus> Arm<B> {
                     };
                     let text = format!(
                         "{}로 가는 길이 막혀 그 자리에서 버틴다: {why}",
-                        self.wake_goal()
+                        self.wake_goal(above)
                     );
                     self.set_reason(kind, text.clone(), None, None);
                     self.set_phase(Phase::Ready, Some(text));
@@ -4143,6 +4450,7 @@ impl<B: ServoBus> Arm<B> {
                 step,
                 hold,
                 waiting,
+                above,
             } => match step {
                 WakeStep::Settling => {
                     if !run.settled() {
@@ -4150,23 +4458,30 @@ impl<B: ServoBus> Arm<B> {
                             step: WakeStep::Settling,
                             hold,
                             waiting,
+                            above,
                         });
                         return;
                     }
+                    // 쉬는 자세 위로 일어나면 쉬는 자세 위로 곧게 가는 길 하나뿐이다: 막히면 그 자리에서 버틴다
                     let start = self.current_target();
+                    let routes = if above {
+                        vec![vec![Leg::Joint {
+                            goal: Goal::Joints(self.above),
+                            speed: WAKE_SPEED,
+                        }]]
+                    } else {
+                        wake_routes(&start, &self.above, &self.home)
+                    };
                     self.next_job += 1;
                     let id = self.next_job;
-                    let job = Job {
-                        id,
-                        start,
-                        routes: wake_routes(&start, &self.above, &self.home),
-                    };
+                    let job = Job { id, start, routes };
                     match self.worker.request(job) {
                         Ok(()) => {
                             self.procedure = Some(Procedure::Wake {
                                 step: WakeStep::Routing(id),
                                 hold,
                                 waiting,
+                                above,
                             });
                         }
                         Err(why) => {
@@ -4180,6 +4495,7 @@ impl<B: ServoBus> Arm<B> {
                         step: WakeStep::Routing(id),
                         hold,
                         waiting,
+                        above,
                     });
                 }
                 WakeStep::Moving(mut legs) => {
@@ -4194,10 +4510,12 @@ impl<B: ServoBus> Arm<B> {
                                         step: WakeStep::Moving(legs),
                                         hold,
                                         waiting,
+                                        above,
                                     });
                                 }
                                 Err(why) => {
-                                    let text = format!("{}로 가지 못했다: {why}", self.wake_goal());
+                                    let text =
+                                        format!("{}로 가지 못했다: {why}", self.wake_goal(above));
                                     self.set_reason(ReasonKind::Other, text.clone(), None, None);
                                     self.set_phase(Phase::Ready, Some(text));
                                 }
@@ -4215,6 +4533,7 @@ impl<B: ServoBus> Arm<B> {
                             step: WakeStep::Moving(legs),
                             hold,
                             waiting,
+                            above,
                         });
                     }
                 }
@@ -4414,6 +4733,23 @@ impl<B: ServoBus> Arm<B> {
         if rose && !self.holds_control(&me) {
             let _ = self.take_control(&me);
         }
+        // 사람 확인 잠금 풀기: A 1초 (0050의 7). 멈춤이나 고장이면 같은 키가 먼저 확인이다 (아래), 풀기는 그 뒤 다시
+        // 쥔다. 조종권은 따지지 않는다: 잠금을 건 응용이 쥔 채 사람 차례를 기다린다
+        if self.safety == Safety::Normal
+            && self.lock.is_some()
+            && a_time.is_some_and(|t| t >= UNLOCK_HOLD)
+            && let Some((_, done)) = &mut self.pad.a_since
+            && !*done
+        {
+            *done = true;
+            match self.unlock(&me, None) {
+                Ok(()) => self.outputs.buzzes.push(Buzz::Count(1)),
+                Err(why) => {
+                    self.outputs.buzzes.push(Buzz::Refuse);
+                    self.refuse_input(&me, "잠금 풀기", why);
+                }
+            }
+        }
         match (self.phase, self.safety) {
             (_, Safety::Stopped | Safety::Fault) => {
                 if a_time.is_some_and(|t| t >= RECOVER_HOLD)
@@ -4435,7 +4771,7 @@ impl<B: ServoBus> Arm<B> {
                     if !self.holds_control(&me) {
                         let _ = self.take_control(&me);
                     }
-                    if let Err(why) = self.wake(true) {
+                    if let Err(why) = self.wake(true, false) {
                         self.outputs.buzzes.push(Buzz::Refuse);
                         self.refuse_input(&me, "일어나기", format!("일어나지 않았다: {why}"));
                     }
@@ -4635,7 +4971,11 @@ mod tests {
 
     /// 설치 설정의 글을 골라 띄운 시험대 (준비 자세 같은 설치 값을 볼 때)
     fn rig_installed(fakes: Vec<FakeServo>, auto: bool, installation: &str) -> Rig {
-        let settings = settings();
+        rig_built(settings(), fakes, auto, installation)
+    }
+
+    /// 로봇 설정을 골라 띄운 시험대 (관절 각 보정을 단 설정)
+    fn rig_built(settings: Settings, fakes: Vec<FakeServo>, auto: bool, installation: &str) -> Rig {
         let context = Context::from_settings(&settings, None, DT).unwrap();
         let parts = Parts {
             settings,
@@ -6557,5 +6897,398 @@ mod tests {
                 .is_some_and(|why| why.contains("식힌 뒤")),
             "{answer:?}"
         );
+    }
+
+    // ===== 사람 확인 잠금 (0050의 7) =====
+
+    fn lock(reason: &str) -> ToController {
+        ToController::Lock(Lock {
+            reason: reason.to_owned(),
+        })
+    }
+
+    fn relay(by: &str) -> ToController {
+        ToController::RelayConfirm(Confirm { by: by.to_owned() })
+    }
+
+    fn detail_of(answer: Option<Reply>) -> (ReplyCode, String) {
+        let answer = answer.expect("답이 없다");
+        (answer.code, answer.detail.unwrap_or_default())
+    }
+
+    /// 응용이 잠금을 걸면 응용의 움직임이 서고 줄이 빈다. 걸린 동안 응용의 이동, 그리퍼, 쉬러 가기, 이어서는
+    /// `locked`로 받지 않고(조종권은 그대로 쥔다), 사람 쪽은 그대로 움직인다. 푸는 것은 사람 쪽만이다.
+    #[test]
+    fn an_app_lock_holds_the_app_until_a_person_confirms() {
+        let mut rig = rig_with(fakes(&settings(), Some(11)), true);
+        let module = app();
+        rig.wake(&module);
+        rig.send(&module, 3, move_to(named("rest_above"), Some(20.0)));
+        rig.send(&module, 4, move_to(named("home"), None));
+        rig.ticks(20);
+        assert_eq!(rig.code(2, 3), ReplyCode::Ok);
+        assert_eq!(rig.arm.view().motion, Motion::Moving);
+        rig.send(&module, 5, lock("사람 차례"));
+        assert_eq!(rig.code(2, 5), ReplyCode::Ok);
+        assert!(rig.has(|e| matches!(
+            e,
+            Event::Locked { reason, by } if reason == "사람 차례" && by == "RobotModule"
+        )));
+        assert!(
+            rig.has(|e| matches!(e, Event::Failed { command, .. } if command.id == 3)),
+            "도는 이동이 선다: {:?}",
+            rig.events
+        );
+        rig.until(300, "선다", |rig| rig.arm.view().motion == Motion::Still);
+        assert_eq!(rig.arm.view().queued, 0, "줄을 버린다");
+        assert_eq!(
+            rig.arm.control().map(|c| c.kind),
+            Some(ClientKind::RobotModule),
+            "조종권은 그대로"
+        );
+        for (id, command) in [
+            (6, move_to(named("home"), None)),
+            (
+                7,
+                ToController::GripperOpen(GripperOpen {
+                    width_mm: Some(20.0),
+                    queued: false,
+                }),
+            ),
+            (8, ToController::Rest),
+            (9, ToController::Resume),
+        ] {
+            rig.send(&module, id, command);
+            assert_eq!(rig.code(2, id), ReplyCode::Locked, "명령 {id}");
+        }
+        // 다시 걸어도 처음 것 그대로다 (푸는 조건의 1초가 다시 시작하지 않는다)
+        rig.send(&module, 10, lock("블록 채우기"));
+        assert_eq!(rig.code(2, 10), ReplyCode::Ok);
+        assert_eq!(rig.arm.view().lock.unwrap().reason, "사람 차례");
+        // 응용은 잠금 풀기를 보내지 못한다
+        rig.send(&module, 11, ToController::Unlock);
+        assert_eq!(rig.code(2, 11), ReplyCode::BadState);
+        // 사람 쪽은 그대로 움직인다
+        let person = tool();
+        rig.send(&person, 1, ToController::TakeControl);
+        rig.send(&person, 2, move_to(named("rest_above"), None));
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 2), ReplyCode::Ok);
+        rig.until(3000, "사람의 이동", |rig| {
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.session == 1 && command.id == 2))
+        });
+        rig.send(&person, 3, ToController::ReleaseControl);
+        rig.send(&person, 4, ToController::Unlock);
+        assert_eq!(rig.code(1, 4), ReplyCode::Ok);
+        assert!(rig.arm.view().lock.is_none());
+        assert!(rig.has(|e| matches!(
+            e,
+            Event::Unlocked { by, via: None } if by.kind == ClientKind::Tool
+        )));
+        // 풀리면 응용이 다시 조종권을 받아 움직인다
+        rig.send(&module, 12, ToController::TakeControl);
+        assert_eq!(rig.code(2, 12), ReplyCode::Ok);
+        rig.send(&module, 13, move_to(named("home"), None));
+        rig.tick_with(None);
+        assert_eq!(rig.code(2, 13), ReplyCode::Ok);
+    }
+
+    /// 잠금은 누구나 조종권 없이 건다. 사람 확인 넘기기는 로봇 모듈만 하고 사람이 누른 곳이 이벤트에 남는다. 건 지
+    /// 1초 안이나 팔이 움직이는 동안에는 풀리지 않는다.
+    #[test]
+    fn the_bus_confirm_comes_only_through_the_robot_module() {
+        let mut rig = rig_with(fakes(&settings(), Some(11)), true);
+        let (person, module) = (tool(), app());
+        rig.send(&person, 1, lock("  "));
+        assert_eq!(rig.code(1, 1), ReplyCode::BadValue, "까닭이 비었다");
+        rig.send(&person, 2, lock("블록 채우기"));
+        assert_eq!(rig.code(1, 2), ReplyCode::Ok, "조종권 없이 건다");
+        rig.send(&module, 1, relay("젠가 화면"));
+        let (code, why) = detail_of(rig.reply(2, 1));
+        assert_eq!(code, ReplyCode::BadState);
+        assert!(why.contains("1초"), "{why}");
+        rig.ticks(110);
+        rig.send(&person, 3, relay("젠가 화면"));
+        assert_eq!(rig.code(1, 3), ReplyCode::BadState, "로봇 모듈만 넘긴다");
+        rig.send(&module, 2, relay(" "));
+        assert_eq!(rig.code(2, 2), ReplyCode::BadValue);
+        rig.send(&module, 3, relay("젠가 화면"));
+        assert_eq!(rig.code(2, 3), ReplyCode::Ok);
+        assert!(rig.has(|e| matches!(
+            e,
+            Event::Unlocked { by, via: Some(via) }
+                if by.kind == ClientKind::RobotModule && via == "젠가 화면"
+        )));
+        rig.send(&module, 4, relay("젠가 화면"));
+        assert_eq!(rig.code(2, 4), ReplyCode::BadState, "풀 잠금이 없다");
+        // 팔이 움직이는 동안은 풀지 않는다 (사람 쪽은 잠금이 걸려도 일어나고 움직인다)
+        rig.send(&person, 4, lock("시험"));
+        rig.wake(&person);
+        rig.send(&person, 5, move_to(named("rest_above"), Some(20.0)));
+        rig.ticks(10);
+        assert_eq!(rig.arm.view().motion, Motion::Moving);
+        rig.send(&person, 6, ToController::Unlock);
+        let (code, why) = detail_of(rig.reply(1, 6));
+        assert_eq!(code, ReplyCode::BadState);
+        assert!(why.contains("서 있을 때"), "{why}");
+    }
+
+    /// 사람 쪽이 응용을 끊으면 잠금이 저절로 걸린다: 조종권을 가져갈 때, 응용이 쥔 동안 정지할 때, 수동 모드로 바꿀
+    /// 때 (끼어들기, 0050의 7). 응용이 스스로 서거나 놓을 때, 빈 조종권을 사람이 받을 때, 사람끼리는 걸리지 않는다.
+    #[test]
+    fn people_cutting_in_on_an_app_lock_the_arm() {
+        let (person, module) = (tool(), app());
+        let auto = || rig_with(fakes(&settings(), Some(11)), true);
+        let mut rig = auto();
+        rig.send(&module, 1, ToController::TakeControl);
+        rig.send(&person, 1, ToController::TakeControl);
+        let lock = rig.arm.view().lock.expect("조종권을 가져가면 건다");
+        assert!(lock.reason.contains("조종권"), "{lock:?}");
+        assert_eq!(lock.by, "Tool");
+        let mut rig = auto();
+        rig.send(&module, 1, ToController::TakeControl);
+        rig.send(&pendant(), 1, ToController::Stop);
+        let lock = rig.arm.view().lock.expect("사람 쪽의 정지면 건다");
+        assert!(lock.reason.contains("세웠다"), "{lock:?}");
+        let mut rig = auto();
+        rig.send(&module, 1, ToController::TakeControl);
+        rig.send(
+            &person,
+            1,
+            ToController::SetMode(SetMode {
+                mode: ControlMode::Manual,
+            }),
+        );
+        let lock = rig.arm.view().lock.expect("수동 모드로 바꾸면 건다");
+        assert!(lock.reason.contains("수동 모드"), "{lock:?}");
+        // 걸리지 않는 것
+        let mut rig = auto();
+        rig.send(&module, 1, ToController::TakeControl);
+        rig.send(&module, 2, ToController::Stop);
+        rig.send(&module, 3, ToController::TakeControl);
+        rig.send(&module, 4, ToController::ReleaseControl);
+        rig.send(&person, 1, ToController::TakeControl);
+        rig.send(&pendant(), 1, ToController::TakeControl);
+        rig.send(&pendant(), 2, ToController::Stop);
+        assert!(rig.arm.view().lock.is_none());
+        assert!(
+            !rig.has(|e| matches!(e, Event::Locked { .. })),
+            "{:?}",
+            rig.events
+        );
+    }
+
+    /// 게임패드 A를 1초 쥐면 잠금이 풀린다 (0050의 7). 조종권은 따지지 않고(응용이 쥔 채 사람 차례를 기다린다),
+    /// 0.5초로는 아직이다. 건 지 1초 안에 1초가 찬 누름은 받지 않는다 (거절 이벤트): 놓았다 다시 쥔다.
+    #[test]
+    fn holding_a_on_the_gamepad_for_a_second_unlocks() {
+        let mut rig = rig_with(fakes(&settings(), Some(11)), true);
+        let pad = |buttons: u32| PadState {
+            buttons,
+            ..PadState::default()
+        };
+        rig.tick_with(Some(&pad(0)));
+        let module = app();
+        rig.wake(&module);
+        for _ in 0..50 {
+            rig.tick_with(Some(&pad(button::A)));
+        }
+        rig.send(&module, 3, lock("사람 차례"));
+        for _ in 0..60 {
+            rig.tick_with(Some(&pad(button::A)));
+        }
+        assert!(rig.arm.view().lock.is_some(), "건 지 0.5초");
+        assert!(rig.has(|e| matches!(e, Event::Refused { input, .. } if input == "잠금 풀기")));
+        rig.tick_with(Some(&pad(0)));
+        for _ in 0..50 {
+            rig.tick_with(Some(&pad(button::A)));
+        }
+        assert!(rig.arm.view().lock.is_some(), "0.5초로는 아직");
+        for _ in 0..60 {
+            rig.tick_with(Some(&pad(button::A)));
+        }
+        assert!(rig.arm.view().lock.is_none());
+        assert!(rig.has(|e| matches!(
+            e,
+            Event::Unlocked { by, via: None } if by.kind == ClientKind::Gamepad
+        )));
+        assert_eq!(
+            rig.arm.control().map(|c| c.kind),
+            Some(ClientKind::RobotModule),
+            "조종권은 그대로"
+        );
+    }
+
+    // ===== 든 짐 (0050의 8) =====
+
+    fn payload(mass_g: f64, center_mm: [f64; 3]) -> ToController {
+        ToController::SetPayload(SetPayload {
+            payload: Some(ApiPayload { mass_g, center_mm }),
+        })
+    }
+
+    /// 든 짐은 조종권을 쥔 손님만, 값의 범위(설계 가반하중, 링크 6에서 500 mm)를 보고, 팔이 서 있을 때 받는다.
+    /// 꺼짐에서 알린 것은 일어날 때 넣고, 상태에 보인다.
+    #[test]
+    fn the_payload_is_told_by_the_owner_while_the_arm_stands() {
+        let mut rig = rig();
+        let who = tool();
+        rig.send(&who, 1, payload(11.93, [0.0, 0.0, 120.0]));
+        assert_eq!(rig.code(1, 1), ReplyCode::NoControl);
+        rig.send(&who, 2, ToController::TakeControl);
+        for (id, mass, center) in [
+            (3, 0.0, [0.0; 3]),
+            (4, 150.0, [0.0; 3]),
+            (5, 10.0, [0.0, 0.0, 600.0]),
+            (6, f64::NAN, [0.0; 3]),
+        ] {
+            rig.send(&who, id, payload(mass, center));
+            assert_eq!(rig.code(1, id), ReplyCode::BadValue, "{mass} g {center:?}");
+        }
+        rig.send(&who, 7, payload(11.93, [0.0, 0.0, 120.0]));
+        assert_eq!(rig.code(1, 7), ReplyCode::Ok);
+        assert_eq!(rig.arm.view().payload.map(|p| p.mass_g), Some(11.93));
+        rig.send(&who, 8, ToController::Wake);
+        assert_eq!(rig.code(1, 8), ReplyCode::Ok);
+        rig.until(3000, "일어나기", |rig| rig.arm.phase() == Phase::Ready);
+        assert!(
+            !rig.notes.iter().any(|n| n.contains("든 짐을 넣지 못했다")),
+            "{:?}",
+            rig.notes
+        );
+        rig.send(&who, 9, move_to(named("rest_above"), Some(20.0)));
+        rig.ticks(20);
+        rig.send(
+            &who,
+            10,
+            ToController::SetPayload(SetPayload { payload: None }),
+        );
+        assert_eq!(rig.code(1, 10), ReplyCode::BadState, "움직이는 동안");
+        rig.until(3000, "이동", |rig| {
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 9))
+        });
+        rig.send(
+            &who,
+            11,
+            ToController::SetPayload(SetPayload { payload: None }),
+        );
+        assert_eq!(rig.code(1, 11), ReplyCode::Ok);
+        assert!(rig.arm.view().payload.is_none());
+    }
+
+    /// 레포의 관절 각 보정 값과 무게 모형을 단 시험 설정.
+    fn corrected_settings() -> Settings {
+        let repo = |path: &str| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(path)
+        };
+        let correction = crate::correction::Correction::load(
+            &repo("data/calibration.toml"),
+            &repo("data/masses.json"),
+        )
+        .unwrap();
+        settings().calibrate(correction).unwrap()
+    }
+
+    /// 든 짐을 알리면 실제 관절 각의 목표는 그대로 두고, 짐에 처지는 몫만큼 서보 목표가 바뀐다 (관절 각 보정의
+    /// 버팀 토크에 짐이 든다, 0049의 5). 바뀐 서보 목표는 보정 셈과 같다.
+    #[test]
+    fn a_payload_moves_the_servo_goals_but_not_the_joint_targets() {
+        let settings = corrected_settings();
+        let mut rig = rig_built(
+            settings.clone(),
+            fakes(&settings, Some(11)),
+            false,
+            TEST_INSTALLATION,
+        );
+        let who = tool();
+        rig.wake(&who);
+        rig.ticks(50);
+        let goals = |rig: &mut Rig| -> Vec<i32> {
+            (1..=6)
+                .map(|id| rig.fake(id).get(reg::GOAL_POSITION))
+                .collect()
+        };
+        let joint_before = rig.targets_deg();
+        let still = goals(&mut rig);
+        rig.ticks(5);
+        assert_eq!(
+            goals(&mut rig),
+            still,
+            "짐 없이 버티는 동안 서보 목표가 그대로다"
+        );
+        let held = ApiPayload {
+            mass_g: 100.0,
+            center_mm: [0.0, 0.0, 150.0],
+        };
+        rig.send(
+            &who,
+            3,
+            ToController::SetPayload(SetPayload {
+                payload: Some(held.clone()),
+            }),
+        );
+        assert_eq!(rig.code(1, 3), ReplyCode::Ok);
+        rig.ticks(5);
+        assert_eq!(
+            rig.targets_deg(),
+            joint_before,
+            "실제 관절 각의 목표는 그대로"
+        );
+        let after = goals(&mut rig);
+        let joint = rig.arm.view().targets;
+        let servo = settings
+            .correction
+            .servo_for(&settings.design(), &joint, Some(si_payload(&held)), None)
+            .unwrap();
+        let expected: Vec<i32> = servo.iter().map(|q| raw(q.to_degrees())).collect();
+        for k in 0..6 {
+            assert!(
+                (after[k] - expected[k]).abs() <= 1,
+                "J{}: {} (셈 {expected:?}, 짐 없이 {still:?})",
+                k + 1,
+                after[k]
+            );
+        }
+        assert_ne!(after, still, "짐에 처지는 몫을 서보 목표가 메운다");
+    }
+
+    // ===== 쉬는 자세 위로 일어나기 (0050의 10) =====
+
+    /// 쉬는 자세에 앉아 있을 때만 받고, 일어나 쉬는 자세 위에서 선다. 꺼진 동안 손목을 손으로 돌려 두었으면 받지
+    /// 않는다 (곧은 길이 손목을 휘둘러 컨트롤러가 모르는 물체에 닿을 수 있다). 잠금이 걸린 동안 응용은 일어나지
+    /// 못한다.
+    #[test]
+    fn waking_above_stands_over_the_rest_only_from_the_seat() {
+        let mut rig = rig_with(fakes(&settings(), Some(11)), true);
+        let module = app();
+        rig.send(&module, 1, ToController::TakeControl);
+        rig.send(&module, 2, ToController::WakeAbove);
+        assert_eq!(rig.code(2, 2), ReplyCode::Ok);
+        rig.until(3000, "일어나기", |rig| rig.arm.phase() == Phase::Ready);
+        assert_eq!(rig.targets_deg(), ABOVE);
+        assert!(
+            rig.notes.iter().any(|n| n.contains("쉬는 자세 위로 간다")),
+            "{:?}",
+            rig.notes
+        );
+        rig.send(&module, 3, ToController::Rest);
+        rig.until(6000, "쉬러 가기", |rig| rig.arm.phase() == Phase::Off);
+        rig.fake(5).set(reg::PRESENT_POSITION, raw(REST[4] + 10.0));
+        rig.ticks(20);
+        rig.send(&module, 4, ToController::WakeAbove);
+        let (code, why) = detail_of(rig.reply(2, 4));
+        assert_eq!(code, ReplyCode::BadState);
+        assert!(
+            why.contains("J5") && why.contains("앉아 있지 않다"),
+            "{why}"
+        );
+        assert_eq!(rig.arm.phase(), Phase::Off);
+        rig.fake(5).set(reg::PRESENT_POSITION, raw(REST[4]));
+        rig.ticks(20);
+        rig.send(&module, 5, lock("사람 차례"));
+        rig.send(&module, 6, ToController::WakeAbove);
+        assert_eq!(rig.code(2, 6), ReplyCode::Locked);
     }
 }

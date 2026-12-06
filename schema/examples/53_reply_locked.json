@@ -1,0 +1,10 @@
+{
+  "type": "reply",
+  "id": 31,
+  "seq": 61,
+  "t": 1796010040012,
+  "body": {
+    "code": "locked",
+    "detail": "사람 확인 잠금이 걸려 있다 (사람 차례, robot-module/horibot): 사람 쪽 신호로 풀린 뒤에 받는다"
+  }
+}

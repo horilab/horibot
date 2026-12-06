@@ -314,7 +314,8 @@ impl Service {
         // 3, SCHED_FIFO)을 물려받는다
         let context = Context::from_settings(&settings, Some(model.clone()), period_s)?;
         let worker = Worker::spawn(context)?;
-        let kit = JogKit::from_settings(&settings, model, HOME_SPEED)?;
+        let mut kit = JogKit::from_settings(&settings, model, HOME_SPEED)?;
+        kit.home = jog_home(kit.home, &installation);
         let planner = Planner::spawn(MotionLimits::from_settings(&settings.run_loop, 6), period_s)?;
         let parts = Parts {
             settings,
@@ -911,6 +912,13 @@ pub fn geometry(settings: &Settings) -> Geometry {
     }
 }
 
+/// 서비스에서 게임패드 홈 버튼(LT를 쥔 채 홈)이 가는 자세: 설치 설정에 준비 자세가 있으면 홈 자세 대신 준비 자세
+/// (0047의 7, 0050의 10). 준비 자세를 둔 날은 홈 둘레에 물체가 있는 날이라, 습관대로 누른 홈 버튼이 물체를 치지
+/// 않게 한다. 순서 실행(`run`)의 조그는 로봇 설정의 홈 자세 그대로다.
+fn jog_home(robot_home: [f64; 6], installation: &Installation) -> [f64; 6] {
+    installation.ready.unwrap_or(robot_home)
+}
+
 /// 기록의 서보 이름: 팔은 j1 ~ j6, 그리퍼는 gripper (실행 명령의 기록 칸과 같다).
 fn record_names(settings: &Settings) -> Vec<(u8, String)> {
     let mut names: Vec<(u8, String)> = JOINT_NAMES
@@ -1440,6 +1448,22 @@ mod tests {
             status_text(status_code(Phase::Off, Safety::Normal)),
             "off: 꺼짐, 정상"
         );
+    }
+
+    /// 게임패드 홈 버튼은 설치 설정에 준비 자세가 있으면 준비 자세로 간다 (0047의 7, 0050의 10).
+    #[test]
+    fn the_gamepad_home_button_goes_to_the_ready_pose_when_there_is_one() {
+        use crate::installation::TEST_INSTALLATION;
+        let home = [0.0, 15.0, 110.0, 145.0, 90.0, 0.0].map(f64::to_radians);
+        let plain = Installation::parse(TEST_INSTALLATION).unwrap();
+        assert_eq!(jog_home(home, &plain), home);
+        let ready = [-35.0, 20.0, 140.0, 329.0, 0.0, 0.0];
+        let text = format!("{TEST_INSTALLATION}\n[ready]\npose_deg = {ready:?}\n");
+        let with_ready = Installation::parse(&text).unwrap();
+        let got = jog_home(home, &with_ready).map(f64::to_degrees);
+        for (a, b) in got.iter().zip(ready) {
+            assert!((a - b).abs() < 1e-9, "{got:?}");
+        }
     }
 
     #[test]

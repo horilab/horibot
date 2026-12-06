@@ -1126,7 +1126,7 @@
       "required": [
         "reason"
       ],
-      "description": "사람 확인 잠금 걸기."
+      "description": "사람 확인 잠금 걸기 (docs/decisions/0050-application-path.md의 7). 컨트롤러 API와 버스가 같이 쓴다."
     },
     "Wake": {
       "type": "object",
@@ -1158,7 +1158,7 @@
       "required": [
         "by"
       ],
-      "description": "사람 확인."
+      "description": "사람 확인 (0050의 7): 버스의 사람 확인 키에 실리고, 로봇 모듈이 컨트롤러에 그대로 넘긴다."
     },
     "SceneAdd": {
       "type": "object",
@@ -1661,6 +1661,12 @@
           "const": "blocked",
           "description": "갈 수 없다: 관절 한계, IK 해 없음, 부딪힘 검사(로봇 자신과 책상·벽). 어디서 막혔는지는 `detail`에 쓴다",
           "default": "blocked"
+        },
+        {
+          "type": "string",
+          "const": "locked",
+          "description": "사람 확인 잠금이 걸려 있다 (0050의 7): 응용 쪽의 움직임은 사람 쪽 신호로 풀린 뒤에 받는다 (잠금 풀림 이벤트)",
+          "default": "locked"
         },
         {
           "type": "string",
@@ -2315,6 +2321,17 @@
             }
           ],
           "description": "사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다"
+        },
+        "payload": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Payload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "든 짐 (0050의 8): 알린 것이 있을 때만 있다"
         }
       },
       "required": [
@@ -3224,7 +3241,33 @@
         "by",
         "since_ms"
       ],
-      "description": "사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.\n사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다."
+      "description": "사람 확인 잠금 (0050의 7): 걸려 있으면 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지 않는다\n(답 `locked`). 팔은 토크를 켠 채 버틴다. 사람 쪽 신호(게임패드 A 1초, 펜던트의 확인, 버스의 사람 확인 키)로만\n풀린다."
+    },
+    "Payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mass_g": {
+          "type": "number",
+          "format": "double",
+          "description": "무게 [g]: 0보다 크고 팔의 설계 가반하중(100 g, 설계 코드 `studies/skeleton.py`의 `PAYLOAD`) 이하"
+        },
+        "center_mm": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "무게 중심 [mm]: 링크 6 좌표계(J6 플랜지)에서 본 자리. 500 mm 안"
+        }
+      },
+      "required": [
+        "mass_g",
+        "center_mm"
+      ],
+      "description": "든 짐 (0050의 8): 손가락이 쥔 물건의 무게와 무게 중심. 관절 각 보정의 버팀 토크(처짐을 메우는 몫)와 정밀하게\n서는 자세의 토크 띠에 든다."
     },
     "LeaseHolder": {
       "type": "object",
@@ -4420,7 +4463,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.14",
+  "x-api-version": "0.15",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

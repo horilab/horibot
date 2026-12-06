@@ -57,7 +57,8 @@ class ReleaseControlMsg(BaseModel):
 
 class WakeMsg(BaseModel):
     """
-    일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1)
+    일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1). 설치 설정에 준비 자세가 있으면 준비
+    자세로 간다 (0047의 7)
     """
 
     id: Annotated[int | None, Field(ge=0)] = None
@@ -76,6 +77,31 @@ class WakeMsg(BaseModel):
     값을 읽은 박자의 때다
     """
     type: Literal["wake"] = "wake"
+
+
+class WakeAboveMsg(BaseModel):
+    """
+    쉬는 자세 위로 일어나기 (0050의 10): 일어나기처럼 점검하고 토크를 켠 뒤, 쉬는 자세 위까지만 J2를 세우고 선다.
+    쉬는 자세에 앉아 있을 때만 받는다 (관절마다 앉는 폭 안). 로봇 모듈이 그 뒤 장면을 피하는 길로 데려간다: 그래서
+    탑 높이에 상한을 두지 않는다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["wake_above"] = "wake_above"
 
 
 class RestMsg(BaseModel):
@@ -309,6 +335,30 @@ class RobotModelMsg(BaseModel):
     값을 읽은 박자의 때다
     """
     type: Literal["robot_model"] = "robot_model"
+
+
+class UnlockMsg(BaseModel):
+    """
+    사람 확인 잠금 풀기: 사람 쪽(펜던트의 확인, 명령 줄 도구)만 한다. 잠금이 걸려 있고, 팔이 서 있고, 건 지 1초가
+    지났을 때만 푼다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["unlock"] = "unlock"
 
 
 class ClientKind(StrEnum):
@@ -685,6 +735,53 @@ class PoseList(BaseModel):
     """
 
 
+class Lock(BaseModel):
+    """
+    사람 확인 잠금 걸기 (docs/decisions/0050-application-path.md의 7). 컨트롤러 API와 버스가 같이 쓴다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    reason: str
+    """
+    거는 까닭 (사람이 읽는 글: "사람 차례", "블록 채우기"). 펜던트와 화면에 보인다
+    """
+
+
+class Confirm(BaseModel):
+    """
+    사람 확인 (0050의 7): 버스의 사람 확인 키에 실리고, 로봇 모듈이 컨트롤러에 그대로 넘긴다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    by: str
+    """
+    사람이 누른 곳 (사람이 읽는 이름: "젠가 화면"). 기록과 잠금이 풀린 이벤트에 남는다
+    """
+
+
+class Payload(BaseModel):
+    """
+    든 짐 (0050의 8): 손가락이 쥔 물건의 무게와 무게 중심. 관절 각 보정의 버팀 토크(처짐을 메우는 몫)와 정밀하게
+    서는 자세의 토크 띠에 든다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mass_g: float
+    """
+    무게 [g]: 0보다 크고 팔의 설계 가반하중(100 g, 설계 코드 `studies/skeleton.py`의 `PAYLOAD`) 이하
+    """
+    center_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    무게 중심 [mm]: 링크 6 좌표계(J6 플랜지)에서 본 자리. 500 mm 안
+    """
+
+
 class ReplyCode(StrEnum):
     """
     답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
@@ -709,6 +806,10 @@ class ReplyCode(StrEnum):
     blocked = "blocked"
     """
     갈 수 없다: 관절 한계, IK 해 없음, 부딪힘 검사(로봇 자신과 책상·벽). 어디서 막혔는지는 `detail`에 쓴다
+    """
+    locked = "locked"
+    """
+    사람 확인 잠금이 걸려 있다 (0050의 7): 응용 쪽의 움직임은 사람 쪽 신호로 풀린 뒤에 받는다 (잠금 풀림 이벤트)
     """
     failed = "failed"
     """
@@ -1282,8 +1383,9 @@ class Urgency(StrEnum):
 
 class LockState(BaseModel):
     """
-    사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.
-    사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다.
+    사람 확인 잠금 (0050의 7): 걸려 있으면 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지 않는다
+    (답 `locked`). 팔은 토크를 켠 채 버틴다. 사람 쪽 신호(게임패드 A 1초, 펜던트의 확인, 버스의 사람 확인 키)로만
+    풀린다.
     """
 
     model_config = ConfigDict(
@@ -1935,6 +2037,58 @@ class PoseListMsg(BaseModel):
     body: PoseList
 
 
+class LockMsg(BaseModel):
+    """
+    사람 확인 잠금 걸기 (0050의 7): 걸린 동안 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지
+    않는다 (답 `locked`). 걸 때 응용의 움직임은 서고 줄을 버린다. 팔은 토크를 켠 채 버틴다. 사람 쪽은 그대로 된다.
+    움직임을 막기만 해서 누구나 조종권 없이 건다. 이미 걸려 있으면 그대로 두고 받는다. 사람 쪽 신호(게임패드 A
+    1초, 잠금 풀기, 버스의 사람 확인)로만 풀린다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["lock"] = "lock"
+    body: Lock
+
+
+class RelayConfirmMsg(BaseModel):
+    """
+    사람 확인 넘기기 (0050의 7): 로봇 모듈만 보낸다. 버스의 사람 확인 키(백엔드만 쓴다)를 받았을 때 그 이름 그대로
+    넘긴다. 푸는 조건은 잠금 풀기와 같다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["relay_confirm"] = "relay_confirm"
+    body: Confirm
+
+
 class Hello(BaseModel):
     """
     인사.
@@ -2099,6 +2253,20 @@ class LinePlan(BaseModel):
     speed_mm_s: float | None = None
     """
     끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
+    """
+
+
+class SetPayload(BaseModel):
+    """
+    든 짐 알리기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    payload: Payload | None = None
+    """
+    든 짐. 없으면 지운다 (쥔 것을 내려놓았다)
     """
 
 
@@ -2704,6 +2872,32 @@ class JogStepMsg(BaseModel):
     body: JogStep
 
 
+class SetPayloadMsg(BaseModel):
+    """
+    든 짐 알리기 (0050의 8): 쥔 물건의 무게를 관절 각 보정의 버팀 토크와 토크 띠에 넣는다. 짐이 없으면 지운다.
+    조종권을 쥔 손님만 한다. 토크가 켜졌으면 팔이 서 있을 때만 받는다: 실제 관절 각은 그대로 두고 서보 목표를
+    다시 셈한다 (짐에 처지는 몫을 메운다). 꺼짐에서는 두었다가 일어날 때 넣는다
+    """
+
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호 (손님이 연결마다 매긴다). 번호를 준 명령에만 답하고, 답은 같은 번호로 온다. 이동과 그리퍼
+    명령은 번호가 있어야 받는다: 끝난 것을 이벤트로 이 번호와 같이 알린다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 연결마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다 (상태는 밀리면 묵은
+    것을 버린다)
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    보낸 때 [ms]. 보내는 쪽의 시계다: 컨트롤러는 실물에서 유닉스 시각, 시뮬레이션에서 시뮬레이션 시각. 상태는 그
+    값을 읽은 박자의 때다
+    """
+    type: Literal["set_payload"] = "set_payload"
+    body: SetPayload
+
+
 class MoveJoint(BaseModel):
     """
     관절 이동.
@@ -2918,6 +3112,10 @@ class State(BaseModel):
     lock: LockState | None = None
     """
     사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다
+    """
+    payload: Payload | None = None
+    """
+    든 짐 (0050의 8): 알린 것이 있을 때만 있다
     """
 
 
@@ -3240,6 +3438,7 @@ type Message = Annotated[
     | EnableMsg
     | SetModeMsg
     | WakeMsg
+    | WakeAboveMsg
     | RestMsg
     | ShutdownMsg
     | RecoverMsg
@@ -3263,6 +3462,10 @@ type Message = Annotated[
     | PoseSetMsg
     | PoseDeleteMsg
     | PoseListMsg
+    | LockMsg
+    | UnlockMsg
+    | RelayConfirmMsg
+    | SetPayloadMsg
     | ReplyMsg
     | StateMsg
     | EventMsg
@@ -3275,5 +3478,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.14"
+API_VERSION = "0.15"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

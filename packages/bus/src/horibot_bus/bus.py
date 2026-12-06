@@ -458,7 +458,7 @@ class PoseList(BaseModel):
 
 class Lock(BaseModel):
     """
-    사람 확인 잠금 걸기.
+    사람 확인 잠금 걸기 (docs/decisions/0050-application-path.md의 7). 컨트롤러 API와 버스가 같이 쓴다.
     """
 
     model_config = ConfigDict(
@@ -472,7 +472,7 @@ class Lock(BaseModel):
 
 class Confirm(BaseModel):
     """
-    사람 확인.
+    사람 확인 (0050의 7): 버스의 사람 확인 키에 실리고, 로봇 모듈이 컨트롤러에 그대로 넘긴다.
     """
 
     model_config = ConfigDict(
@@ -648,6 +648,10 @@ class ReplyCode(StrEnum):
     blocked = "blocked"
     """
     갈 수 없다: 관절 한계, IK 해 없음, 부딪힘 검사(로봇 자신과 책상·벽). 어디서 막혔는지는 `detail`에 쓴다
+    """
+    locked = "locked"
+    """
+    사람 확인 잠금이 걸려 있다 (0050의 7): 응용 쪽의 움직임은 사람 쪽 신호로 풀린 뒤에 받는다 (잠금 풀림 이벤트)
     """
     failed = "failed"
     """
@@ -1261,8 +1265,9 @@ class Urgency(StrEnum):
 
 class LockState(BaseModel):
     """
-    사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.
-    사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다.
+    사람 확인 잠금 (0050의 7): 걸려 있으면 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지 않는다
+    (답 `locked`). 팔은 토크를 켠 채 버틴다. 사람 쪽 신호(게임패드 A 1초, 펜던트의 확인, 버스의 사람 확인 키)로만
+    풀린다.
     """
 
     model_config = ConfigDict(
@@ -1279,6 +1284,25 @@ class LockState(BaseModel):
     since_ms: Annotated[int, Field(ge=0)]
     """
     건 때 [ms]: 봉투의 `t`와 같은 시계
+    """
+
+
+class Payload(BaseModel):
+    """
+    든 짐 (0050의 8): 손가락이 쥔 물건의 무게와 무게 중심. 관절 각 보정의 버팀 토크(처짐을 메우는 몫)와 정밀하게
+    서는 자세의 토크 띠에 든다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mass_g: float
+    """
+    무게 [g]: 0보다 크고 팔의 설계 가반하중(100 g, 설계 코드 `studies/skeleton.py`의 `PAYLOAD`) 이하
+    """
+    center_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    무게 중심 [mm]: 링크 6 좌표계(J6 플랜지)에서 본 자리. 500 mm 안
     """
 
 
@@ -2966,6 +2990,10 @@ class State(BaseModel):
     """
     사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다
     """
+    payload: Payload | None = None
+    """
+    든 짐 (0050의 8): 알린 것이 있을 때만 있다
+    """
 
 
 class RequestDoneEvent(BaseModel):
@@ -3464,9 +3492,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.14"
+API_VERSION = "0.15"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "aebf6a10"
+SCHEMA_HASH = "c1ac4d7c"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

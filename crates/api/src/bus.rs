@@ -22,6 +22,8 @@ use crate::{
     Backend, Event, Guard, GuardTrip, NamedPose, Pose, PoseList, PoseName, PoseSet, ReplyCode,
     SetSpeed, State, TorqueBand,
 };
+// 잠금 걸기와 사람 확인은 컨트롤러 API와 같은 타입이다 (로봇 모듈이 그대로 넘긴다, 0050의 7)
+pub use crate::{Confirm, Lock};
 
 /// 버스 키 (0050의 2): 꼴의 `{robot}`에 로봇 이름(설치 설정의 `robot`)을 넣는다 ([`keys::for_robot`]).
 pub mod keys {
@@ -377,14 +379,6 @@ pub enum GripperCommand {
     },
 }
 
-/// 사람 확인 잠금 걸기.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Lock {
-    /// 거는 까닭 (사람이 읽는 글: "사람 차례", "블록 채우기"). 펜던트와 화면에 보인다
-    pub reason: String,
-}
-
 /// 일어나기.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -392,14 +386,6 @@ pub struct Wake {
     /// 쉬는 자세 위에서 갈 곳. 없으면 설치 설정의 준비 자세(`ready`), 그것도 없으면 홈 자세
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<MoveTarget>,
-}
-
-/// 사람 확인.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Confirm {
-    /// 사람이 누른 곳 (사람이 읽는 이름: "젠가 화면"). 기록과 잠금이 풀린 이벤트에 남는다
-    pub by: String,
 }
 
 /// 장면의 물체 하나: 이름 붙은 볼록 모양.

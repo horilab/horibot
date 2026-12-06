@@ -1,0 +1,14 @@
+{
+  "type": "event",
+  "seq": 422,
+  "t": 1796010049102,
+  "body": {
+    "kind": "unlocked",
+    "by": {
+      "kind": "robot_module",
+      "name": "robot-module/horibot",
+      "session": 4
+    },
+    "via": "젠가 화면"
+  }
+}

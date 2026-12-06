@@ -34,6 +34,7 @@ export type ToControllerEnvelope1 =
   | EnableMsg
   | SetModeMsg
   | WakeMsg
+  | WakeAboveMsg
   | RestMsg
   | ShutdownMsg
   | RecoverMsg
@@ -56,7 +57,11 @@ export type ToControllerEnvelope1 =
   | RunPlanMsg
   | PoseSetMsg
   | PoseDeleteMsg
-  | PoseListMsg;
+  | PoseListMsg
+  | LockMsg
+  | UnlockMsg
+  | RelayConfirmMsg
+  | SetPayloadMsg;
 /**
  * 모드 (0023의 3).
  */
@@ -97,7 +102,8 @@ export type FromControllerEnvelope1 = ReplyMsg | StateMsg | EventMsg;
 /**
  * 답의 갈래 (0023의 2: 성공, 조종권 없음, 상태가 맞지 않음, 값이 틀림, 그 밖에 갈 수 없음을 더했다).
  */
-export type ReplyCode = "ok" | "no_control" | "bad_state" | "bad_value" | "blocked" | "failed";
+export type ReplyCode =
+  "ok" | "no_control" | "bad_state" | "bad_value" | "blocked" | "locked" | "failed";
 /**
  * 명령의 결과 (`kind`로 가른다).
  */
@@ -334,10 +340,19 @@ export interface SetMode {
   mode: Mode;
 }
 /**
- * 일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1)
+ * 일어나기: 점검하고 토크를 켜서 쉬는 자세에서 홈 자세로 간다 (0044의 1). 설치 설정에 준비 자세가 있으면 준비
+ * 자세로 간다 (0047의 7)
  */
 export interface WakeMsg {
   type: "wake";
+}
+/**
+ * 쉬는 자세 위로 일어나기 (0050의 10): 일어나기처럼 점검하고 토크를 켠 뒤, 쉬는 자세 위까지만 J2를 세우고 선다.
+ * 쉬는 자세에 앉아 있을 때만 받는다 (관절마다 앉는 폭 안). 로봇 모듈이 그 뒤 장면을 피하는 길로 데려간다: 그래서
+ * 탑 높이에 상한을 두지 않는다
+ */
+export interface WakeAboveMsg {
+  type: "wake_above";
 }
 /**
  * 쉬러 가기: 쉬는 자세로 가는 길을 골라 앉은 뒤 토크를 끈다 (0044의 1)
@@ -818,6 +833,84 @@ export interface PoseList {
    * 이 응용의 자세만. 없으면 공통 자세와 모든 응용 자세
    */
   app?: string | null;
+}
+/**
+ * 사람 확인 잠금 걸기 (0050의 7): 걸린 동안 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지
+ * 않는다 (답 `locked`). 걸 때 응용의 움직임은 서고 줄을 버린다. 팔은 토크를 켠 채 버틴다. 사람 쪽은 그대로 된다.
+ * 움직임을 막기만 해서 누구나 조종권 없이 건다. 이미 걸려 있으면 그대로 두고 받는다. 사람 쪽 신호(게임패드 A
+ * 1초, 잠금 풀기, 버스의 사람 확인)로만 풀린다
+ */
+export interface LockMsg {
+  type: "lock";
+  body: Lock;
+}
+/**
+ * 사람 확인 잠금 걸기 (docs/decisions/0050-application-path.md의 7). 컨트롤러 API와 버스가 같이 쓴다.
+ */
+export interface Lock {
+  /**
+   * 거는 까닭 (사람이 읽는 글: "사람 차례", "블록 채우기"). 펜던트와 화면에 보인다
+   */
+  reason: string;
+}
+/**
+ * 사람 확인 잠금 풀기: 사람 쪽(펜던트의 확인, 명령 줄 도구)만 한다. 잠금이 걸려 있고, 팔이 서 있고, 건 지 1초가
+ * 지났을 때만 푼다
+ */
+export interface UnlockMsg {
+  type: "unlock";
+}
+/**
+ * 사람 확인 넘기기 (0050의 7): 로봇 모듈만 보낸다. 버스의 사람 확인 키(백엔드만 쓴다)를 받았을 때 그 이름 그대로
+ * 넘긴다. 푸는 조건은 잠금 풀기와 같다
+ */
+export interface RelayConfirmMsg {
+  type: "relay_confirm";
+  body: Confirm;
+}
+/**
+ * 사람 확인 (0050의 7): 버스의 사람 확인 키에 실리고, 로봇 모듈이 컨트롤러에 그대로 넘긴다.
+ */
+export interface Confirm {
+  /**
+   * 사람이 누른 곳 (사람이 읽는 이름: "젠가 화면"). 기록과 잠금이 풀린 이벤트에 남는다
+   */
+  by: string;
+}
+/**
+ * 든 짐 알리기 (0050의 8): 쥔 물건의 무게를 관절 각 보정의 버팀 토크와 토크 띠에 넣는다. 짐이 없으면 지운다.
+ * 조종권을 쥔 손님만 한다. 토크가 켜졌으면 팔이 서 있을 때만 받는다: 실제 관절 각은 그대로 두고 서보 목표를
+ * 다시 셈한다 (짐에 처지는 몫을 메운다). 꺼짐에서는 두었다가 일어날 때 넣는다
+ */
+export interface SetPayloadMsg {
+  type: "set_payload";
+  body: SetPayload;
+}
+/**
+ * 든 짐 알리기.
+ */
+export interface SetPayload {
+  /**
+   * 든 짐. 없으면 지운다 (쥔 것을 내려놓았다)
+   */
+  payload?: Payload | null;
+}
+/**
+ * 든 짐 (0050의 8): 손가락이 쥔 물건의 무게와 무게 중심. 관절 각 보정의 버팀 토크(처짐을 메우는 몫)와 정밀하게
+ * 서는 자세의 토크 띠에 든다.
+ */
+export interface Payload {
+  /**
+   * 무게 [g]: 0보다 크고 팔의 설계 가반하중(100 g, 설계 코드 `studies/skeleton.py`의 `PAYLOAD`) 이하
+   */
+  mass_g: number;
+  /**
+   * 무게 중심 [mm]: 링크 6 좌표계(J6 플랜지)에서 본 자리. 500 mm 안
+   *
+   * @minItems 3
+   * @maxItems 3
+   */
+  center_mm: [number, number, number];
 }
 /**
  * 명령의 답: 봉투의 `id`가 명령의 번호다
@@ -1342,6 +1435,10 @@ export interface State {
    * 사람 확인 잠금 (0046의 8, 0050의 7): 걸려 있을 때만 있다
    */
   lock?: LockState | null;
+  /**
+   * 든 짐 (0050의 8): 알린 것이 있을 때만 있다
+   */
+  payload?: Payload | null;
 }
 /**
  * 손님 하나: 조종권 주인이나 명령을 보낸 쪽.
@@ -1593,8 +1690,9 @@ export interface Notice {
   since_ms: number;
 }
 /**
- * 사람 확인 잠금 (0050의 7): 걸려 있으면 응용의 이동, 그리퍼, 흐름 명령을 받지 않는다. 팔은 토크를 켠 채 버틴다.
- * 사람 쪽 신호(게임패드, 펜던트, 버스의 사람 확인 키)로만 풀린다.
+ * 사람 확인 잠금 (0050의 7): 걸려 있으면 응용 쪽의 이동, 계획, 그리퍼, 일어나기와 쉬러 가기, 이어서를 받지 않는다
+ * (답 `locked`). 팔은 토크를 켠 채 버틴다. 사람 쪽 신호(게임패드 A 1초, 펜던트의 확인, 버스의 사람 확인 키)로만
+ * 풀린다.
  */
 export interface LockState {
   /**
@@ -2061,4 +2159,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.14";
+export const API_VERSION = "0.15";

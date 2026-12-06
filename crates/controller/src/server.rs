@@ -1569,8 +1569,8 @@ fn state_of(view: &View, info: &Info, upkeep: Option<&Upkeep>) -> State {
         kinematics_hash: info.kinematics_hash.clone(),
         records,
         notices,
-        // 사람 확인 잠금은 0050의 만드는 순서 3에서 채운다
-        lock: None,
+        lock: view.lock.clone(),
+        payload: view.payload.clone(),
     }
 }
 
@@ -2510,6 +2510,8 @@ mod tests {
             tool: "평행 그리퍼".to_owned(),
             reason: None,
             enable: None,
+            lock: None,
+            payload: None,
         }
     }
 
