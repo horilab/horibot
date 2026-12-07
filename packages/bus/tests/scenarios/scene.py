@@ -6,6 +6,8 @@
 
 import argparse
 
+import zenoh
+
 from horibot_bus import bus
 from horibot_bus.robot import Refused, Robot
 from horibot_bus.session import open_session
@@ -40,7 +42,13 @@ def main() -> None:
     parser.add_argument("--router", required=True)
     parser.add_argument("--robot", required=True)
     args = parser.parse_args()
-    session = open_session(args.router)
+    # 실패해도 세션을 닫는다: 구독을 연 채 끝나면 Zenoh의 콜백 스레드(데몬이 아니다)를 기다리며 끝나지 않는다
+    with open_session(args.router) as session:
+        run(session, args)
+    print("끝", flush=True)
+
+
+def run(session: zenoh.Session, args: argparse.Namespace) -> None:
     published: list[bus.SceneState] = []
 
     def on_scene(sample) -> None:
@@ -112,8 +120,6 @@ def main() -> None:
         robot.release_control()
         step(f"비웠다 (장면 키로 {len(published)}번 냈다)")
     watcher.undeclare()
-    session.close()
-    print("끝", flush=True)
 
 
 if __name__ == "__main__":

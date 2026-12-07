@@ -5,8 +5,12 @@
 """
 
 import argparse
+import subprocess
 import sys
 import time
+from pathlib import Path
+
+import zenoh
 
 from horibot_bus import bus
 from horibot_bus.robot import Refused, Robot
@@ -61,7 +65,47 @@ def main() -> None:
     parser.add_argument("--router", required=True)
     parser.add_argument("--robot", required=True)
     args = parser.parse_args()
-    session = open_session(args.router)
+    # 실패해도 세션을 닫는다: 구독을 연 채 끝나면 Zenoh의 콜백 스레드(데몬이 아니다)를 기다리며 끝나지 않는다
+    with open_session(args.router) as session:
+        run(session, args)
+    print("끝", flush=True)
+
+
+def crash(router: str, robot: Robot, robot_name: str) -> float:
+    """닫지 않고 죽은 응용: 주 스레드가 끝나면 신호가 멈춰 1초 뒤 선다. 죽은 뒤 임대가 끊기기까지 [s]."""
+    name = "scenario-crash"
+    mark = robot.event_count()
+    app = Path(__file__).with_name("crashing_app.py")
+    command = [sys.executable, "-X", "utf8", str(app), "--router", router, "--robot", robot_name]
+    child = subprocess.Popen(
+        [*command, "--sender", name],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    assert child.stdout is not None
+    ok = False
+    try:
+        line = child.stdout.readline().strip()
+        assert line == "죽는다", f"죽는 응용이 조종권을 받기 전에 끝났다: {line!r}"
+        died = time.monotonic()
+        robot.wait_event(
+            lambda m: isinstance(m.body, bus.LeaseLostEvent) and m.body.module == name,
+            timeout=10,
+            since=mark,
+        )
+        waited = time.monotonic() - died
+        ok = True
+        return waited
+    finally:
+        child.kill()  # 프로세스는 끝나지 않고 기다린다 (crashing_app.py)
+        _, err = child.communicate()
+        if not ok:
+            print(err, file=sys.stderr, flush=True)
+
+
+def run(session: zenoh.Session, args: argparse.Namespace) -> None:
     records: list[bus.RecordMsg] = []
 
     def on_record(sample) -> None:
@@ -74,10 +118,18 @@ def main() -> None:
         robot.check(timeout=10)
         robot.wait_state(lambda s: s.connected and s.controller is not None, timeout=60)
 
-        # 조종권 받기: 임대가 상태에 보인다
+        # 조종권 받기: 임대와 컨트롤러의 조종권이 상태에 보인다. 로봇 모듈은 받자마자 임대를 넣어 상태를 내지만, 그
+        # 상태에 든 컨트롤러 상태는 컨트롤러가 다음에 낼 때까지 앞의 것이라 둘을 같이 기다린다
         robot.take_control("scenario")
-        robot.wait_state(lambda s: s.lease is not None and s.lease.module == me, timeout=10)
-        assert controller(robot).control is not None
+        robot.wait_state(
+            lambda s: (
+                s.lease is not None
+                and s.lease.module == me
+                and s.controller is not None
+                and s.controller.control is not None
+            ),
+            timeout=10,
+        )
         step("조종권을 받았다")
 
         # 다른 모듈은 조종권을 받지 못하고, 조종권이 드는 명령도 거절된다
@@ -121,6 +173,15 @@ def main() -> None:
             timeout=10,
         )
         step(f"임대가 끊긴 뒤 {waited:.2f} s에 세우고 놓았다")
+
+        # 닫지 않고 죽은 응용: 프로세스는 남아도 주 스레드가 끝나면 신호가 멈춘다
+        waited = crash(args.router, robot, args.robot)
+        assert 0.75 <= waited <= 2.5, f"닫지 않고 죽은 응용의 임대가 {waited:.2f} s에 끊겼다"
+        robot.wait_state(
+            lambda s: s.lease is None and s.controller is not None and s.controller.control is None,
+            timeout=10,
+        )
+        step(f"닫지 않고 죽은 응용도 {waited:.2f} s에 세우고 놓았다")
 
         # 정지 키: 잠금을 걸고 세우며 임대가 풀린다. 사람 확인 키로 푼다
         robot.take_control("scenario")
@@ -181,8 +242,6 @@ def main() -> None:
         assert others and all(r.body.reply.code == bus.ReplyCode.no_control for r in others)
         step(f"기록 {len(records)}개")
     recorder.undeclare()
-    session.close()
-    print("끝", flush=True)
 
 
 if __name__ == "__main__":

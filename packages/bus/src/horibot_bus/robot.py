@@ -7,8 +7,12 @@
   끝나지 않는다. 응용의 기다림과 시간 상한은 버스 시각으로 잰다 (0046의 1의 7).
 - 한 모듈(`sender`)에 `Robot` 하나를 쓴다: 명령 번호는 보내는 모듈이 매기고, 로봇 모듈이 보낸 모듈과 번호로 끝
   이벤트를 짝짓는다.
-- 조종권을 받으면 임대 신호를 따로 된 스레드가 `LEASE_PERIOD_MS`마다 낸다 (게임의 생각과 따로 돈다, 0050의 12).
+- 임대 신호는 따로 된 스레드가 `LEASE_PERIOD_MS`마다 낸다 (게임의 생각과 따로 돈다, 0050의 12). 조종권을 묻기
+  전에 내기 시작하고 받지 못하면 멈춘다: 로봇 모듈은 조종권을 준 때부터 1초를 재고 쥐지 않은 모듈의 신호는 버려서,
+  답을 받은 뒤에 시작하면 답의 왕복과 스레드 띄우기가 그 1초를 먹는다.
   `close`는 신호를 멈추기만 하고 조종권을 돌려주지 않는다: 죽은 응용과 같아 로봇 모듈이 1초 뒤 팔을 세운다.
+  주 스레드가 끝나면 신호를 멈춘다: 구독을 연 채 예외로 죽은 응용은 Zenoh의 콜백 스레드(데몬이 아니다)를 기다리며
+  프로세스가 끝나지 않고, 그동안에도 데몬인 신호 스레드는 돈다. 그래서 `Robot`과 세션은 `with`로 쓴다.
   조종권을 받기 전에 판을 맞춘다 (`check`를 부르지 않았으면 `take_control`이 부른다).
 - 정지와 사람 확인은 버스가 밀려도 버리지 않고 낸다 (막힘 다루기 Block): 기본은 밀리면 버린다.
 """
@@ -294,12 +298,18 @@ class Robot:
     # 조종권과 임대 (0050의 12)
 
     def take_control(self, app: str) -> None:
-        """조종권을 받고 임대 신호를 내기 시작한다. `app`은 응용 자세의 이름 공간이다. 판을 아직 맞추지 않았으면
-        먼저 맞춘다 (다르면 `Mismatch`: 다른 판의 메시지는 읽지 못해 끝 이벤트를 기다리다 시간을 넘긴다)."""
+        """조종권을 받고 임대 신호를 낸다. `app`은 응용 자세의 이름 공간이다. 판을 아직 맞추지 않았으면 먼저 맞춘다
+        (다르면 `Mismatch`: 다른 판의 메시지는 읽지 못해 끝 이벤트를 기다리다 시간을 넘긴다). 신호는 묻기 전에 내기
+        시작하고, 받지 못하면 멈춘다 (맨 위 설명)."""
         if not self._checked:
             self.check()
-        self.command(bus.TakeControlMsg, bus.TakeControl(app=app))
-        self._start_lease()
+        started = self._start_lease()
+        try:
+            self.command(bus.TakeControlMsg, bus.TakeControl(app=app))
+        except BaseException:
+            if started:
+                self._stop_lease()
+            raise
 
     def release_control(self) -> None:
         """조종권을 돌려주고 임대 신호를 멈춘다. 신호는 답을 받은 뒤에 멈춘다: 먼저 멈추면 로봇 모듈의 줄이 바쁠 때
@@ -309,15 +319,17 @@ class Robot:
         finally:
             self._stop_lease()
 
-    def _start_lease(self) -> None:
+    def _start_lease(self) -> bool:
+        """임대 신호를 내기 시작한다. 이미 내고 있으면 거짓이다."""
         if self._lease_stop is not None:
-            return
+            return False
         stop = threading.Event()
         self._lease_stop = stop
         period = bus.LEASE_PERIOD_MS / 1000
+        main = threading.main_thread()
 
         def beat() -> None:
-            while True:
+            while main.is_alive():  # 주 스레드가 끝나면 멈춘다 (맨 위 설명)
                 try:
                     self._put("lease", bus.LeaseMsg)
                 except zenoh.ZError:
@@ -326,6 +338,7 @@ class Robot:
                     return
 
         threading.Thread(target=beat, name=f"lease-{self.sender}", daemon=True).start()
+        return True
 
     def _stop_lease(self) -> None:
         if self._lease_stop is not None:
