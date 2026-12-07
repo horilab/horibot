@@ -50,6 +50,8 @@ pub struct Object {
     /// 이 물체와 팔 사이에 둘 여유 [mm]
     pub margin: f32,
     pieces: Pieces,
+    /// 조각마다 상자를 장면 검사가 쓰는 꼴로 옮긴 것 (베이스 좌표계 그대로. 질문마다 옮기던 셈과 값이 같다)
+    boxes: Vec<Aabb>,
     bounds: Aabb,
 }
 
@@ -143,6 +145,7 @@ impl Scene {
             name: name.to_owned(),
             group: None,
             margin,
+            boxes: placed_boxes(&pieces, &Pose::IDENTITY),
             pieces,
             bounds,
         });
@@ -162,6 +165,7 @@ impl Scene {
             name: name.to_owned(),
             group: group.map(str::to_owned),
             margin: margin_mm as f32,
+            boxes: placed_boxes(&pieces, &Pose::IDENTITY),
             pieces,
             bounds,
         });
@@ -492,7 +496,8 @@ impl SceneCheck<'_> {
 
     /// 가장 빠듯한 짝. 처음부터 여유 안인 짝(`start`)은 그 거리를 여유로 본다. `hint`(앞 자세의 가장 빠듯한 짝)가
     /// 있으면 그 짝의 지금 남는 거리를 먼저 재서 처음 창을 거기로 좁힌다: 답은 그보다 빠듯할 수 없고, 차례와 견줌은
-    /// 그대로라 답이 같다.
+    /// 그대로라 답이 같다. `hint`가 없으면 상자 틈으로 고른 짝 둘(로봇 자신·책상·벽 하나, 장면 하나)의 남는 거리 가운데
+    /// 작은 것으로 좁힌다 (같은 까닭).
     fn evaluate(
         &self,
         q: &[f64; 6],
@@ -500,18 +505,47 @@ impl SceneCheck<'_> {
         start: &BTreeMap<Pair, f32>,
         hint: Option<Pair>,
     ) -> Tight {
-        let own = self.own;
         let own_margin = self.own_margin();
-        let po = own.place(q);
+        let po = self.own.place(q);
         let pg = if self.scene.is_empty() {
             None
         } else {
             Some(self.grip.place(q))
         };
         let open = window - own_margin;
-        let first = hint
-            .and_then(|pair| self.pair_slack(pair, &po, pg.as_ref(), start))
-            .map_or(open, |slack| open.min(slack + HINT_BAND_MM));
+        let slack = |pair| self.pair_slack(pair, &po, pg.as_ref(), start);
+        let known = match hint {
+            Some(pair) => slack(pair),
+            None => {
+                let own = self.own.seed(&po, window).map(Pair::Own);
+                let scene = pg.as_ref().and_then(|pg| self.scene_seed(&po, pg));
+                [own, scene]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(slack)
+                    .reduce(f32::min)
+            }
+        };
+        let first = known.map_or(open, |slack| open.min(slack + HINT_BAND_MM));
+        let best = self.tightest(&po, pg.as_ref(), window, start, first);
+        if best.pair.is_none() && first < open {
+            // 그 짝을 이 자세에서 보지 않게 됐다 (앉고 떠나는 길): 처음 창으로 다시 본다
+            return self.tightest(&po, pg.as_ref(), window, start, open);
+        }
+        best
+    }
+
+    /// 처음 남는 거리 `first` 안에서 가장 빠듯한 짝 ([`Self::evaluate`]).
+    fn tightest(
+        &self,
+        po: &Placed,
+        pg: Option<&Placed>,
+        window: f32,
+        start: &BTreeMap<Pair, f32>,
+        first: f32,
+    ) -> Tight {
+        let own = self.own;
+        let own_margin = self.own_margin();
         let mut best = Tight {
             slack: first,
             distance: window,
@@ -520,7 +554,7 @@ impl SceneCheck<'_> {
         };
         // 로봇 자신·책상·벽: 처음부터 여유 안인 짝은 아래에서 따로 본다
         let mut limit = (first + own_margin).min(window);
-        own.visit(&po, limit, |distance, contact| {
+        own.visit(po, limit, |distance, contact| {
             let pair = Pair::Own(contact);
             if !start.contains_key(&pair) {
                 best.offer(pair, distance, own_margin);
@@ -532,8 +566,8 @@ impl SceneCheck<'_> {
                 Visit::Shrink(limit)
             }
         });
-        if let Some(pg) = &pg {
-            self.scene_pairs(&po, pg, best.slack, &mut |pair, distance, margin| {
+        if let Some(pg) = pg {
+            self.scene_pairs(po, pg, best.slack, &mut |pair, distance, margin| {
                 if !start.contains_key(&pair) {
                     best.offer(pair, distance, margin);
                 }
@@ -543,15 +577,73 @@ impl SceneCheck<'_> {
         }
         // 처음부터 여유 안인 짝: 거리가 시작보다 줄지 않아야 한다
         for (pair, first) in start {
-            if let Some(distance) = self.pair_distance(*pair, &po, pg.as_ref()) {
+            if let Some(distance) = self.pair_distance(*pair, po, pg) {
                 best.offer(*pair, distance, start_margin(*first));
             }
         }
-        if best.pair.is_none() && first < open {
-            // 그 짝을 이 자세에서 보지 않게 됐다 (앉고 떠나는 길): 처음 창으로 다시 본다
-            return self.evaluate(q, window, start, None);
-        }
         best
+    }
+
+    /// 앞 자세 없이 묻는 자세의 처음 짝 가운데 장면 쪽 ([`Self::evaluate`]): [`Self::scene_pairs`]가 보는 짝 가운데
+    /// 상자 틈 - 그 짝의 여유가 가장 작은 것 (붙인 물체와 평면은 거리 그대로). 상자만 견주고 GJK는 부르지 않는다.
+    fn scene_seed(&self, po: &Placed, pg: &Placed) -> Option<Pair> {
+        let rules = self.rules;
+        let mut best: Option<(f32, Pair)> = None;
+        let beats = |key: f32, best: &Option<(f32, Pair)>| best.is_none_or(|(b, _)| key < b);
+        for (o, object) in self.scene.objects.iter().enumerate() {
+            let margin = rules.object_margin(object);
+            let fingers_touch = rules.touches(&ArmSide::Fingers, object);
+            for link in 1..LINKS {
+                if !beats(gap(&pg.link_boxes[link], &object.bounds) - margin, &best) {
+                    continue;
+                }
+                for &i in &self.grip.by_link[link] {
+                    if fingers_touch && self.grip.is_finger(i) {
+                        continue;
+                    }
+                    let key = gap(&pg.boxes[i], &object.bounds) - margin;
+                    if beats(key, &best) {
+                        best = Some((key, Pair::PartObject(i, o)));
+                    }
+                }
+            }
+        }
+        let link6 = pg.links[6];
+        for (a, attached) in self.scene.attached.iter().enumerate() {
+            let arm = ArmSide::Attached(attached.name.clone());
+            let own_bounds = attached.bounds.transform_by(&link6);
+            for (o, object) in self.scene.objects.iter().enumerate() {
+                if rules.touches(&arm, object) {
+                    continue;
+                }
+                let key = gap(&own_bounds, &object.bounds) - rules.object_margin(object);
+                if beats(key, &best) {
+                    best = Some((key, Pair::AttachedObject(a, o)));
+                }
+            }
+            let margin = self.own_margin();
+            for link in 0..6 {
+                if !beats(gap(&po.link_boxes[link], &own_bounds) - margin, &best) {
+                    continue;
+                }
+                for &i in &self.own.by_link[link] {
+                    let key = gap(&po.boxes[i], &own_bounds) - margin;
+                    if beats(key, &best) {
+                        best = Some((key, Pair::AttachedPart(a, i)));
+                    }
+                }
+            }
+            for (k, plane) in self.own.planes.iter().enumerate() {
+                if rules.touches_plane(&attached.name, &plane.name) {
+                    continue;
+                }
+                let key = attached_plane_distance(attached, &link6, plane).max(0.0) - margin;
+                if beats(key, &best) {
+                    best = Some((key, Pair::AttachedPlane(a, k)));
+                }
+            }
+        }
+        best.map(|(_, pair)| pair)
     }
 
     /// 짝 하나의 지금 남는 거리 (그 짝의 여유를 뺀 것, [`Self::evaluate`]와 같은 여유). 창 밖이거나 이 자세에서 보지
@@ -617,9 +709,9 @@ impl SceneCheck<'_> {
                         continue;
                     }
                     if let Some(distance) = pieces_distance(
-                        part_pieces(self.grip, i),
+                        part_pieces(self.grip, pg, i),
                         &pg.world[i],
-                        object_pieces(&object.pieces),
+                        object_pieces(object),
                         &Pose::IDENTITY,
                         window,
                     ) && let Some(next) = report(Pair::PartObject(i, o), distance, margin)
@@ -633,7 +725,8 @@ impl SceneCheck<'_> {
         for (a, attached) in self.scene.attached.iter().enumerate() {
             let arm = ArmSide::Attached(attached.name.clone());
             let own_bounds = attached.bounds.transform_by(&link6);
-            let pieces = || object_pieces(&attached.pieces);
+            let boxes = placed_boxes(&attached.pieces, &link6);
+            let pieces = || attached_pieces(attached, &boxes);
             // 다른 물체
             for (o, object) in self.scene.objects.iter().enumerate() {
                 if rules.touches(&arm, object) {
@@ -647,7 +740,7 @@ impl SceneCheck<'_> {
                 if let Some(distance) = pieces_distance(
                     pieces(),
                     &link6,
-                    object_pieces(&object.pieces),
+                    object_pieces(object),
                     &Pose::IDENTITY,
                     window,
                 ) && let Some(next) = report(Pair::AttachedObject(a, o), distance, margin)
@@ -670,7 +763,7 @@ impl SceneCheck<'_> {
                     if let Some(distance) = pieces_distance(
                         pieces(),
                         &link6,
-                        part_pieces(self.own, i),
+                        part_pieces(self.own, po, i),
                         &po.world[i],
                         window,
                     ) && let Some(next) = report(Pair::AttachedPart(a, i), distance, margin)
@@ -709,9 +802,9 @@ impl SceneCheck<'_> {
                 let object = &self.scene.objects[o];
                 Some(
                     pieces_distance(
-                        part_pieces(self.grip, i),
+                        part_pieces(self.grip, pg, i),
                         &pg.world[i],
-                        object_pieces(&object.pieces),
+                        object_pieces(object),
                         &Pose::IDENTITY,
                         window,
                     )
@@ -722,11 +815,12 @@ impl SceneCheck<'_> {
                 let pg = pg?;
                 let attached = &self.scene.attached[a];
                 let object = &self.scene.objects[o];
+                let boxes = placed_boxes(&attached.pieces, &pg.links[6]);
                 Some(
                     pieces_distance(
-                        object_pieces(&attached.pieces),
+                        attached_pieces(attached, &boxes),
                         &pg.links[6],
-                        object_pieces(&object.pieces),
+                        object_pieces(object),
                         &Pose::IDENTITY,
                         window,
                     )
@@ -736,11 +830,12 @@ impl SceneCheck<'_> {
             Pair::AttachedPart(a, i) => {
                 let pg = pg?;
                 let attached = &self.scene.attached[a];
+                let boxes = placed_boxes(&attached.pieces, &pg.links[6]);
                 Some(
                     pieces_distance(
-                        object_pieces(&attached.pieces),
+                        attached_pieces(attached, &boxes),
                         &pg.links[6],
-                        part_pieces(self.own, i),
+                        part_pieces(self.own, po, i),
                         &po.world[i],
                         window,
                     )
@@ -802,41 +897,62 @@ impl SceneCheck<'_> {
     }
 }
 
-/// 부품의 조각 (모형의 부품 번호).
-fn part_pieces(model: &Model, i: usize) -> impl Iterator<Item = (&ConvexPolyhedron, Aabb)> + Clone {
-    model.parts[i]
-        .pieces
+/// 부품의 조각과 그 상자 (모형의 부품 번호, 그 자세의 베이스 좌표계).
+fn part_pieces<'a>(
+    model: &'a Model,
+    placed: &'a Placed,
+    i: usize,
+) -> impl Iterator<Item = (&'a ConvexPolyhedron, &'a Aabb)> + Clone {
+    let part = &model.parts[i];
+    part.pieces
         .iter()
-        .map(|p| (&p.shape, p.local_box))
+        .map(|p| &p.shape)
+        .zip(placed.piece_boxes(part, i))
 }
 
-/// 물체의 조각.
-fn object_pieces(pieces: &Pieces) -> impl Iterator<Item = (&ConvexPolyhedron, Aabb)> + Clone {
-    pieces.iter().map(|(shape, aabb)| (shape, *aabb))
+/// 물체의 조각과 그 상자 (베이스 좌표계).
+fn object_pieces(object: &Object) -> impl Iterator<Item = (&ConvexPolyhedron, &Aabb)> + Clone {
+    object
+        .pieces
+        .iter()
+        .map(|(shape, _)| shape)
+        .zip(&object.boxes)
+}
+
+/// 붙인 물체의 조각과 그 상자 (`boxes`: [`placed_boxes`]로 링크 6의 자리에 옮긴 것).
+fn attached_pieces<'a>(
+    attached: &'a Attached,
+    boxes: &'a [Aabb],
+) -> impl Iterator<Item = (&'a ConvexPolyhedron, &'a Aabb)> + Clone {
+    attached.pieces.iter().map(|(shape, _)| shape).zip(boxes)
+}
+
+/// 조각마다 상자를 `pose`로 옮긴 것.
+fn placed_boxes(pieces: &Pieces, pose: &Pose) -> Vec<Aabb> {
+    pieces
+        .iter()
+        .map(|(_, aabb)| aabb.transform_by(pose))
+        .collect()
 }
 
 /// 볼록 조각 둘 묶음 사이에서 `window` [mm]보다 가까운 거리. 겹치면 0. 조각마다 묻는다 (0041: 묶음으로 한 번에 물으면
-/// 거의 닿은 자리에서 가장 가까운 조각을 놓친다).
+/// 거의 닿은 자리에서 가장 가까운 조각을 놓친다). 조각의 상자는 각각 `pose_a`, `pose_b`로 옮겨 둔 것이다.
 fn pieces_distance<'a, 'b>(
-    a: impl Iterator<Item = (&'a ConvexPolyhedron, Aabb)>,
+    a: impl Iterator<Item = (&'a ConvexPolyhedron, &'a Aabb)>,
     pose_a: &Pose,
-    b: impl Iterator<Item = (&'b ConvexPolyhedron, Aabb)> + Clone,
+    b: impl Iterator<Item = (&'b ConvexPolyhedron, &'b Aabb)> + Clone,
     pose_b: &Pose,
     window: f32,
 ) -> Option<f32> {
-    let boxes_b: Vec<(&ConvexPolyhedron, Aabb)> = b
-        .map(|(shape, aabb)| (shape, aabb.transform_by(pose_b)))
-        .collect();
     let mut best = window;
     let mut found = false;
-    for (shape_a, local_a) in a {
-        let box_a = local_a.transform_by(pose_a);
-        for (shape_b, box_b) in &boxes_b {
-            if gap(&box_a, box_b) >= best {
+    for (shape_a, box_a) in a {
+        for (shape_b, box_b) in b.clone() {
+            if gap(box_a, box_b) >= best {
                 continue;
             }
             count!(gjk);
-            let distance = match query::closest_points(pose_a, shape_a, pose_b, *shape_b, best) {
+            let distance = match query::closest_points(pose_a, shape_a, pose_b, shape_b, best) {
                 // 볼록 다면체끼리는 늘 된다. 안 되면 겹친 것으로 본다 (안전한 쪽)
                 Ok(ClosestPoints::Intersecting) | Err(_) => return Some(0.0),
                 Ok(ClosestPoints::WithinMargin(p1, p2)) => (p1 - p2).length(),

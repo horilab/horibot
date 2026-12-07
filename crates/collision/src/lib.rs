@@ -26,6 +26,7 @@
 //! 7): 로봇 모듈의 장면이 같은 형상, 같은 질문으로 바깥 물체를 본다. 로봇 설정을 읽는 일은 컨트롤러에 남고, 여기는
 //! 읽은 값을 받는다.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
@@ -293,21 +294,15 @@ struct Rest {
 impl Rest {
     /// 관절 lo+1 ~ hi(링크 lo와 hi 사이)만 볼 때 자세가 길에서 within 안인가 (관절마다 가장 큰 차이).
     fn on_path(&self, q: &[f64; 6], lo: usize, hi: usize) -> bool {
-        let joints = lo..hi;
-        let d: Vec<f64> = joints.clone().map(|k| self.to[k] - self.from[k]).collect();
-        let r: Vec<f64> = joints
-            .clone()
-            .map(|k| kinematics::wrap(q[k] - self.from[k]))
-            .collect();
-        let length = d.iter().map(|v| v * v).sum::<f64>();
+        let d = |k: usize| self.to[k] - self.from[k];
+        let r = |k: usize| kinematics::wrap(q[k] - self.from[k]);
+        let length = (lo..hi).map(|k| d(k) * d(k)).sum::<f64>();
         let t = if length > 0.0 {
-            (r.iter().zip(&d).map(|(a, b)| a * b).sum::<f64>() / length).clamp(0.0, 1.0)
+            ((lo..hi).map(|k| r(k) * d(k)).sum::<f64>() / length).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        r.iter()
-            .zip(&d)
-            .all(|(a, b)| (a - t * b).abs() <= self.within)
+        (lo..hi).all(|k| (r(k) - t * d(k)).abs() <= self.within)
     }
 }
 
@@ -755,15 +750,16 @@ impl Model {
 
     /// 창 [mm] 안에서 가장 가까운 것. 창 안에 아무것도 없으면 거리는 창이다.
     pub fn nearest(&self, q: &[f64; 6], window: f32) -> Nearest {
-        self.nearest_in(&self.place(q), window, window)
+        self.nearest_after(q, window, None)
     }
 
     /// [`Model::nearest`]와 같은 답을 덜 세어 낸다: `hint`(앞 자세에서 가장 가까웠던 짝)의 지금 거리를 먼저 재서
     /// 처음 창을 거기로 좁힌다. 차례와 견줌은 그대로라 거리의 비트와 짝(같은 거리면 앞 차례의 짝)이 같다. 길 위의
-    /// 이웃한 자세는 가장 가까운 짝이 대개 같다.
+    /// 이웃한 자세는 가장 가까운 짝이 대개 같다. `hint`가 없으면 상자 틈이 가장 작은 짝([`Self::seed`])으로 좁힌다.
     pub fn nearest_after(&self, q: &[f64; 6], window: f32, hint: Option<Contact>) -> Nearest {
         let placed = self.place(q);
         let first = hint
+            .or_else(|| self.seed(&placed, window))
             .and_then(|contact| self.contact_distance(&placed, contact, window))
             .map_or(window, |distance| window.min(distance + HINT_BAND_MM));
         let found = self.nearest_in(&placed, first, window);
@@ -794,6 +790,60 @@ impl Model {
             }
         });
         best
+    }
+
+    /// 앞 자세 없이 묻는 자세의 처음 짝: [`Self::visit`]가 보는 짝 가운데 상자 틈(평면은 상자의 높이)이 가장 작은
+    /// 것. 그 짝의 지금 거리는 답의 위 한계라 처음 창을 거기로 좁혀도 답이 같다 ([`Self::nearest_after`]의 `hint`와
+    /// 같은 까닭). 창 안에 든 상자가 없으면 없다. 상자만 견주고 GJK는 부르지 않는다. 링크 묶음(링크 짝, 링크와
+    /// 평면)을 링크 상자 틈이 작은 차례로 보고, 묶음의 틈이 찾은 것보다 작을 때만 부품을 본다: 창 안에 아무것도
+    /// 없는 자세(관절 이동의 많은 자세)에서는 링크 상자만 견주고 끝난다.
+    fn seed(&self, placed: &Placed, window: f32) -> Option<Contact> {
+        // (링크 상자 틈, 링크 a, 링크 b 또는 평면 번호, 평면인가)
+        let mut groups: Vec<(f32, usize, usize, bool)> = Vec::with_capacity(32);
+        for la in 0..LINKS {
+            for lb in (la + 2)..LINKS {
+                let g = gap(&placed.link_boxes[la], &placed.link_boxes[lb]);
+                if g < window {
+                    groups.push((g, la, lb, false));
+                }
+            }
+        }
+        for (k, plane) in self.planes.iter().enumerate() {
+            for link in 2..LINKS {
+                let g = box_above(&placed.link_boxes[link], plane).max(0.0);
+                if g < window {
+                    groups.push((g, link, k, true));
+                }
+            }
+        }
+        groups.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best = (window, None);
+        for &(g, a, b, plane) in &groups {
+            if g >= best.0 {
+                break;
+            }
+            if plane {
+                for &i in &self.by_link[a] {
+                    let g = box_above(&placed.boxes[i], &self.planes[b]).max(0.0);
+                    if g < best.0 {
+                        best = (g, Some(Contact::Plane(i, b)));
+                    }
+                }
+                continue;
+            }
+            for &i in &self.by_link[a] {
+                if gap(&placed.boxes[i], &placed.link_boxes[b]) >= best.0 {
+                    continue;
+                }
+                for &j in &self.by_link[b] {
+                    let g = gap(&placed.boxes[i], &placed.boxes[j]);
+                    if g < best.0 && !self.allowed(i, j, placed) {
+                        best = (g, Some(Contact::Parts(i, j)));
+                    }
+                }
+            }
+        }
+        best.1
     }
 
     /// 짝 하나의 지금 거리 ([`Self::visit`]가 알리는 값과 같다). 창 밖이거나, 앉고 떠나는 길이라 보지 않는 짝이면
@@ -948,6 +998,9 @@ impl Model {
             })
             .collect();
         Placed {
+            pieces: std::iter::repeat_with(OnceCell::new)
+                .take(world.len())
+                .collect(),
             world,
             boxes,
             link_boxes,
@@ -988,20 +1041,16 @@ impl Model {
     ) -> Option<(f32, Option<[Vector; 2]>)> {
         let (pi, pj) = (&self.parts[i], &self.parts[j]);
         let (wi, wj) = (&placed.world[i], &placed.world[j]);
-        let boxes_j: Vec<Aabb> = pj
-            .pieces
-            .iter()
-            .map(|p| p.local_box.transform_by(wj))
-            .collect();
+        let boxes_i = placed.piece_boxes(pi, i);
+        let boxes_j = placed.piece_boxes(pj, j);
         let mut best = window;
         let mut found = None;
-        for a in pi.pieces.iter() {
-            let box_a = a.local_box.transform_by(wi);
-            if gap(&box_a, &placed.boxes[j]) >= best {
+        for (a, box_a) in pi.pieces.iter().zip(boxes_i) {
+            if gap(box_a, &placed.boxes[j]) >= best {
                 continue;
             }
-            for (b, box_b) in pj.pieces.iter().zip(&boxes_j) {
-                if gap(&box_a, box_b) >= best {
+            for (b, box_b) in pj.pieces.iter().zip(boxes_j) {
+                if gap(box_a, box_b) >= best {
                     continue;
                 }
                 count!(gjk);
@@ -1157,6 +1206,21 @@ struct Placed {
     links: [Pose; LINKS],
     /// 관절 각 [rad]
     q: [f64; 6],
+    /// 부품마다 조각의 상자 (베이스 좌표계): 처음 쓸 때 셈해 든다 ([`Placed::piece_boxes`])
+    pieces: Vec<OnceCell<Box<[Aabb]>>>,
+}
+
+impl Placed {
+    /// 부품 `i`의 조각마다 상자 (베이스 좌표계). 한 자세에서 한 부품을 여러 짝이 보므로 처음 셈한 것을 든다: 짝마다
+    /// 같은 셈을 되풀이하던 것과 값이 같다.
+    fn piece_boxes(&self, part: &Part, i: usize) -> &[Aabb] {
+        self.pieces[i].get_or_init(|| {
+            part.pieces
+                .iter()
+                .map(|p| p.local_box.transform_by(&self.world[i]))
+                .collect()
+        })
+    }
 }
 
 /// 열림 폭 범위 `(lo, hi)`의 손가락 자리: 폭 0의 옮김에 `lo`만큼 연 것을 링크 좌표로 더하고, `lo`부터 `hi`까지는
