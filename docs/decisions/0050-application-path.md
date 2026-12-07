@@ -245,6 +245,14 @@ PC의 라우터 하나에 모든 모듈이 고정 주소로 붙는다 (0046의 2
 - 시뮬레이션의 잡기를 붙이기로 하면 출력 블록의 마찰을 맞추기 전에도 쌓기 흐름을 끝까지 돌린다. 실물의 잡기는 블록 날에 본다.
 - 묻고 답한 것을 기록 키로 다시 내면, 판 기록이 Zenoh의 묻고 답 동작과 상관없이 같은 형식으로 남는다.
 - 임대를 0.2초 신호와 1초 끊김으로 두면, 게임 프로세스가 1초 안쪽으로 멈칫하는 것으로는 서지 않고, 죽은 게임은 1초 안에 선다. 첫 묶음은 흐름 목표 없이 끝이 있는 이동만 보내서, 끊긴 뒤 1초 동안 줄의 이동이 이어지는 것은 받아들인다.
+- Zenoh 1.10.2 문서 확인 (2026-12-07, 만드는 순서 5의 앞, 원문 확인). 1.10.2는 2026-10-28에 나왔고 그 뒤 판은 없다 ([릴리스](https://github.com/eclipse-zenoh/zenoh/releases)). 출처는 [docs.rs 1.10.2](https://docs.rs/zenoh/1.10.2/zenoh/), [기본 설정 1.10.2](https://github.com/eclipse-zenoh/zenoh/blob/1.10.2/DEFAULT_CONFIG.json5), [접근 규칙](https://zenoh.io/docs/manual/access-control/) (1.0 기준 글이고 1.10.2 기본 설정의 키와 같다), [사용자 이름과 비밀번호](https://zenoh.io/docs/manual/user-password/), [Python 1.10.2](https://zenoh-python.readthedocs.io/en/1.10.2/api_reference.html)다.
+  - 세션: `zenoh::open(Config)`, `Config::from_file`·`from_json5`·`insert_json5`. 설정 키는 `mode`(client), `connect/endpoints`, `scouting/multicast/enabled`(기본 켜짐)이다. 클라이언트는 기본으로 붙기에 실패하면 끝난다 (`connect/exit_on_failure`).
+  - 흘림: `declare_publisher`의 `congestion_control`(기본 `Drop`, `Block`은 큐가 빌 때까지 기다린다), `priority`, `express(true)`(묶어 보내지 않는다). 받기는 `declare_subscriber`에 콜백이나 채널이다.
+  - 묻고 답: `declare_queryable`과 `query.reply`, `session.get(..)`의 `.timeout(..)`과 `.attachment(..)`. 시간 한도의 기본은 `queries_default_timeout` 10초다.
+  - 시각: `timestamping`은 기본으로 라우터만 켜져 있고 클라이언트와 피어는 꺼져 있다.
+  - 연결 임대 `transport/link/tx/lease`는 기본 10초다 (0046의 5와 같다). `namespace`는 그 세션이 내보내는 키 앞에 저절로 붙는다.
+  - 접근 규칙: `access_control`(`enabled`, `default_permission`, `rules`, `subjects`, `policies`). 메시지 종류는 `put`, `delete`, `declare_subscriber`, `query`, `reply`, `declare_queryable`, `liveliness_token` 등이고, 흐름은 `ingress`, `egress`다. 막기가 허락보다 먼저다. 사용자 이름은 `transport/auth/usrpwd`로 받는다 (라우터는 `dictionary_file`, 손님은 `user`·`password`). 접근 규칙은 도는 중에 바꾸지 못하고 라우터를 다시 띄워야 한다.
+  - 문서에 없던 것 (만들 때 1.10.2 크레이트 소스로 본다): 구독자가 묻고 답을 받는지, `Query::reply_err`, put과 reply의 attachment, `ZBytes`를 바이트로 되돌리는 법. 묻고 답을 기록 키로 다시 내는 결정(위)은 이 답과 상관없이 그대로다.
 
 ## 영향
 
