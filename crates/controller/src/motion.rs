@@ -474,8 +474,12 @@ fn pieces(planned: &LegPlan, start: &[f64; 6]) -> Vec<Piece> {
 /// 토막들을 부딪힘 검사로 본다: 가장 가까웠던 거리 [mm]와 그 글, 막히면 어디서 무엇과인지.
 fn check_pieces(model: &Model, pieces: &[Piece]) -> Result<(f32, String), String> {
     let mut closest: Option<crate::collision::Nearest> = None;
+    // 이어지는 토막: 앞 토막의 마지막 자세에서 가장 가까웠던 짝으로 처음 창을 좁힌다 (답은 같다)
+    let mut hint = None;
     for (from, to, begin, finish) in pieces {
-        match model.check_move(from, to) {
+        let (result, last) = model.check_move_after(from, to, hint);
+        hint = last;
+        match result {
             Ok(report) => {
                 if closest.is_none_or(|c| report.nearest.distance < c.distance) {
                     closest = Some(report.nearest);

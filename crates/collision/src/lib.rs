@@ -132,6 +132,10 @@ pub const WINDOW_MM: f32 = 30.0;
 pub const MIN_STEP_MM: f32 = 0.5;
 /// 이동 하나에서 검사할 자세 수의 상한 (막히지 않았는데 넘으면 알린다)
 const MAX_SAMPLES: usize = 20_000;
+/// 앞 자세에서 가장 가까웠던 짝으로 처음 창을 좁힐 때 그 짝의 지금 거리에 더하는 띠 [mm]. 창은 답이 될 수 없는 짝만
+/// 빼므로 답은 창 없이 본 것과 같다: 같은 거리의 앞 차례 짝이 셈 끝자리 차이로 빠지지 않게 조금 넓힌다
+/// (build/optimization-2026-12-07/plan.md의 2.2)
+pub(crate) const HINT_BAND_MM: f32 = 1e-3;
 
 /// 형상 자료 폴더의 지문 (API 인사의 답의 `collision_hash`, 0046의 5): 폴더 아래 모든 파일을 상대 자리(`/`로
 /// 잇는다) 차례로 늘어놓고, 자리와 내용(줄바꿈은 LF로 맞춘다)을 잇달아 넣은 SHA-256의 앞 8자리. 같은 자료면 어느
@@ -751,12 +755,32 @@ impl Model {
 
     /// 창 [mm] 안에서 가장 가까운 것. 창 안에 아무것도 없으면 거리는 창이다.
     pub fn nearest(&self, q: &[f64; 6], window: f32) -> Nearest {
+        self.nearest_in(&self.place(q), window, window)
+    }
+
+    /// [`Model::nearest`]와 같은 답을 덜 세어 낸다: `hint`(앞 자세에서 가장 가까웠던 짝)의 지금 거리를 먼저 재서
+    /// 처음 창을 거기로 좁힌다. 차례와 견줌은 그대로라 거리의 비트와 짝(같은 거리면 앞 차례의 짝)이 같다. 길 위의
+    /// 이웃한 자세는 가장 가까운 짝이 대개 같다.
+    pub fn nearest_after(&self, q: &[f64; 6], window: f32, hint: Option<Contact>) -> Nearest {
         let placed = self.place(q);
+        let first = hint
+            .and_then(|contact| self.contact_distance(&placed, contact, window))
+            .map_or(window, |distance| window.min(distance + HINT_BAND_MM));
+        let found = self.nearest_in(&placed, first, window);
+        if found.contact.is_none() && first < window {
+            // 그 짝을 이 자세에서 보지 않게 됐다 (앉고 떠나는 길): 처음 창으로 다시 본다
+            return self.nearest_in(&placed, window, window);
+        }
+        found
+    }
+
+    /// 처음 창 `first` 안에서 가장 가까운 것. 없으면 거리는 `window`다.
+    fn nearest_in(&self, placed: &Placed, first: f32, window: f32) -> Nearest {
         let mut best = Nearest {
             distance: window,
             contact: None,
         };
-        self.visit(&placed, window, |distance, contact| {
+        self.visit(placed, first, |distance, contact| {
             if distance < best.distance {
                 best = Nearest {
                     distance,
@@ -770,6 +794,23 @@ impl Model {
             }
         });
         best
+    }
+
+    /// 짝 하나의 지금 거리 ([`Self::visit`]가 알리는 값과 같다). 창 밖이거나, 앉고 떠나는 길이라 보지 않는 짝이면
+    /// 없다.
+    fn contact_distance(&self, placed: &Placed, contact: Contact, window: f32) -> Option<f32> {
+        match contact {
+            Contact::Parts(i, j) => {
+                if self.allowed(i, j, placed) {
+                    return None;
+                }
+                self.part_distance(i, j, placed, window)
+            }
+            Contact::Plane(i, k) => {
+                let distance = self.plane_distance(i, &self.planes[k], placed);
+                (distance < window).then_some(distance.max(0.0))
+            }
+        }
     }
 
     /// 창 [mm] 안에 든 것을 모두: (무엇, 거리). 검사하는 짝과 평면만이다 (0041의 숫자를 다시 만드는 예제가 메시
@@ -822,6 +863,17 @@ impl Model {
     /// 1 rad 돌 때 점이 움직이는 거리의 상한(링크의 길이와 반지름)으로 걸음을 정해서, 두 자세 사이에서 여유보다
     /// [`MIN_STEP_MM`] 넘게 가까워지는 일이 없다.
     pub fn check_move(&self, from: &[f64; 6], to: &[f64; 6]) -> Result<MoveReport, Blocked> {
+        self.check_move_after(from, to, None).0
+    }
+
+    /// [`Model::check_move`]와 같은 답을 덜 세어 낸다: `hint`는 이어지는 앞 토막의 마지막 자세에서 가장 가까웠던
+    /// 짝이다. 이 길의 마지막에 본 자세의 가장 가까운 짝을 같이 돌려준다 (다음 토막의 `hint`).
+    pub fn check_move_after(
+        &self,
+        from: &[f64; 6],
+        to: &[f64; 6],
+        hint: Option<Contact>,
+    ) -> (Result<MoveReport, Blocked>, Option<Contact>) {
         let rate: f32 = (0..6)
             .map(|k| self.reach[k] * (to[k] - from[k]).abs() as f32)
             .sum();
@@ -831,40 +883,45 @@ impl Model {
             distance: WINDOW_MM,
             contact: None,
         };
+        let mut hint = hint;
         loop {
             let q: [f64; 6] = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * s);
-            let nearest = self.nearest(&q, WINDOW_MM);
+            let nearest = self.nearest_after(&q, WINDOW_MM, hint);
+            hint = nearest.contact;
             samples += 1;
             if nearest.distance < closest.distance {
                 closest = nearest;
             }
             if nearest.distance < self.margin {
-                return Err(Blocked {
+                let blocked = Blocked {
                     fraction: s,
                     q,
                     nearest,
-                });
+                };
+                return (Err(blocked), hint);
             }
             if s >= 1.0 || rate <= 0.0 {
                 break;
             }
             if samples >= MAX_SAMPLES {
-                return Err(Blocked {
+                let blocked = Blocked {
                     fraction: s,
                     q,
                     nearest: Nearest {
                         distance: nearest.distance,
                         contact: None,
                     },
-                });
+                };
+                return (Err(blocked), hint);
             }
             let step = (nearest.distance - self.margin).max(MIN_STEP_MM);
             s = (s + f64::from(step / rate)).min(1.0);
         }
-        Ok(MoveReport {
+        let report = MoveReport {
             samples,
             nearest: closest,
-        })
+        };
+        (Ok(report), hint)
     }
 
     /// 자세의 부품 자리와 상자.

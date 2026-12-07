@@ -34,7 +34,8 @@ use parry3d::shape::ConvexPolyhedron;
 use serde::Deserialize;
 
 use crate::{
-    Contact, LINKS, MIN_STEP_MM, Model, Placed, Plane, Visit, WINDOW_MM, bounds, count, gap,
+    Contact, HINT_BAND_MM, LINKS, MIN_STEP_MM, Model, Placed, Plane, Visit, WINDOW_MM, bounds,
+    count, gap,
 };
 
 /// 볼록 조각과 그 상자.
@@ -356,7 +357,7 @@ pub struct SceneCheck<'a> {
 impl SceneCheck<'_> {
     /// 한 자세의 빠듯함. `window` [mm] 밖은 창으로 본다.
     pub fn clearance(&self, q: &[f64; 6], window: f32) -> Clearance {
-        let tight = self.evaluate(q, window, &BTreeMap::new());
+        let tight = self.evaluate(q, window, &BTreeMap::new(), None);
         self.describe(&tight)
     }
 
@@ -395,6 +396,8 @@ impl SceneCheck<'_> {
         let mut d = 0.0f64;
         let mut samples = 0;
         let mut tightest: Option<(Tight, f64, [f64; 6])> = None;
+        // 앞 자세의 가장 빠듯한 짝: 다음 자세의 처음 창을 좁힌다 (답은 같다)
+        let mut hint = None;
         loop {
             while segment + 1 < lengths.len() && d > before + lengths[segment] {
                 before += lengths[segment];
@@ -412,7 +415,8 @@ impl SceneCheck<'_> {
                     std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s)
                 }
             };
-            let here = self.evaluate(&q, WINDOW_MM, &start);
+            let here = self.evaluate(&q, WINDOW_MM, &start, hint);
+            hint = here.pair;
             samples += 1;
             if tightest
                 .as_ref()
@@ -476,7 +480,7 @@ impl SceneCheck<'_> {
             return out;
         }
         let pg = self.grip.place(q);
-        self.scene_pairs(&po, &pg, &mut |pair, distance, pair_margin| {
+        self.scene_pairs(&po, &pg, WINDOW_MM, &mut |pair, distance, pair_margin| {
             if distance > 0.0 && distance < pair_margin {
                 out.insert(pair, distance);
             }
@@ -486,20 +490,37 @@ impl SceneCheck<'_> {
         out
     }
 
-    /// 가장 빠듯한 짝. 처음부터 여유 안인 짝(`start`)은 그 거리를 여유로 본다.
-    fn evaluate(&self, q: &[f64; 6], window: f32, start: &BTreeMap<Pair, f32>) -> Tight {
+    /// 가장 빠듯한 짝. 처음부터 여유 안인 짝(`start`)은 그 거리를 여유로 본다. `hint`(앞 자세의 가장 빠듯한 짝)가
+    /// 있으면 그 짝의 지금 남는 거리를 먼저 재서 처음 창을 거기로 좁힌다: 답은 그보다 빠듯할 수 없고, 차례와 견줌은
+    /// 그대로라 답이 같다.
+    fn evaluate(
+        &self,
+        q: &[f64; 6],
+        window: f32,
+        start: &BTreeMap<Pair, f32>,
+        hint: Option<Pair>,
+    ) -> Tight {
         let own = self.own;
         let own_margin = self.own_margin();
         let po = own.place(q);
+        let pg = if self.scene.is_empty() {
+            None
+        } else {
+            Some(self.grip.place(q))
+        };
+        let open = window - own_margin;
+        let first = hint
+            .and_then(|pair| self.pair_slack(pair, &po, pg.as_ref(), start))
+            .map_or(open, |slack| open.min(slack + HINT_BAND_MM));
         let mut best = Tight {
-            slack: window - own_margin,
+            slack: first,
             distance: window,
             margin: own_margin,
             pair: None,
         };
         // 로봇 자신·책상·벽: 처음부터 여유 안인 짝은 아래에서 따로 본다
-        let mut limit = window;
-        own.visit(&po, window, |distance, contact| {
+        let mut limit = (first + own_margin).min(window);
+        own.visit(&po, limit, |distance, contact| {
             let pair = Pair::Own(contact);
             if !start.contains_key(&pair) {
                 best.offer(pair, distance, own_margin);
@@ -511,13 +532,8 @@ impl SceneCheck<'_> {
                 Visit::Shrink(limit)
             }
         });
-        let pg = if self.scene.is_empty() {
-            None
-        } else {
-            Some(self.grip.place(q))
-        };
         if let Some(pg) = &pg {
-            self.scene_pairs(&po, pg, &mut |pair, distance, margin| {
+            self.scene_pairs(&po, pg, best.slack, &mut |pair, distance, margin| {
                 if !start.contains_key(&pair) {
                     best.offer(pair, distance, margin);
                 }
@@ -531,19 +547,53 @@ impl SceneCheck<'_> {
                 best.offer(*pair, distance, start_margin(*first));
             }
         }
+        if best.pair.is_none() && first < open {
+            // 그 짝을 이 자세에서 보지 않게 됐다 (앉고 떠나는 길): 처음 창으로 다시 본다
+            return self.evaluate(q, window, start, None);
+        }
         best
     }
 
+    /// 짝 하나의 지금 남는 거리 (그 짝의 여유를 뺀 것, [`Self::evaluate`]와 같은 여유). 창 밖이거나 이 자세에서 보지
+    /// 않는 짝(앉고 떠나는 길)이면 없다.
+    fn pair_slack(
+        &self,
+        pair: Pair,
+        po: &Placed,
+        pg: Option<&Placed>,
+        start: &BTreeMap<Pair, f32>,
+    ) -> Option<f32> {
+        if let Pair::Own(Contact::Parts(i, j)) = pair
+            && self.own.allowed(i, j, po)
+        {
+            return None;
+        }
+        let distance = self.pair_distance(pair, po, pg)?;
+        if distance >= WINDOW_MM {
+            return None;
+        }
+        let margin = match (start.get(&pair), pair) {
+            (Some(first), _) => start_margin(*first),
+            (None, Pair::PartObject(_, o) | Pair::AttachedObject(_, o)) => {
+                self.rules.object_margin(&self.scene.objects[o])
+            }
+            (None, _) => self.own_margin(),
+        };
+        Some(distance - margin)
+    }
+
     /// 장면의 짝마다 거리를 재 `report(짝, 거리, 여유)`에 알린다. `report`는 다음 짝을 볼 남는 거리의 상한을 낸다
-    /// (`Some(slack)`: 거리 < slack + 그 짝의 여유인 것만 본다). 그 짝의 여유를 넘는 거리는 창으로 자른다.
+    /// (`Some(slack)`: 거리 < slack + 그 짝의 여유인 것만 본다). 처음 상한은 `slack`이다 (로봇 자신에서 이미 찾은 가장
+    /// 빠듯한 것: 그보다 빠듯하지 않은 짝은 답이 되지 않는다). 그 짝의 여유를 넘는 거리는 창으로 자른다.
     fn scene_pairs(
         &self,
         po: &Placed,
         pg: &Placed,
+        slack: f32,
         report: &mut dyn FnMut(Pair, f32, f32) -> Option<f32>,
     ) {
         let rules = self.rules;
-        let mut slack = WINDOW_MM;
+        let mut slack = slack.min(WINDOW_MM);
         let limit = |slack: f32, margin: f32| (slack + margin).min(WINDOW_MM + margin);
         for (o, object) in self.scene.objects.iter().enumerate() {
             let margin = rules.object_margin(object);

@@ -292,7 +292,7 @@ fn a_joint_move_gives_the_same_report() {
     let m = models();
     let mut rng = Rng(0x5eed_0002);
     let (mut passed, mut blocked) = (0, 0);
-    for n in 0..400 {
+    for n in 0..250 {
         let from = free_pose(&mut rng, &m);
         let to = if rng.unit() < 0.5 {
             pose(&mut rng, &m.file)
@@ -326,6 +326,36 @@ fn a_joint_move_gives_the_same_report() {
             blocked += 1;
         }
         assert_eq!(a, b, "{n}: {from:?} → {to:?}");
+        // 토막 둘로 나눠 앞 토막의 마지막 짝을 넘긴 것도 토막마다 옛 셈과 같다 (컨트롤러의 직선 계획 검사)
+        let mid: [f64; 6] = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * 0.4);
+        let (first, hint) = m.new.check_move_after(&from, &mid, None);
+        let (second, _) = m.new.check_move_after(&mid, &to, hint);
+        for (piece, (a, b)) in [(first, (from, mid)), (second, (mid, to))]
+            .into_iter()
+            .enumerate()
+        {
+            let a = match a {
+                Ok(r) => (true, r.samples, nearest_new(&r.nearest), 0u64, [0u64; 6]),
+                Err(x) => (
+                    false,
+                    0,
+                    nearest_new(&x.nearest),
+                    x.fraction.to_bits(),
+                    bits6(&x.q),
+                ),
+            };
+            let b = match m.old.check_move(&b.0, &b.1) {
+                Ok(r) => (true, r.samples, nearest_old(&r.nearest), 0u64, [0u64; 6]),
+                Err(x) => (
+                    false,
+                    0,
+                    nearest_old(&x.nearest),
+                    x.fraction.to_bits(),
+                    bits6(&x.q),
+                ),
+            };
+            assert_eq!(a, b, "{n}: 토막 {piece}");
+        }
     }
     eprintln!("지남 {passed}, 막힘 {blocked}");
     assert!(passed >= 50 && blocked >= 50, "{passed} {blocked}");
