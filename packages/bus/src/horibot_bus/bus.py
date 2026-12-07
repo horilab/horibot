@@ -345,7 +345,8 @@ class GripperOpenCmd(BaseModel):
     """
     queued: bool
     """
-    줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+    줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직이고, 줄에 응용 명령이 있으면 받지 않는다
+    (줄의 이동은 지금 폭으로 검사했다)
     """
 
 
@@ -369,7 +370,7 @@ class GripperGraspCmd(BaseModel):
     """
     queued: bool
     """
-    줄에 세운다
+    줄에 세운다 (거짓은 열기와 같다)
     """
 
 
@@ -389,7 +390,7 @@ class GripperReleaseCmd(BaseModel):
     """
     queued: bool
     """
-    줄에 세운다
+    줄에 세운다 (거짓은 열기와 같다)
     """
 
 
@@ -3494,9 +3495,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.17"
+API_VERSION = "0.18"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "a63a11bf"
+SCHEMA_HASH = "2943c25f"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

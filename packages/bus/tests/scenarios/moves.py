@@ -7,7 +7,8 @@
   자세로 보내면 끝난다.
 - 지킴이 있는 직선은 걸린 까닭을 끝 이벤트에 싣는다 (시뮬레이션 서보의 엔코더 한 칸은 0.088°라, 뒤처짐 기준
   0.001°는 직선을 시작하자마자 걸린다).
-- 그리퍼: 연 폭이 끝 이벤트에 오고, 빈손으로 닫으면 못 잡았다고 끝난다.
+- 그리퍼: 연 폭이 끝 이벤트에 오고, 빈손으로 닫으면 못 잡았다고 끝난다. 줄에 이동이 있는 동안은 바로(`queued:
+  false`) 움직이지 않고, 줄이 비면 받는다.
 - 응용 자세: 제 이름 공간만 넣고 지우고, 길 물음이 그 이름으로 간다.
 - 2026-12-06 R1의 두 거절: tower-16 → 준비 자세의 곧은 길은 길 보기도 막혔다고 답하고(로봇 자신은 컨트롤러와 같은
   쓸고 간 손가락으로 본다), 쉬는 자세 선반 쪽으로 내려가는 직선은 버스로 보내도 막힌다.
@@ -170,6 +171,20 @@ def main() -> None:
         else:
             raise AssertionError("빈손으로 닫으면 못 잡아야 한다")
         step(f"그리퍼: {opened.grip.width_mm:.1f} mm로 열었고, 빈손으로 닫으니 못 잡았다")
+
+        # 줄에 이동이 있는 동안은 그리퍼를 바로 움직이지 않는다 (그 이동은 지금 폭으로 검사했다). 줄이 비면 받는다
+        request, _ = robot.move(bus.JointMove(to=bus.NamedGoal(name="home")))
+        try:
+            robot.gripper(bus.GripperOpenCmd(width_mm=20.0, queued=False))
+        except Refused as error:
+            assert error.reply.code == bus.ReplyCode.bad_state, error.reply
+        else:
+            raise AssertionError("줄에 이동이 있으면 바로 움직이는 그리퍼는 받지 않아야 한다")
+        robot.wait_done(request, DONE)
+        settle(robot, HOME)
+        now = robot.wait_done(robot.gripper(bus.GripperOpenCmd(width_mm=20.0, queued=False)), DONE)
+        assert now.grip is not None and abs(now.grip.width_mm - 20.0) < 2.0, now
+        step("줄에 이동이 있는 동안 바로 움직이는 그리퍼는 거절했고, 줄이 비자 받았다")
 
         # 응용 자세: 제 이름 공간만
         kept = robot.pose_set("scenario/대기")

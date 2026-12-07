@@ -39,14 +39,19 @@ def controller(robot: Robot) -> bus.State:
     return state.controller
 
 
-def unlock(robot: Robot) -> None:
-    """잠금이 걸린 지 1초(버스 시각)가 지난 뒤 사람 확인을 넘겨 푼다."""
+def unlockable(robot: Robot) -> None:
+    """잠금이 걸린 지 1초(버스 시각)가 지날 때까지 기다린다 (컨트롤러가 푸는 조건)."""
     lock = controller(robot).lock
     assert lock is not None
     deadline = time.monotonic() + 30
     while (robot.clock_ms or 0) < lock.since_ms + 1100:
         assert time.monotonic() < deadline, "버스 시각이 가지 않는다"
         time.sleep(0.02)
+
+
+def unlock(robot: Robot) -> None:
+    """잠금이 걸린 지 1초(버스 시각)가 지난 뒤 사람 확인을 넘겨 푼다."""
+    unlockable(robot)
     robot.confirm("시나리오 화면")
     robot.wait_state(lambda s: s.controller is not None and s.controller.lock is None, timeout=10)
 
@@ -130,8 +135,18 @@ def main() -> None:
             bus.ReplyCode.no_control,
             lambda: robot.command(bus.SetSpeedMsg, bus.SetSpeed(percent=90)),
         )
+        # 정지 키로 보낸 사람 확인은 넘기지 않는다: 사람 확인은 라우터가 백엔드에만 연 사람 확인 키로만 받는다
+        unlockable(robot)
+        sneaky = bus.ConfirmMsg.model_validate(
+            {"sender": me, "seq": 0, "t": robot.clock_ms or 0, "body": {"by": "응용"}}
+        )
+        session.put(
+            f"robot/{args.robot}/stop", sneaky.model_dump_json(by_alias=True, exclude_none=True)
+        )
+        time.sleep(1.0)
+        assert controller(robot).lock is not None, "정지 키로 온 사람 확인이 잠금을 풀었다"
         unlock(robot)
-        step("정지 키로 잠기고 사람 확인으로 풀렸다")
+        step("정지 키로 잠기고, 정지 키로 온 사람 확인은 버리고, 사람 확인으로 풀렸다")
 
         # 잠금 명령 (조종권 없이)
         robot.lock("시나리오 잠금")

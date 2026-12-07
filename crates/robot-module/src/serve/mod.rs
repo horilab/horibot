@@ -67,6 +67,9 @@ pub fn schema_hash() -> String {
 pub struct Core {
     bus: Arc<bus::Bus>,
     shared: Arc<shared::Shared>,
+    /// 줄의 차례: 줄의 명령과 쉬러 보내기·일어나기의 뒤 걸음이 하나씩 돈다 (뒤 걸음이 줄 사이에 끼어들어 그리퍼
+    /// 명령보다 먼저 검사한 이동을 세우지 않는다)
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// 흘림 키로 받은 봉투 (임대 신호, 정지, 사람 확인). 읽지 못하면 없다.
@@ -95,6 +98,7 @@ pub async fn run(options: Options, stop: impl Future<Output = ()>) -> Result<(),
     let core = Arc::new(Core {
         bus: Arc::clone(&bus),
         shared,
+        turn: Arc::new(tokio::sync::Mutex::new(())),
     });
     let declared = |e: zenoh::Error| format!("버스 키를 열지 못했다: {e}");
     let session = bus.session();
@@ -164,11 +168,13 @@ pub async fn run(options: Options, stop: impl Future<Output = ()>) -> Result<(),
                 .map_err(declared)?,
         );
     }
-    for key in [
-        &bus.keys.stop,
-        &bus.keys.cell_stop,
-        &bus.keys.confirm,
-        &bus.keys.cell_confirm,
+    // 키마다 받는 갈래가 하나다: 사람 확인은 라우터가 백엔드만 쓰게 막은 사람 확인 키로 온 것만 넘긴다 (정지 키로 온
+    // 사람 확인은 버린다, 0050의 7)
+    for (key, confirm_key) in [
+        (&bus.keys.stop, false),
+        (&bus.keys.cell_stop, false),
+        (&bus.keys.confirm, true),
+        (&bus.keys.cell_confirm, true),
     ] {
         let core = Arc::clone(&core);
         let runtime = tokio::runtime::Handle::current();
@@ -180,14 +186,23 @@ pub async fn run(options: Options, stop: impl Future<Output = ()>) -> Result<(),
                         return;
                     };
                     let core = Arc::clone(&core);
-                    match envelope.msg {
-                        ToRobot::Stop => {
-                            runtime.spawn(async move { core.on_stop(&envelope.sender).await });
+                    let sender = envelope.sender;
+                    match (envelope.msg, confirm_key) {
+                        (ToRobot::Stop, false) => {
+                            runtime.spawn(async move { core.on_stop(&sender).await });
                         }
-                        ToRobot::Confirm(confirm) => {
+                        (ToRobot::Confirm(confirm), true) => {
                             runtime.spawn(async move { core.on_confirm(confirm).await });
                         }
-                        _ => eprintln!("{}에는 정지와 사람 확인만 받는다", sample.key_expr()),
+                        _ => eprintln!(
+                            "{}에는 {}만 받는다: 버렸다 ({sender})",
+                            sample.key_expr(),
+                            if confirm_key {
+                                "사람 확인"
+                            } else {
+                                "정지"
+                            },
+                        ),
                     }
                 })
                 .await

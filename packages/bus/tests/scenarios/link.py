@@ -2,7 +2,8 @@
 
 로봇 모듈 통합 시험(`crates/robot-module/tests/bus.rs`)이 시뮬레이션 컨트롤러, 라우터, 로봇 모듈을 띄운 뒤 돌린다.
 응용처럼 버스로만 말한다: 판 맞추기, 로봇 정보, 셀 좌표계의 상태, 시뮬레이션 시각의 셀 시계, 컨트롤러가 끊겼다 다시
-뜨면 끊김과 다시 붙음 이벤트. `부탁 <할 일>`을 쓰면 시험이 그 일을 하고 `됨`을 보낸다.
+뜨면 끊김과 다시 붙음 이벤트, 끊긴 동안 누른 정지 키는 다시 붙으면 잠금으로 건다. `부탁 <할 일>`을 쓰면 시험이 그
+일을 하고 `됨`을 보낸다.
 """
 
 import argparse
@@ -71,12 +72,20 @@ def main() -> None:
         assert not robot.info().connected
         print("단계 끊김을 봤다", flush=True)
 
-        # 다시 뜨면 다시 붙는다
+        # 끊긴 동안 정지 키를 누른다: 컨트롤러에 닿지 못해 적어 둔다
+        robot.stop()
+
+        # 다시 뜨면 다시 붙고, 끊긴 동안 누른 정지 키로 잠금부터 건다
         ask("컨트롤러 띄우기")
         robot.wait_event(is_link(True), timeout=60, since=mark)
         robot.wait_state(lambda s: s.connected, timeout=20)
         assert robot.info().connected
-        print("단계 다시 붙었다", flush=True)
+        locked = robot.wait_state(
+            lambda s: s.controller is not None and s.controller.lock is not None, timeout=20
+        )
+        assert locked.controller is not None and locked.controller.lock is not None
+        assert "정지 키" in locked.controller.lock.reason, locked.controller.lock
+        print("단계 다시 붙었고, 끊긴 동안 누른 정지 키로 잠갔다", flush=True)
     session.close()
     print("끝", flush=True)
 

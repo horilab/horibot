@@ -62,11 +62,11 @@ pub struct Waiting {
     pub request: u64,
 }
 
-/// 줄에 세운 응용 명령 (0050의 4): 끝 이벤트의 짝(컨트롤러 명령 번호마다), 줄의 끝 자세, 줄 동안 손가락이 있을 수
-/// 있는 폭. 짝이 다 빠지면(줄이 비면) 끝 자세와 폭은 지금 것이다.
+/// 줄에 세운 응용 명령 (0050의 4): 끝 이벤트의 짝(컨트롤러 연결 번호와 명령 번호마다), 줄의 끝 자세, 줄 동안
+/// 손가락이 있을 수 있는 폭. 짝이 다 빠지면(줄이 비면) 끝 자세와 폭은 지금 것이다.
 #[derive(Default)]
 struct Line {
-    waiting: HashMap<u64, Waiting>,
+    waiting: HashMap<(u64, u64), Waiting>,
     /// 줄에 선 마지막 이동의 끝 자세 [rad]
     end: Option<[f64; 6]>,
     /// 줄 동안 손가락이 있을 수 있는 폭 [mm]
@@ -82,8 +82,13 @@ struct Inner {
     last: Option<State>,
     /// 조종권(임대)을 쥔 응용
     lease: Option<LeaseHolder>,
+    /// 마지막으로 조종권을 받아 준 응용: 이 모듈이 임대를 끝내거나 받기를 새로 시작할 때까지 둔다. 늦게 온 조종권
+    /// 바뀜 이벤트로 지운 임대를 뒤따르는 "내 것"에서 되살린다 ([`Shared::control_changed`])
+    taken: Option<LeaseHolder>,
     /// 그 임대의 마지막 신호 (벽시계)
     lease_seen: Instant,
+    /// 컨트롤러에 붙지 않은 동안 누른 정지 키 (보낸 모듈): 다시 붙으면 잠금부터 건다
+    missed_stop: Option<String>,
     /// 장면 (셀 좌표계)
     scene: BusScene,
     /// 줄에 세운 응용 명령
@@ -131,7 +136,9 @@ impl Shared {
                 welcome: None,
                 last: None,
                 lease: None,
+                taken: None,
                 lease_seen: Instant::now(),
+                missed_stop: None,
                 scene: BusScene::default(),
                 line: Line::default(),
             }),
@@ -164,13 +171,20 @@ impl Shared {
         let mut inner = self.lock();
         inner.link = None;
         inner.lease = None;
+        inner.taken = None;
         let line = std::mem::take(&mut inner.line);
         line.waiting.into_values().collect()
     }
 
-    /// 응용 명령의 끝을 기다린다 (컨트롤러에 보내기 바로 전에, 그 명령 번호로). 줄이 비었으면 줄의 끝 자세와 손가락
-    /// 폭을 지금 것으로 새로 잡는다. `widen`은 이 명령이 손가락을 데려갈 수 있는 폭 [mm]이다 (그리퍼 명령).
-    pub fn expect_end(&self, controller_id: u64, waiting: Waiting, widen: Option<(f64, f64)>) {
+    /// 응용 명령의 끝을 기다린다 (컨트롤러에 보내기 바로 전에, 그 연결과 명령 번호로). 줄이 비었으면 줄의 끝 자세와
+    /// 손가락 폭을 지금 것으로 새로 잡는다. `widen`은 이 명령이 손가락을 데려갈 수 있는 폭 [mm]이다 (그리퍼 명령).
+    pub fn expect_end(
+        &self,
+        session: u64,
+        controller_id: u64,
+        waiting: Waiting,
+        widen: Option<(f64, f64)>,
+    ) {
         let mut inner = self.lock();
         if inner.line.waiting.is_empty() {
             let live = live_fingers(&inner);
@@ -180,12 +194,17 @@ impl Shared {
         if let (Some((low, high)), Some((a, b))) = (inner.line.fingers, widen) {
             inner.line.fingers = Some((low.min(a.min(b)), high.max(a.max(b))));
         }
-        inner.line.waiting.insert(controller_id, waiting);
+        inner.line.waiting.insert((session, controller_id), waiting);
     }
 
     /// 끝난 명령의 짝을 꺼낸다. 응용 명령이 아니면 없다.
-    pub fn take_end(&self, controller_id: u64) -> Option<Waiting> {
-        self.lock().line.waiting.remove(&controller_id)
+    pub fn take_end(&self, session: u64, controller_id: u64) -> Option<Waiting> {
+        self.lock().line.waiting.remove(&(session, controller_id))
+    }
+
+    /// 줄에 끝을 기다리는 응용 명령이 있다.
+    pub fn line_busy(&self) -> bool {
+        !self.lock().line.waiting.is_empty()
     }
 
     /// 이동을 줄에 세웠다: 줄의 끝 자세 [rad]. 그새 끝났으면(줄이 비었으면) 두지 않는다.
@@ -257,15 +276,57 @@ impl Shared {
         self.lock().lease.clone()
     }
 
-    pub fn set_lease(&self, lease: Option<LeaseHolder>) {
-        self.lock().lease = lease;
+    /// 조종권 받기를 시작한다 (컨트롤러에 보내기 전에): 앞서 받아 준 응용을 잊는다.
+    pub fn begin_take(&self) {
+        self.lock().taken = None;
     }
 
     /// 임대를 연다 (조종권을 받았다): 신호를 지금 받은 것으로 센다.
     pub fn take_lease(&self, holder: LeaseHolder) {
         let mut inner = self.lock();
-        inner.lease = Some(holder);
+        inner.lease = Some(holder.clone());
+        inner.taken = Some(holder);
         inner.lease_seen = Instant::now();
+    }
+
+    /// 이 모듈이 임대를 끝낸다 (돌려주기, 정지 키): 되살리지 않는다. 임대가 있었으면 참이다.
+    pub fn end_lease(&self) -> bool {
+        let mut inner = self.lock();
+        inner.taken = None;
+        inner.lease.take().is_some()
+    }
+
+    /// 컨트롤러의 조종권이 바뀌었다 (이벤트, 받은 차례대로): 이 모듈의 것이 아니면 임대를 푼다. 이 모듈의 것이면
+    /// 늦게 온 바뀜으로 푼 임대를 되살린다. 컨트롤러는 한 박자의 답을 이벤트보다 먼저 보내서, 끊긴 임대의 정지로 난
+    /// "주인 없음"이 그 뒤 조종권 받기의 답보다 늦게 오고 "내 것"이 뒤따른다. 임대가 바뀌었으면 참이다.
+    pub fn control_changed(&self, ours: bool) -> bool {
+        let mut inner = self.lock();
+        if !ours {
+            return inner.lease.take().is_some();
+        }
+        if inner.lease.is_none()
+            && let Some(holder) = inner.taken.clone()
+        {
+            inner.lease = Some(holder);
+            inner.lease_seen = Instant::now();
+            return true;
+        }
+        false
+    }
+
+    /// 붙지 않은 동안 누른 정지 키를 적어 둔다.
+    pub fn miss_stop(&self, sender: &str) {
+        self.lock().missed_stop = Some(sender.to_owned());
+    }
+
+    /// 붙지 않은 동안 누른 정지 키 (보낸 모듈). 잠금을 걸 때까지 둔다.
+    pub fn missed_stop(&self) -> Option<String> {
+        self.lock().missed_stop.clone()
+    }
+
+    /// 다시 붙어 잠금을 걸었다.
+    pub fn clear_missed_stop(&self) {
+        self.lock().missed_stop = None;
     }
 
     /// 임대 신호: 쥔 모듈이 보낸 것만 센다.
@@ -280,6 +341,7 @@ impl Shared {
     pub fn lease_expired(&self, timeout: Duration) -> Option<String> {
         let mut inner = self.lock();
         if inner.lease.is_some() && inner.lease_seen.elapsed() > timeout {
+            inner.taken = None;
             inner.lease.take().map(|holder| holder.module)
         } else {
             None
@@ -356,4 +418,62 @@ pub fn to_cell(frame: &CellFrame, state: &State) -> State {
         cell
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn holder(module: &str) -> LeaseHolder {
+        LeaseHolder {
+            module: module.to_owned(),
+            app: "jenga".to_owned(),
+        }
+    }
+
+    /// 끊긴 임대의 정지로 난 "주인 없음"이 다시 받은 조종권의 답보다 늦게 와도 새 임대는 "내 것"에서 되살아난다.
+    /// 사람 쪽이 가져가거나 이 모듈이 끝낸 임대는 되살리지 않는다.
+    #[test]
+    fn a_late_control_event_does_not_end_a_new_lease() {
+        let shared = Shared::new("horibot", "hash");
+        shared.begin_take();
+        shared.take_lease(holder("jenga-game"));
+        assert!(shared.control_changed(false), "늦게 온 주인 없음");
+        assert_eq!(shared.lease(), None);
+        assert!(shared.control_changed(true), "뒤따르는 내 것");
+        assert_eq!(shared.lease(), Some(holder("jenga-game")));
+        // 사람 쪽이 가져갔다: 받기를 새로 시작하면 앞선 것은 되살리지 않는다
+        assert!(shared.control_changed(false));
+        shared.begin_take();
+        assert!(!shared.control_changed(true));
+        assert_eq!(shared.lease(), None);
+        // 이 모듈이 끝낸 임대 (돌려주기, 정지 키, 신호 끊김)
+        shared.take_lease(holder("jenga-game"));
+        assert!(shared.end_lease());
+        assert!(!shared.control_changed(true));
+        assert_eq!(shared.lease(), None);
+        shared.take_lease(holder("jenga-game"));
+        // 신호가 끊긴 임대: 받은 뒤 시간이 흘러야 끝난다 (같은 순간에 물으면 흐른 시간이 0이다)
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(
+            shared.lease_expired(Duration::from_millis(1)).as_deref(),
+            Some("jenga-game")
+        );
+        assert!(!shared.control_changed(true));
+    }
+
+    /// 끝 이벤트의 짝은 연결 번호까지 맞아야 꺼낸다 (다시 붙은 연결은 명령 번호가 1부터다).
+    #[test]
+    fn an_end_pairs_with_the_session_and_the_command() {
+        let shared = Shared::new("horibot", "hash");
+        let waiting = Waiting {
+            module: "jenga-game".to_owned(),
+            request: 7,
+        };
+        shared.expect_end(1, 5, waiting.clone(), None);
+        assert!(shared.line_busy());
+        assert_eq!(shared.take_end(2, 5), None);
+        assert_eq!(shared.take_end(1, 5), Some(waiting));
+        assert!(!shared.line_busy());
+    }
 }

@@ -92,6 +92,9 @@ fn check_object(object: &SceneObject) -> Result<(), String> {
                     return Err(format!("{name}: 조각마다 꼭짓점이 넷 이상이고 수여야 한다"));
                 }
             }
+            // 볼록 껍질이 되는지 넣을 때 본다: 껍질은 이동마다 만들어서, 안 되는 조각이 들면 그 뒤 모든 이동이
+            // 실패한다 (자세는 껍질과 상관없다)
+            horibot_collision::Scene::default().add_object(name, None, 0.0, pieces_mm)?;
         }
     }
     Ok(())
@@ -429,6 +432,32 @@ mod tests {
             2,
             "틀린 넣기는 아무것도 바꾸지 않는다"
         );
+    }
+
+    /// 볼록 껍질이 되지 않는 조각(한 줄 위의 점들)은 넣을 때 받지 않는다: 껍질은 이동마다 만든다.
+    #[test]
+    fn a_piece_without_a_hull_is_refused_when_added() {
+        let mut scene = BusScene::default();
+        let with = |pieces_mm: Vec<Vec<Vec3>>| SceneObject {
+            shape: Shape::Convex { pieces_mm },
+            ..block("조각", None, 0.0)
+        };
+        let line = vec![
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+        ];
+        let error = scene.add(&[with(vec![line])]).unwrap_err();
+        assert!(error.contains("껍질"), "{error}");
+        let tetra = vec![
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 10.0],
+        ];
+        scene.add(&[with(vec![tetra])]).unwrap();
+        assert!(scene.collision(&CellFrame::IDENTITY).is_ok());
     }
 
     #[test]

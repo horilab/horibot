@@ -353,7 +353,8 @@ pub enum GripperCommand {
         /// 열림 폭 [mm]. 없으면 다 연다
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width_mm: Option<f64>,
-        /// 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다
+        /// 줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직이고, 줄에 응용 명령이 있으면 받지 않는다
+        /// (줄의 이동은 지금 폭으로 검사했다)
         queued: bool,
     },
     /// 잡기: 이 폭을 향해 간다. 그 전에 막혀 서면 잡은 것이고, 이 폭에 닿으면 못 잡은 것이다 (줄에 세웠으면 줄을
@@ -364,7 +365,7 @@ pub enum GripperCommand {
         width_mm: f64,
         /// 벌려 잡기: 넓히는 쪽으로 간다 (블록 홈에 손가락을 넣고 벌린다). 거짓이면 닫아 잡는다
         outward: bool,
-        /// 줄에 세운다
+        /// 줄에 세운다 (거짓은 열기와 같다)
         queued: bool,
     },
     /// 쥔 것 풀기: 잡은 쪽의 반대로 간다 (벌려 잡았으면 좁히고, 닫아 잡았으면 넓힌다). 과열로 선 팔에서도 사람 쪽은
@@ -374,7 +375,7 @@ pub enum GripperCommand {
         /// 풀어 갈 폭 [mm]. 없으면 잡은 폭에서 로봇 설정의 풀기 거리만큼 반대로
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width_mm: Option<f64>,
-        /// 줄에 세운다
+        /// 줄에 세운다 (거짓은 열기와 같다)
         queued: bool,
     },
 }

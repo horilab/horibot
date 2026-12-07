@@ -967,7 +967,7 @@
             },
             "queued": {
               "type": "boolean",
-              "description": "줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직인다"
+              "description": "줄에 세운다: 앞 명령이 끝난 뒤 움직인다. 거짓이면 바로 움직이고, 줄에 응용 명령이 있으면 받지 않는다\n(줄의 이동은 지금 폭으로 검사했다)"
             }
           },
           "required": [
@@ -997,7 +997,7 @@
             },
             "queued": {
               "type": "boolean",
-              "description": "줄에 세운다"
+              "description": "줄에 세운다 (거짓은 열기와 같다)"
             }
           },
           "required": [
@@ -1028,7 +1028,7 @@
             },
             "queued": {
               "type": "boolean",
-              "description": "줄에 세운다"
+              "description": "줄에 세운다 (거짓은 열기와 같다)"
             }
           },
           "required": [
@@ -4463,7 +4463,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.17",
+  "x-api-version": "0.18",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

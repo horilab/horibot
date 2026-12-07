@@ -8,6 +8,8 @@
 //!   있으면 갈 곳까지 가기만 한다. 갈 곳을 주지 않으면 준비 자세(설치 설정에 있으면), 없으면 홈 자세다.
 //! - 컨트롤러의 쉬러 가기와 쉬는 자세 위로 일어나기는 끝을 흐름 바뀜으로 알린다: 이 모듈이 컨트롤러 이벤트를 보며
 //!   기다려 버스의 끝 이벤트로 바꾼다. 이벤트는 보내기 전에 듣기 시작한다 (끝을 놓치지 않는다).
+//! - 뒤 걸음(쉬는 자세 위에서 앉기, 일어난 뒤 갈 곳까지 가기)은 줄과 같은 차례를 잡고, 그 명령을 보낸 모듈이 아직
+//!   임대를 쥐었을 때만 간다 (그사이 임대가 바뀌었으면 `failed`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +18,7 @@ use horibot_api::bus::{BusAnswer, BusReply, FromRobot, MoveTarget, RobotEvent, W
 use horibot_api::{CommandRef, Event, Phase, PlanMotion, ReplyCode, ToController};
 use horibot_client::{Finished, end_of};
 use horibot_collision::Rules;
-use tokio::sync::broadcast;
+use tokio::sync::{MutexGuard, broadcast};
 
 use super::Core;
 use super::moves::{PathWork, fingers_of};
@@ -128,6 +130,15 @@ impl Core {
         self.bus
             .put(&self.bus.keys.events, FromRobot::Event(event), false)
             .await;
+    }
+
+    /// 뒤 걸음의 차례를 잡는다: 그 명령을 보낸 모듈이 아직 임대를 쥐었을 때만 (아니면 그 까닭).
+    async fn step_turn(&self, waiting: &Waiting) -> Result<MutexGuard<'_, ()>, String> {
+        let turn = self.turn.lock().await;
+        match self.shared.lease() {
+            Some(holder) if holder.module == waiting.module => Ok(turn),
+            _ => Err("그사이 임대가 풀렸다 (조종권이 바뀌었거나 임대 신호가 끊겼다)".to_owned()),
+        }
     }
 
     /// 장면을 피하는 길 (길 찾기, 계획 여유): 시작을 뺀 경유 자세 [°]. 이미 그 자리면 비었다. 못 찾으면 막힌 답.
@@ -294,7 +305,18 @@ impl Core {
                 }
             }
         }
-        match link.robot.request(ToController::Rest).await {
+        // 앉기: 줄과 같은 차례로, 임대를 다시 보고 보낸다
+        let turn = match self.step_turn(&waiting).await {
+            Ok(turn) => turn,
+            Err(why) => {
+                return self
+                    .emit(failed(waiting, format!("쉬러 가지 않았다: {why}")))
+                    .await;
+            }
+        };
+        let sent = link.robot.request(ToController::Rest).await;
+        drop(turn);
+        match sent {
             Ok((_, reply)) if reply.code == ReplyCode::Ok => {}
             Ok((_, reply)) => {
                 let why = from_controller(&reply).detail.unwrap_or_default();
@@ -437,7 +459,21 @@ impl Core {
                 ))
                 .await;
         };
-        if let Err(reply) = self.go_to(&link, start, goal, waiting.clone()).await {
+        // 갈 곳까지: 줄과 같은 차례로, 임대를 다시 보고 간다 (그사이 받은 그리퍼 명령의 폭으로 검사한다)
+        let turn = match self.step_turn(&waiting).await {
+            Ok(turn) => turn,
+            Err(why) => {
+                return self
+                    .emit(failed(
+                        waiting,
+                        format!("쉬는 자세 위에서 갈 곳으로 가지 않았다: {why}"),
+                    ))
+                    .await;
+            }
+        };
+        let went = self.go_to(&link, start, goal, waiting.clone()).await;
+        drop(turn);
+        if let Err(reply) = went {
             let why = reply.detail.unwrap_or_else(|| "길이 막혔다".to_owned());
             self.emit(failed(
                 waiting,

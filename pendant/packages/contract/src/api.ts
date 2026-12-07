@@ -2166,4 +2166,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.17";
+export const API_VERSION = "0.18";

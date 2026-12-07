@@ -1,18 +1,30 @@
 //! 컨트롤러 쪽: 로봇 모듈 손님으로 붙고, 판을 맞추고, 상태와 이벤트를 버스로 옮긴다. 끊기면 다시 붙는다
 //! (0050의 11, 12).
+//!
+//! - 컨트롤러에서 [`SILENCE`] 동안 아무것도 오지 않으면 끊긴 것으로 보고 끊은 뒤 다시 붙는다: 상대가 닫지 못하고
+//!   죽으면(전원, 선) 연결이 닫히지 않는다. 컨트롤러도 같은 시간 동안 이 손님에게서 아무것도 오지 않으면 끊고 팔을
+//!   세운다.
+//! - 컨트롤러 이벤트를 놓치면(쌓아 둘 수를 넘으면) 끝 이벤트의 짝을 믿을 수 없어 끊고 다시 붙는다 (컨트롤러가 팔을
+//!   세우고, 기다리던 명령은 `failed`다).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use horibot_api::bus::{FromRobot, RobotEvent};
-use horibot_api::{Backend, ClientKind, Event};
+use horibot_api::{Backend, ClientKind, Event, ReplyCode};
 use horibot_client::{Error, Robot, StateAt, Welcome};
 use horibot_collision::{Fingers, RobotFile};
 use tokio::sync::{broadcast, watch};
 
+use super::control::stop_lock;
 use super::shared::{Link, Waiting};
 use super::{Core, LINK_RETRY, Options, STATE_HZ};
 use crate::frames::CellFrame;
 use crate::path::EXTRA_MARGIN_MM;
+
+/// 컨트롤러에서 이만큼 아무것도(상태, 이벤트) 오지 않으면 끊긴 것으로 본다: 컨트롤러가 손님을 보는 시간(5 s)과 같다.
+/// 상태는 [`STATE_HZ`]로 온다
+pub const SILENCE: Duration = Duration::from_secs(5);
 
 /// 붙은 뒤의 일이 끝난 까닭.
 enum Ended {
@@ -142,6 +154,7 @@ async fn serve_link(core: &Core, options: &Options, collision_hash: &str, robot:
         planning: Arc::new(planning),
         frame,
     });
+    let missed = lock_missed_stop(core, &robot).await;
     bus.put(
         &bus.keys.info,
         FromRobot::Info(Box::new(shared.info())),
@@ -157,7 +170,13 @@ async fn serve_link(core: &Core, options: &Options, collision_hash: &str, robot:
         false,
     )
     .await;
-    let why = forward(core, &robot, session, states, events).await;
+    let why = match missed {
+        Ok(()) => forward(core, &robot, session, states, events).await,
+        Err(why) => {
+            robot.abort();
+            why
+        }
+    };
     let orphans = shared.disconnected();
     bus.put(
         &bus.keys.info,
@@ -196,6 +215,27 @@ async fn serve_link(core: &Core, options: &Options, collision_hash: &str, robot:
     Ended::Lost(why)
 }
 
+/// 끊긴 동안 누른 정지 키: 다시 붙으면 잠금부터 건다 (모듈 설명의 [`super::control`]). 잠금을 보내지 못했으면 그
+/// 까닭이다 (끊고 다시 붙는다).
+async fn lock_missed_stop(core: &Core, robot: &Robot) -> Result<(), String> {
+    let Some(sender) = core.shared.missed_stop() else {
+        return Ok(());
+    };
+    match robot.request(stop_lock(&sender)).await {
+        Ok((_, reply)) => {
+            if reply.code != ReplyCode::Ok {
+                eprintln!(
+                    "끊긴 동안 누른 정지 키의 잠금을 컨트롤러가 받지 않았다: {}",
+                    reply.detail.unwrap_or_default()
+                );
+            }
+            core.shared.clear_missed_stop();
+            Ok(())
+        }
+        Err(e) => Err(format!("끊긴 동안 누른 정지 키의 잠금을 걸지 못했다: {e}")),
+    }
+}
+
 /// 끊길 때까지 상태와 이벤트를 버스로 옮긴다. 끊긴 까닭을 돌려준다.
 async fn forward(
     core: &Core,
@@ -206,12 +246,21 @@ async fn forward(
 ) -> String {
     let (bus, shared) = (&core.bus, &core.shared);
     let closed = || robot.closed().unwrap_or_else(|| "연결이 끊겼다".to_owned());
+    let mut heard = tokio::time::Instant::now();
     loop {
         tokio::select! {
+            () = tokio::time::sleep_until(heard + SILENCE) => {
+                robot.abort();
+                return format!(
+                    "컨트롤러에서 {} s 동안 아무것도 오지 않았다",
+                    SILENCE.as_secs()
+                );
+            }
             changed = states.changed() => {
                 if changed.is_err() {
                     return closed();
                 }
+                heard = tokio::time::Instant::now();
                 let Some(at) = states.borrow_and_update().clone() else {
                     continue;
                 };
@@ -227,12 +276,16 @@ async fn forward(
             }
             event = events.recv() => match event {
                 Ok(event) => {
+                    heard = tokio::time::Instant::now();
                     core.on_controller_event(&event, session).await;
                     let event = core.bus_event(event, session);
                     bus.put(&bus.keys.events, FromRobot::Event(event), false).await;
                 }
                 Err(broadcast::error::RecvError::Lagged(missed)) => {
-                    eprintln!("컨트롤러 이벤트 {missed}개를 버스로 옮기지 못하고 놓쳤다");
+                    robot.abort();
+                    return format!(
+                        "컨트롤러 이벤트 {missed}개를 놓쳐 끝 이벤트의 짝을 믿을 수 없다"
+                    );
                 }
                 Err(broadcast::error::RecvError::Closed) => return closed(),
             },

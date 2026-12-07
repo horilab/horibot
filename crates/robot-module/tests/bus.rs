@@ -44,7 +44,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 /// 바탕 (0050의 2, 11): 판 맞추기, 로봇 정보, 셀 좌표계의 상태, 시뮬레이션 시각의 셀 시계, 컨트롤러가 끊겼다 다시
-/// 뜨면 끊김과 다시 붙음 이벤트.
+/// 뜨면 끊김과 다시 붙음 이벤트, 끊긴 동안 누른 정지 키는 다시 붙으면 잠금으로 건다 (0050의 7).
 #[test]
 fn the_bus_shows_the_robot_and_follows_the_controller_link() {
     let mut rig = Rig::start();

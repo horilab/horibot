@@ -144,9 +144,10 @@ pub fn receive(core: &Arc<Core>, lane: &mpsc::UnboundedSender<Incoming>, query: 
     }
 }
 
-/// 줄: 받은 차례대로 하나씩 한다.
+/// 줄: 받은 차례대로 하나씩 한다 (쉬러 보내기·일어나기의 뒤 걸음과 같은 차례를 잡는다).
 pub async fn lane(core: Arc<Core>, mut rx: mpsc::UnboundedReceiver<Incoming>) {
     while let Some(incoming) = rx.recv().await {
+        let _turn = core.turn.lock().await;
         core.handle(incoming).await;
     }
 }
@@ -277,6 +278,7 @@ impl Core {
         let Some(link) = self.shared.link() else {
             return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
         };
+        self.shared.begin_take();
         match link.robot.request(ToController::TakeControl).await {
             Ok((_, reply)) if reply.code == ReplyCode::Ok => {
                 self.shared.take_lease(LeaseHolder {
@@ -307,7 +309,7 @@ impl Core {
         if let Err(reply) = self.check_lease(sender) {
             return *reply;
         }
-        self.shared.set_lease(None);
+        self.shared.end_lease();
         let reply = match self.shared.link() {
             Some(link) => match link.robot.request(ToController::ReleaseControl).await {
                 Ok((_, reply)) => from_controller(&reply),

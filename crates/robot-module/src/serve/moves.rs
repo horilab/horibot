@@ -8,14 +8,19 @@
 //!   없으면 컨트롤러의 자세 목록), 끝점 자세(시작에 가장 가까운 IK 해, 컨트롤러와 같은 셈). 상대 이동은 받지 않는다.
 //!   로봇 자신·책상·벽은 계획 여유를 더한 모형으로 본다 ([`crate::path`]): 곧은 길로 지난다고 답한 길은 이동에서도
 //!   지난다. 찾지 못한 까닭은 답의 `detail`에 쓴다.
-//! - 끝 이벤트: 계획 실행과 그리퍼 명령의 컨트롤러 번호 → (보낸 모듈, 버스 번호)를 보내기 바로 전에 넣고
-//!   ([`horibot_client::Robot::request_noted`]: 움직이지 않는 이동은 끝 이벤트가 답보다 먼저 온다), 끝 이벤트를
-//!   `done`, `failed`, `cancelled`로 바꿔 낸다. 컨트롤러 연결이 끊기면 기다리던 명령은 `failed`다.
+//! - 끝 이벤트: 계획 실행과 그리퍼 명령의 (컨트롤러 연결, 명령 번호) → (보낸 모듈, 버스 번호)를 보내기 바로 전에
+//!   넣고 ([`horibot_client::Robot::request_noted`]: 움직이지 않는 이동은 끝 이벤트가 답보다 먼저 온다), 끝 이벤트를
+//!   `done`, `failed`, `cancelled`로 바꿔 낸다. 받지 않았거나 보내지 못한(연결이 닫힌) 명령의 짝은 뺀다. 컨트롤러
+//!   연결이 끊기면 기다리던 명령은 `failed`다.
 //! - 줄 동안의 손가락 폭: 줄이 비면 지금 폭 ± 1 mm. 그리퍼 명령을 보내면 그 목표 폭까지 넓히고, 폭을 주지 않은 쥔
 //!   것 풀기는 ± [`RELEASE_SPAN_MM`] 넓힌다.
+//! - 그리퍼 명령은 컨트롤러 줄에 세운다. 바로(`queued: false`)는 줄에 응용 명령이 없을 때만 받는다: 줄의 이동은 그
+//!   폭으로 검사했고, 컨트롤러는 이동 중에 바로 움직인 그리퍼의 끝을 알리지 않는다. 줄이 비었으면 줄에 세워도 바로
+//!   움직인다.
 //! - 응용 자세: 넣기·고치기·지우기는 임대를 쥔 모듈이 제 응용의 이름 공간(`<응용>/…`)만 한다. 목록은 누구나 묻는다.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use horibot_api::bus::{
     Blocked, BusAnswer, BusReply, GripEnd, GripperCommand, MarginOverride, Move, MoveKind,
@@ -23,7 +28,7 @@ use horibot_api::bus::{
 };
 use horibot_api::{
     Answer, Event, Frame, GripperGrasp, GripperOpen, GripperRelease, Plan, PlanMotion, PoseList,
-    PoseName, PoseSet, ReplyCode, RunPlan, Target, ToController, TorqueBand,
+    PoseName, PoseSet, Reply, ReplyCode, RunPlan, Target, ToController, TorqueBand,
 };
 use horibot_collision::{
     ArmSide, Clearance, Fingers, Model, OtherSide, PathReport, RobotFile, Rules, SceneCheck,
@@ -33,7 +38,7 @@ use horibot_kinematics::{Vec3, precise, rotation};
 
 use super::Core;
 use super::requests::{answer, from_controller, from_error, ok};
-use super::shared::{Link, Waiting};
+use super::shared::{Link, Shared, Waiting};
 use crate::path::Planner;
 use crate::scene::{BusScene, FINGERS, MARGIN_LIMIT, TABLE};
 
@@ -189,6 +194,44 @@ fn scene_check(
         rules,
     };
     Ok(check.polyline(first, rest))
+}
+
+/// 컨트롤러에 보내되, 보내기 바로 전에 끝 이벤트의 짝을 넣는다 (`waiting`이 있을 때). 받지 않았거나 보내지
+/// 못했으면(연결이 닫혔다) 짝을 뺀다: 끝 이벤트가 오지 않는다. 답이 오지 않은 것(시간 넘김)은 짝을 둔다: 실행됐으면
+/// 끝 이벤트가 짝을 찾고, 연결이 끊기면 `failed`로 나간다.
+async fn request_tracked(
+    shared: &Arc<Shared>,
+    link: &Link,
+    command: ToController,
+    waiting: Option<Waiting>,
+    widen: Option<(f64, f64)>,
+) -> Result<(u64, Reply), horibot_client::Error> {
+    let session = link.robot.session();
+    let tracked = waiting.is_some();
+    let noted = Arc::new(AtomicU64::new(0));
+    let result = {
+        let (shared, noted) = (Arc::clone(shared), Arc::clone(&noted));
+        link.robot
+            .request_noted(command, move |id| {
+                noted.store(id, Ordering::Relaxed);
+                if let Some(waiting) = waiting {
+                    shared.expect_end(session, id, waiting, widen);
+                }
+            })
+            .await
+    };
+    if tracked {
+        match &result {
+            Ok((id, reply)) if reply.code != ReplyCode::Ok => {
+                shared.take_end(session, *id);
+            }
+            Err(horibot_client::Error::Closed(_) | horibot_client::Error::Connect(_)) => {
+                shared.take_end(session, noted.load(Ordering::Relaxed));
+            }
+            _ => {}
+        }
+    }
+    result
 }
 
 /// 줄 동안 손가락이 있을 수 있는 폭 → 손가락 자리. 모르면 쓸고 간 모양이다.
@@ -489,17 +532,8 @@ impl Core {
         };
         // 계획 실행: 끝 이벤트의 짝을 보내기 바로 전에 넣는다
         let tracked = waiting.is_some();
-        let shared = Arc::clone(&self.shared);
         let run = ToController::RunPlan(RunPlan { plan: plan_id });
-        match link
-            .robot
-            .request_noted(run, move |command| {
-                if let Some(waiting) = waiting {
-                    shared.expect_end(command, waiting, None);
-                }
-            })
-            .await
-        {
+        match request_tracked(&self.shared, link, run, waiting, None).await {
             Ok((command, reply)) if reply.code == ReplyCode::Ok => {
                 if tracked && let Some(end) = end {
                     self.shared.queued_move(end);
@@ -514,13 +548,7 @@ impl Core {
                     },
                 })
             }
-            Ok((command, reply)) => {
-                if tracked {
-                    self.shared.take_end(command);
-                }
-                Err(refused(from_controller(&reply)))
-            }
-            // 답이 오지 않았으면 짝은 둔다: 실행됐으면 끝 이벤트가 짝을 찾는다
+            Ok((_, reply)) => Err(refused(from_controller(&reply))),
             Err(e) => Err(refused(from_error(&e))),
         }
     }
@@ -691,31 +719,40 @@ impl Core {
         else {
             return answer(ReplyCode::BadState, "단 도구에 그리퍼가 없다");
         };
+        // 바로 움직이기는 줄이 비었을 때만 (모듈 설명): 컨트롤러에는 늘 줄로 보낸다
+        let (GripperCommand::Open { queued, .. }
+        | GripperCommand::Grasp { queued, .. }
+        | GripperCommand::Release { queued, .. }) = command;
+        if !queued && self.shared.line_busy() {
+            return answer(
+                ReplyCode::BadState,
+                "줄에 응용 명령이 있는 동안은 그리퍼를 바로(queued: false) 움직이지 않는다: 줄의 이동은 지금 폭으로 \
+                 검사했다. 줄에 세운다 (queued: true)",
+            );
+        }
         // 이 명령이 손가락을 데려갈 수 있는 폭
         let (controller, widen) = match command {
-            GripperCommand::Open { width_mm, queued } => {
+            GripperCommand::Open { width_mm, .. } => {
                 let width = width_mm.unwrap_or(max);
                 (
                     ToController::GripperOpen(GripperOpen {
                         width_mm: *width_mm,
-                        queued: *queued,
+                        queued: true,
                     }),
                     (width, width),
                 )
             }
             GripperCommand::Grasp {
-                width_mm,
-                outward,
-                queued,
+                width_mm, outward, ..
             } => (
                 ToController::GripperGrasp(GripperGrasp {
                     width_mm: *width_mm,
                     outward: *outward,
-                    queued: *queued,
+                    queued: true,
                 }),
                 (*width_mm, *width_mm),
             ),
-            GripperCommand::Release { width_mm, queued } => {
+            GripperCommand::Release { width_mm, .. } => {
                 let widen = match width_mm {
                     Some(width) => (*width, *width),
                     None => {
@@ -726,7 +763,7 @@ impl Core {
                 (
                     ToController::GripperRelease(GripperRelease {
                         width_mm: *width_mm,
-                        queued: *queued,
+                        queued: true,
                     }),
                     widen,
                 )
@@ -736,19 +773,9 @@ impl Core {
             module: sender.to_owned(),
             request: id,
         };
-        let shared = Arc::clone(&self.shared);
-        match link
-            .robot
-            .request_noted(controller, move |command| {
-                shared.expect_end(command, waiting, Some(widen));
-            })
-            .await
-        {
+        match request_tracked(&self.shared, &link, controller, Some(waiting), Some(widen)).await {
             Ok((_, reply)) if reply.code == ReplyCode::Ok => ok(),
-            Ok((command, reply)) => {
-                self.shared.take_end(command);
-                from_controller(&reply)
-            }
+            Ok((_, reply)) => from_controller(&reply),
             Err(e) => from_error(&e),
         }
     }
@@ -823,7 +850,8 @@ impl Core {
         if command.session != session {
             return RobotEvent::Controller { event };
         }
-        let Some(Waiting { module, request }) = self.shared.take_end(command.id) else {
+        let Some(Waiting { module, request }) = self.shared.take_end(command.session, command.id)
+        else {
             return RobotEvent::Controller { event };
         };
         match event {

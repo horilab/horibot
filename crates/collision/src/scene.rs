@@ -15,6 +15,10 @@
 //!   로봇 자신·책상·벽과는 `own`의 여유다.
 //! - 처음부터 여유 안인 짝: 길 동안 거리가 시작보다 줄지 않으면 받는다. 겹친 짝은 닿아도 되는 짝일 때만 받는다
 //!   (닿아도 되는 짝은 보지 않으므로, 겹친 채 시작하는 다른 짝은 막힌다).
+//! - 겹침(거리 0)은 여유와 상관없이 막힌다: 여유는 [`MIN_MARGIN_MM`] 아래로 두지 않고(여유 0을 준 물체도),
+//!   처음부터 여유 안인 짝의 여유는 시작 거리의 절반 아래로 두지 않는다.
+//! - 길의 걸음은 팔의 점과 붙인 물체의 점이 움직이는 거리의 상한으로 잰다 (붙인 물체는 팔 부품보다 멀리 나갈 수
+//!   있다).
 //!
 //! 장면 파일(JSON)은 설계 코드가 쓴다:
 //! `{"name": …, "objects": [{"name": …, "margin_mm": 5.0, "pieces": [[[x, y, z], …], …]}]}`.
@@ -237,6 +241,7 @@ impl Rules {
         by_name
             .or_else(by_group)
             .map_or(object.margin, |(_, margin)| *margin)
+            .max(MIN_MARGIN_MM)
     }
 
     fn touches(&self, arm: &ArmSide, object: &Object) -> bool {
@@ -303,6 +308,14 @@ enum Pair {
 
 /// 처음부터 여유 안인 짝의 시작 거리: 거리가 이만큼 줄면 막힌다 (자세 사이의 셈 흔들림) [mm]
 const START_SLIP_MM: f32 = 0.05;
+/// 여유의 바닥 [mm]: 여유를 0으로 준 짝도 겹치면(거리 0) 남는 거리가 0보다 작아 막힌다
+pub const MIN_MARGIN_MM: f32 = 0.05;
+
+/// 처음부터 여유 안인 짝의 여유: 시작 거리에서 셈 흔들림 몫을 뺀 것, 시작 거리의 절반 아래로는 두지 않는다 (시작
+/// 거리가 흔들림 몫보다 작아도 겹치면 막힌다).
+fn start_margin(first: f32) -> f32 {
+    (first - START_SLIP_MM).max(first * 0.5)
+}
 
 /// 자세 하나의 가장 빠듯한 짝.
 #[derive(Debug, Clone, Copy)]
@@ -364,12 +377,13 @@ impl SceneCheck<'_> {
         let mut corners = Vec::with_capacity(through.len() + 1);
         corners.push(*from);
         corners.extend_from_slice(through);
-        // 토막마다 팔의 점이 움직이는 거리의 상한 [mm]
+        // 토막마다 팔과 붙인 물체의 점이 움직이는 거리의 상한 [mm]
+        let reach = self.reach();
         let lengths: Vec<f64> = corners
             .windows(2)
             .map(|w| {
                 (0..6)
-                    .map(|k| f64::from(self.own.reach[k]) * (w[1][k] - w[0][k]).abs())
+                    .map(|k| f64::from(reach[k]) * (w[1][k] - w[0][k]).abs())
                     .sum()
             })
             .collect();
@@ -416,6 +430,24 @@ impl SceneCheck<'_> {
         Ok(self.report(samples, tightest))
     }
 
+    /// 관절이 1 rad 돌 때 팔의 점과 붙인 물체의 점이 움직이는 거리의 상한 [mm] (관절마다). 붙인 물체는 링크 6
+    /// 원점에서 가장 먼 꼭짓점의 거리로 넣는다.
+    fn reach(&self) -> [f32; 6] {
+        let radius = self
+            .scene
+            .attached
+            .iter()
+            .flat_map(|a| a.points.iter())
+            .map(|p| p.length())
+            .fold(0.0f32, f32::max);
+        self.own.reach_with_tool(radius)
+    }
+
+    /// 로봇 자신·책상·벽의 여유 ([`MIN_MARGIN_MM`]이 바닥).
+    fn own_margin(&self) -> f32 {
+        self.own.margin.max(MIN_MARGIN_MM)
+    }
+
     fn report(&self, samples: usize, tightest: Option<(Tight, f64, [f64; 6])>) -> PathReport {
         let (tight, at, q) = tightest.expect("한 자세는 봤다");
         PathReport {
@@ -430,7 +462,7 @@ impl SceneCheck<'_> {
     fn start_pairs(&self, q: &[f64; 6]) -> HashMap<Pair, f32> {
         let mut out = HashMap::new();
         let po = self.own.place(q);
-        let margin = self.own.margin;
+        let margin = self.own_margin();
         self.own.visit(&po, margin, |distance, contact| {
             if distance > 0.0 && distance < margin {
                 out.insert(Pair::Own(contact), distance);
@@ -454,11 +486,12 @@ impl SceneCheck<'_> {
     /// 가장 빠듯한 짝. 처음부터 여유 안인 짝(`start`)은 그 거리를 여유로 본다.
     fn evaluate(&self, q: &[f64; 6], window: f32, start: &HashMap<Pair, f32>) -> Tight {
         let own = self.own;
+        let own_margin = self.own_margin();
         let po = own.place(q);
         let mut best = Tight {
-            slack: window - own.margin,
+            slack: window - own_margin,
             distance: window,
-            margin: own.margin,
+            margin: own_margin,
             pair: None,
         };
         // 로봇 자신·책상·벽: 처음부터 여유 안인 짝은 아래에서 따로 본다
@@ -466,8 +499,8 @@ impl SceneCheck<'_> {
         own.visit(&po, window, |distance, contact| {
             let pair = Pair::Own(contact);
             if !start.contains_key(&pair) {
-                best.offer(pair, distance, own.margin);
-                limit = (best.slack + own.margin).min(window);
+                best.offer(pair, distance, own_margin);
+                limit = (best.slack + own_margin).min(window);
             }
             if distance <= 0.0 && !start.contains_key(&pair) {
                 Visit::Stop
@@ -492,7 +525,7 @@ impl SceneCheck<'_> {
         // 처음부터 여유 안인 짝: 거리가 시작보다 줄지 않아야 한다
         for (pair, first) in start {
             if let Some(distance) = self.pair_distance(*pair, &po, pg.as_ref()) {
-                best.offer(*pair, distance, first - START_SLIP_MM);
+                best.offer(*pair, distance, start_margin(*first));
             }
         }
         best
@@ -516,7 +549,8 @@ impl SceneCheck<'_> {
             for link in 1..LINKS {
                 let window = limit(slack, margin);
                 if window <= 0.0 {
-                    return;
+                    // 이 물체는 지금 가장 빠듯한 것보다 빠듯할 수 없다 (다음 물체와 붙인 물체는 본다)
+                    break;
                 }
                 if gap(&pg.link_boxes[link], &object.bounds) >= window {
                     continue;
@@ -569,7 +603,7 @@ impl SceneCheck<'_> {
                 }
             }
             // 로봇 자신 (링크 0 ~ 5, own 모형): 로봇의 여유
-            let margin = self.own.margin;
+            let margin = self.own_margin();
             for link in 0..6 {
                 let window = limit(slack, margin);
                 if window <= 0.0 || gap(&po.link_boxes[link], &own_bounds) >= window {
@@ -809,6 +843,15 @@ impl Model {
     /// 움직이는 거리로 재는 데 쓴다.
     pub fn reach(&self) -> [f32; 6] {
         self.reach
+    }
+
+    /// [`Model::reach`]에 도구에 붙인 물체를 넣은 것: 링크 6 원점에서 `radius` [mm] 안인 점이 관절마다 1 rad에
+    /// 움직이는 거리의 상한도 덮는다 (관절 원점에서 링크 6 원점까지 사이 관절 원점의 길이 합 + `radius`).
+    pub(crate) fn reach_with_tool(&self, radius: f32) -> [f32; 6] {
+        std::array::from_fn(|k| {
+            let chain: f32 = ((k + 1)..6).map(|m| self.origins[m].length()).sum();
+            self.reach[k].max(chain + radius)
+        })
     }
 }
 
@@ -1207,5 +1250,128 @@ mod tests {
         // 자세 하나(움직이지 않는 길)도 본다
         let still = probe.polyline(&Q0, &[]).unwrap();
         assert_eq!((still.samples, still.q), (1, Q0));
+    }
+
+    /// J2만 `d` rad 돌린 자세.
+    fn j2(d: f64) -> [f64; 6] {
+        let mut q = Q0;
+        q[1] += d;
+        q
+    }
+
+    /// 손이 그 블록에 다가가는 J2의 쪽(±1)과 1 rad에 줄어드는 거리 [mm].
+    fn approach(probe: &SceneCheck<'_>) -> (f64, f64) {
+        let distance = |q: &[f64; 6]| f64::from(probe.clearance(q, WINDOW_MM).distance);
+        let toward = if distance(&j2(1e-3)) < distance(&Q0) {
+            1.0
+        } else {
+            -1.0
+        };
+        let per_rad = (distance(&Q0) - distance(&j2(toward * 1e-3))) / 1e-3;
+        assert!(per_rad > 10.0, "{per_rad}");
+        (toward, per_rad)
+    }
+
+    /// 여유를 0으로 준 물체도 겹치면 막힌다 (여유의 바닥): 물체의 여유도, 이동의 여유 바꾸기도.
+    #[test]
+    fn an_overlap_is_blocked_even_with_a_zero_margin() {
+        let base = gripper_arm();
+        let own = base.with_fingers(Fingers::Swept).unwrap();
+        let grip = base.with_fingers(Fingers::At(0.0)).unwrap();
+        let none = Rules::default();
+        // 손(반 15 mm) 아래 2 mm에 블록
+        let block = box_at(&base, &Q0, [0.0, 0.0, -22.0], 5.0);
+        let mut zero = Scene::default();
+        zero.add_object("블록", Some("탑"), 0.0, &block).unwrap();
+        let probe = check(&own, &grip, &zero, &none);
+        let (toward, per_rad) = approach(&probe);
+        // 1 mm 파고드는 자세
+        let inside = j2(toward * 3.0 / per_rad);
+        let here = probe.clearance(&inside, WINDOW_MM);
+        assert!(here.distance == 0.0 && here.slack < 0.0, "{here:?}");
+        let blocked = probe.path(&Q0, &inside).unwrap_err();
+        assert_eq!(blocked.tightest.other, "블록");
+        // 여유 5 mm인 블록에 이 이동만 여유 0을 줘도 같다
+        let mut five = Scene::default();
+        five.add_object("블록", Some("탑"), 5.0, &block).unwrap();
+        let loose = Rules {
+            touch: Vec::new(),
+            margins: vec![("탑".to_owned(), 0.0)],
+        };
+        let probe = check(&own, &grip, &five, &loose);
+        assert!(probe.path(&Q0, &inside).is_err());
+        // 닿지 않는 길은 지난다 (여유 0이면 1 mm까지 다가가도 된다)
+        assert!(probe.path(&Q0, &j2(toward * 1.0 / per_rad)).is_ok());
+    }
+
+    /// 처음부터 셈 흔들림 몫(0.05 mm) 안에 있던 짝도 겹치는 길은 막힌다. 멀어지는 길은 지난다.
+    #[test]
+    fn a_pair_starting_within_the_slip_may_not_overlap() {
+        let base = gripper_arm();
+        let own = base.with_fingers(Fingers::Swept).unwrap();
+        let grip = base.with_fingers(Fingers::At(0.0)).unwrap();
+        let none = Rules::default();
+        // 손(반 15 mm) 아래 0.03 mm에 블록 (여유 5 mm)
+        let mut scene = Scene::default();
+        scene
+            .add_object(
+                "블록",
+                None,
+                5.0,
+                &box_at(&base, &Q0, [0.0, 0.0, -20.03], 5.0),
+            )
+            .unwrap();
+        let probe = check(&own, &grip, &scene, &none);
+        let first = probe.clearance(&Q0, WINDOW_MM).distance;
+        assert!(first > 0.0 && first < 0.05, "{first}");
+        let distance = |q: &[f64; 6]| f64::from(probe.clearance(q, WINDOW_MM).distance);
+        let toward = if distance(&j2(1e-3)) < distance(&Q0) {
+            1.0
+        } else {
+            -1.0
+        };
+        let blocked = probe.path(&Q0, &j2(toward * 0.02)).unwrap_err();
+        assert_eq!(blocked.tightest.other, "블록");
+        assert!(probe.path(&Q0, &j2(-toward * 0.02)).is_ok());
+    }
+
+    /// 붙인 물체가 손보다 멀리 나가면 길의 걸음 상한에 넣는다: 작은 관절 걸음에서 붙인 물체의 점이 움직인 거리 ≤
+    /// 걸음 상한 × |Δq|. 팔 부품만의 상한으로는 넘는다.
+    #[test]
+    fn the_step_bound_covers_an_attached_object_beyond_the_hand() {
+        let base = gripper_arm();
+        let own = base.with_fingers(Fingers::Swept).unwrap();
+        let grip = base.with_fingers(Fingers::At(0.0)).unwrap();
+        let none = Rules::default();
+        // 링크 6의 +x 300 mm에 붙인 막대 끝 (반 10 mm)
+        let far: Vec<Vec<[f64; 3]>> = vec![
+            cube([300.0, 0.0, 0.0], 10.0)
+                .iter()
+                .map(|p| [f64::from(p.x), f64::from(p.y), f64::from(p.z)])
+                .collect(),
+        ];
+        let mut scene = Scene::default();
+        scene.attach("긴 막대", None, 2.0, &far).unwrap();
+        let probe = check(&own, &grip, &scene, &none);
+        let reach = probe.reach();
+        let corner = [310.0, 10.0, 10.0];
+        let mut beyond_arm = false;
+        for k in 0..6 {
+            let mut q = Q0;
+            q[k] += 0.01;
+            let (a, b) = (at_link6(&base, &Q0, corner), at_link6(&base, &q, corner));
+            let moved = (0..3).map(|i| (b[i] - a[i]).powi(2)).sum::<f64>().sqrt();
+            assert!(
+                moved <= f64::from(reach[k]) * 0.01 + 1e-3,
+                "관절 {}: {moved} > {}",
+                k + 1,
+                f64::from(reach[k]) * 0.01
+            );
+            beyond_arm |= moved > f64::from(own.reach()[k]) * 0.01 + 1e-3;
+        }
+        assert!(beyond_arm, "팔 부품만의 상한으로는 붙인 물체를 덮지 못한다");
+        // 붙인 것이 없으면 팔의 상한 그대로다
+        let empty = Scene::default();
+        assert_eq!(check(&own, &grip, &empty, &none).reach(), own.reach());
     }
 }

@@ -9,6 +9,8 @@
   이벤트를 짝짓는다.
 - 조종권을 받으면 임대 신호를 따로 된 스레드가 `LEASE_PERIOD_MS`마다 낸다 (게임의 생각과 따로 돈다, 0050의 12).
   `close`는 신호를 멈추기만 하고 조종권을 돌려주지 않는다: 죽은 응용과 같아 로봇 모듈이 1초 뒤 팔을 세운다.
+  조종권을 받기 전에 판을 맞춘다 (`check`를 부르지 않았으면 `take_control`이 부른다).
+- 정지와 사람 확인은 버스가 밀려도 버리지 않고 낸다 (막힘 다루기 Block): 기본은 밀리면 버린다.
 """
 
 import threading
@@ -38,7 +40,13 @@ class Mismatch(RuntimeError):
 
 
 class Timeout(TimeoutError):
-    """기다리던 것이 상한 안에 오지 않았다."""
+    """기다리던 것이 상한 안에 오지 않았다. 명령의 답을 기다렸으면 `request_id`가 그 명령 번호다: 로봇 모듈이
+    그 뒤에 받았을 수 있어(이동이면 움직인다) `wait_done`으로 끝을 볼 수 있고, 같은 명령을 다시 보내면 두 번 갈
+    수 있다."""
+
+    def __init__(self, message: str, request_id: int | None = None) -> None:
+        super().__init__(message)
+        self.request_id = request_id
 
 
 class Refused(RuntimeError):
@@ -88,6 +96,7 @@ class Robot:
         self._next_id = 1
         self._seq: dict[str, int] = {}
         self._lease_stop: threading.Event | None = None
+        self._checked = False
         self._subscribers = [
             session.declare_subscriber(self.keys["events"], self._on_event),
             session.declare_subscriber(self.keys["state"], self._on_state),
@@ -151,6 +160,7 @@ class Robot:
                 f"로봇 모듈의 판이 다르다: API {info.api_version}, 정의 지문 {info.schema_hash} "
                 f"(이 패키지는 {bus.API_VERSION}, {bus.SCHEMA_HASH}). 같은 horibot 판을 쓴다"
             )
+        self._checked = True
         return info
 
     # 상태, 시각, 이벤트
@@ -230,11 +240,17 @@ class Robot:
             fields["body"] = body
         return cls.model_validate(fields)
 
-    def _put(self, name: str, cls: type[_M], body: object = None) -> None:
-        """흘림 키로 낸다."""
+    def _put(self, name: str, cls: type[_M], body: object = None, *, block: bool = False) -> None:
+        """흘림 키로 낸다. `block`이면 버스가 밀려도 버리지 않는다 (정지, 사람 확인)."""
         key = self.keys[name]
         message = self._envelope(cls, key, body)
-        self._session.put(key, message.model_dump_json(by_alias=True, exclude_none=True))
+        payload = message.model_dump_json(by_alias=True, exclude_none=True)
+        if block:
+            self._session.put(
+                key, payload, congestion_control=zenoh.CongestionControl.BLOCK, express=True
+            )
+        else:
+            self._session.put(key, payload)
 
     def request(
         self,
@@ -257,7 +273,9 @@ class Robot:
             answer = _read(reply.ok)
             if isinstance(answer, bus.BusReplyMsg) and answer.id == request_id:
                 return request_id, answer.body
-        raise Timeout(f"{topic}: 로봇 모듈이 {timeout} s 안에 답하지 않았다")
+        raise Timeout(
+            f"{topic}: 로봇 모듈이 {timeout} s 안에 명령 {request_id}에 답하지 않았다", request_id
+        )
 
     def command(
         self,
@@ -276,14 +294,20 @@ class Robot:
     # 조종권과 임대 (0050의 12)
 
     def take_control(self, app: str) -> None:
-        """조종권을 받고 임대 신호를 내기 시작한다. `app`은 응용 자세의 이름 공간이다."""
+        """조종권을 받고 임대 신호를 내기 시작한다. `app`은 응용 자세의 이름 공간이다. 판을 아직 맞추지 않았으면
+        먼저 맞춘다 (다르면 `Mismatch`: 다른 판의 메시지는 읽지 못해 끝 이벤트를 기다리다 시간을 넘긴다)."""
+        if not self._checked:
+            self.check()
         self.command(bus.TakeControlMsg, bus.TakeControl(app=app))
         self._start_lease()
 
     def release_control(self) -> None:
-        """조종권을 돌려주고 임대 신호를 멈춘다."""
-        self._stop_lease()
-        self.command(bus.ReleaseControlMsg)
+        """조종권을 돌려주고 임대 신호를 멈춘다. 신호는 답을 받은 뒤에 멈춘다: 먼저 멈추면 로봇 모듈의 줄이 바쁠 때
+        임대가 끊긴 것으로 보고 팔을 세운다."""
+        try:
+            self.command(bus.ReleaseControlMsg)
+        finally:
+            self._stop_lease()
 
     def _start_lease(self) -> None:
         if self._lease_stop is not None:
@@ -313,12 +337,14 @@ class Robot:
     def stop(self, *, cell: bool = False) -> None:
         """정지 키 (누구나): 로봇 모듈이 잠금을 걸고 팔을 세운다. 조종권이 풀린다. `cell`이면 셀의 모든 로봇."""
         self._stop_lease()
-        self._put("cell_stop" if cell else "stop", bus.StopMsg)
+        self._put("cell_stop" if cell else "stop", bus.StopMsg, block=True)
 
     def confirm(self, by: str, *, cell: bool = False) -> None:
         """사람 확인 키: 사람이 누른 것만 넘긴다 (라우터의 접근 규칙으로 백엔드만 낸다). 컨트롤러는 잠금이 걸린 지
         1초가 지났고 팔이 서 있을 때만 푼다."""
-        self._put("cell_confirm" if cell else "confirm", bus.ConfirmMsg, bus.Confirm(by=by))
+        self._put(
+            "cell_confirm" if cell else "confirm", bus.ConfirmMsg, bus.Confirm(by=by), block=True
+        )
 
     def lock(self, reason: str) -> None:
         """사람 확인 잠금을 건다 (조종권 없이): 사람 쪽 신호로만 풀린다."""
