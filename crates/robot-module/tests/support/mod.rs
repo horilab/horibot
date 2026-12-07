@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use horibot_controller::collision::{self, Fingers};
 use horibot_controller::installation::Installation;
-use horibot_controller::service::{Config, Service, UpkeepSetup};
+use horibot_controller::service::{Config, Pace, Service, UpkeepSetup};
 use horibot_controller::settings::{JOINT_NAMES, Settings};
 use horibot_controller::tls;
 use horibot_controller::upkeep::Probes;
@@ -161,6 +161,7 @@ impl Rig {
             sim: true,
             auto: true,
             realtime: false,
+            pace: Pace::Fast,
             gamepad: false,
             listener,
             period: PERIOD,

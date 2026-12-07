@@ -79,6 +79,20 @@ pub const STOP_LIMIT: Duration = Duration::from_secs(170);
 /// systemd에 알릴 것이 바뀌었는지 들여다보는 간격
 const NOTIFY_POLL: Duration = Duration::from_millis(200);
 
+/// 실행 루프의 박자. 실물은 늘 [`Pace::Real`]이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pace {
+    /// 박자마다 벽시계로 한 주기를 채운다
+    #[default]
+    Real,
+    /// 팔이 일하는 동안(움직임, 그리퍼, 조그, 일어나기, 쉬러 가기)은 벽시계를 기다리지 않는다. 시뮬레이션 서버는 동기
+    /// 읽기마다 한 주기만 가므로(0033) 시뮬레이션 시각은 그대로 가고 기다림만 빠진다. 동작 층의 시각은 박자 수 ×
+    /// 주기다. 한가하면 지금처럼 한 주기를 잔다: 손님(시험 스크립트, 로봇 모듈)은 벽시계로 산다. 사람 없는
+    /// 시뮬레이션(`serve --sim --auto`)에서만 받는다: 수동 모드의 허용 신호는 벽시계로 와서, 빠른 박자에서는 끊긴
+    /// 것으로 보인다
+    Fast,
+}
+
 /// 서비스를 띄울 때 넘기는 것.
 pub struct Config<B> {
     /// 서보 버스 (실물이나 시뮬레이션)
@@ -96,6 +110,8 @@ pub struct Config<B> {
     pub auto: bool,
     /// 실행 루프를 실시간 스레드로 돌린다 (리눅스, 실물)
     pub realtime: bool,
+    /// 실행 루프의 박자 ([`Pace`]: 빠른 박자는 사람 없는 시뮬레이션에서만)
+    pub pace: Pace,
     /// 게임패드를 찾는다 (리눅스)
     pub gamepad: bool,
     /// API 서버의 소켓 (부르는 쪽이 묶는다: 시험은 포트 0)
@@ -216,6 +232,7 @@ impl Service {
             sim,
             auto,
             realtime,
+            pace,
             gamepad,
             listener,
             period,
@@ -227,6 +244,13 @@ impl Service {
             https,
             poses,
         } = config;
+        if pace == Pace::Fast && !(sim && auto) {
+            return Err(
+                "빠른 박자는 사람 없는 시뮬레이션(serve --sim --auto)에서만 쓴다: 수동 모드의 허용 신호는 \
+                 벽시계로 온다"
+                    .to_owned(),
+            );
+        }
         let address = listener
             .local_addr()
             .map_err(|e| format!("API 서버의 주소를 읽지 못했다: {e}"))?;
@@ -353,6 +377,7 @@ impl Service {
                     pulse: loop_pulse,
                     period,
                     realtime,
+                    pace,
                 };
                 run_loop(bus, job, &loop_quit, &ready_tx)
             })
@@ -1021,6 +1046,7 @@ struct LoopJob {
     period: Duration,
     /// 실행 루프를 실시간 스레드로 돌린다
     realtime: bool,
+    pace: Pace,
 }
 
 /// 실행 루프 스레드: 실시간 설정을 걸고, 동작 층을 만들고(서보를 연다), 준비됐다고 알린 뒤 박자를 돌린다.
@@ -1042,6 +1068,7 @@ fn run_loop<B: ServoBus>(
         pulse,
         period,
         realtime,
+        pace,
     } = job;
     let thread = if realtime {
         match system::make_loop_thread() {
@@ -1064,6 +1091,7 @@ fn run_loop<B: ServoBus>(
         &pulse,
         quit,
         period,
+        pace,
     ))
 }
 
@@ -1189,6 +1217,8 @@ impl LoopRecord<'_> {
 }
 
 /// 박자를 돌린다. 박자는 정한 시각까지 자는 방식이라 늦게 깬 만큼이 다음 박자로 쌓이지 않는다 (실행 명령과 같다).
+/// 빠른 박자([`Pace::Fast`])는 팔이 일하는 동안 자지 않고, 동작 층의 시각을 박자 수 × 주기로 준다.
+#[allow(clippy::too_many_arguments)]
 fn drive<B: ServoBus>(
     mut arm: Arm<B>,
     side: &LoopSide,
@@ -1197,8 +1227,10 @@ fn drive<B: ServoBus>(
     pulse: &Pulse,
     quit: &AtomicBool,
     period: Duration,
+    pace: Pace,
 ) -> Ended {
     let period_ns = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX);
+    let period_s = period.as_secs_f64();
     let start = rt::now_ns();
     let mut next = start;
     let mut last = start;
@@ -1212,15 +1244,26 @@ fn drive<B: ServoBus>(
         segment: None,
     });
     loop {
-        next += period_ns;
-        if rt::now_ns() > next + CATCH_UP_LIMIT_NS {
-            next = rt::now_ns(); // 많이 밀렸으면 따라잡으려 서두르지 않는다
+        if pace == Pace::Fast && arm.activity() != Activity::Idle {
+            // 일하는 동안은 자지 않는다. 한가해지면 지금부터 한 주기를 잔다 (앞서간 만큼 자지 않게)
+            next = rt::now_ns();
+        } else {
+            next += period_ns;
+            if rt::now_ns() > next + CATCH_UP_LIMIT_NS {
+                next = rt::now_ns(); // 많이 밀렸으면 따라잡으려 서두르지 않는다
+            }
+            rt::sleep_until_ns(next);
         }
-        rt::sleep_until_ns(next);
         let woke = rt::now_ns();
-        let dt = ((woke - last) as f64 / 1e9).max(1e-4);
+        let (now, dt) = match pace {
+            Pace::Real => (
+                (woke - start) as f64 / 1e9,
+                ((woke - last) as f64 / 1e9).max(1e-4),
+            ),
+            // 시뮬레이션은 박자마다 한 주기를 간다: 동작 층의 시각도 그렇게 간다
+            Pace::Fast => ((ticks + 1) as f64 * period_s, period_s),
+        };
         last = woke;
-        let now = (woke - start) as f64 / 1e9;
         // 까닭의 때는 메시지와 같은 시계다 (시뮬레이션은 지난 박자의 시뮬레이션 시각)
         let clock_ns = arm
             .sim_time()

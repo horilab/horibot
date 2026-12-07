@@ -686,9 +686,35 @@ fn the_first_power_scripts_run_to_the_end_on_the_simulation() {
     run_to_the_end(first_power(), false);
 }
 
+/// 순서를 이름 차례로 늘어놓고 `parts`개마다 하나씩 고른 묶음 `part`: 긴 순서 폴더를 시험 여럿으로 나눠 나란히
+/// 돌린다 (한 시험이 폴더를 차례로 돌면 그 시험 하나가 nextest 전체 시간을 잡았다: 조율 142 s, 2026-12-08).
+fn share(scripts: Vec<(String, String)>, part: usize, parts: usize) -> Vec<(String, String)> {
+    scripts
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i % parts == part)
+        .map(|(_, script)| script)
+        .collect()
+}
+
 #[test]
-fn the_tuning_scripts_run_to_the_end_on_the_simulation() {
-    run_to_the_end(tuning(), true);
+fn the_tuning_scripts_run_to_the_end_on_the_simulation_part_1() {
+    run_to_the_end(share(tuning(), 0, 4), true);
+}
+
+#[test]
+fn the_tuning_scripts_run_to_the_end_on_the_simulation_part_2() {
+    run_to_the_end(share(tuning(), 1, 4), true);
+}
+
+#[test]
+fn the_tuning_scripts_run_to_the_end_on_the_simulation_part_3() {
+    run_to_the_end(share(tuning(), 2, 4), true);
+}
+
+#[test]
+fn the_tuning_scripts_run_to_the_end_on_the_simulation_part_4() {
+    run_to_the_end(share(tuning(), 3, 4), true);
 }
 
 #[test]
@@ -697,8 +723,13 @@ fn the_precision_script_runs_to_the_end_on_the_simulation() {
 }
 
 #[test]
-fn the_calibration_script_runs_to_the_end_on_the_simulation() {
-    run_to_the_end(calibration(), true);
+fn the_calibration_script_runs_to_the_end_on_the_simulation_part_1() {
+    run_to_the_end(share(calibration(), 0, 2), true);
+}
+
+#[test]
+fn the_calibration_script_runs_to_the_end_on_the_simulation_part_2() {
+    run_to_the_end(share(calibration(), 1, 2), true);
 }
 
 /// 어깨 버티기 도중 J2가 온도 알림 기준에 닿으면, 더 힘든 자세로 가지 않고 홈 자세로 돌아가 짐을 빼고 쉬는 자세에서

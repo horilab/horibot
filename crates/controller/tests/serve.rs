@@ -29,7 +29,7 @@ use horibot_controller::collision::{self, Fingers};
 use horibot_controller::installation::Installation;
 use horibot_controller::recorder;
 use horibot_controller::service::{
-    CAMERA_OFF_LIMIT, Config, PowerOff, RecordsSetup, Service, UPLOAD_LIMIT, UpkeepSetup,
+    CAMERA_OFF_LIMIT, Config, Pace, PowerOff, RecordsSetup, Service, UPLOAD_LIMIT, UpkeepSetup,
 };
 use horibot_controller::settings::{JOINT_NAMES, Settings};
 use horibot_controller::tls;
@@ -187,6 +187,7 @@ fn the_service_runs_a_day_on_the_simulation() {
         sim: true,
         auto: false,
         realtime: false,
+        pace: Pace::Real,
         gamepad: false,
         listener: TcpListener::bind("127.0.0.1:0").unwrap(),
         period: PERIOD,

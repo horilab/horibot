@@ -50,7 +50,7 @@ use horibot_controller::runloop::{Mode, RunLoop};
 use horibot_controller::runner::{Runner, Script, Status, Step};
 use horibot_controller::server;
 use horibot_controller::service::{
-    CameraPowerOff, Config, PowerOff, RecordsSetup, Service, UpkeepSetup,
+    CameraPowerOff, Config, Pace, PowerOff, RecordsSetup, Service, UpkeepSetup,
 };
 use horibot_controller::settings::{Direction, GRIPPER_NAME, JOINT_NAMES, Joint, Settings};
 use horibot_controller::system::{self, CameraPi, Environment, LoopStats, LoopThread};
@@ -136,6 +136,8 @@ const USAGE: &str = "\
   --listen <주소>     API 서버의 주소 (serve, 기본 127.0.0.1:5700. 집 랜의 다른 컴퓨터가 붙으려면 0.0.0.0:5700.
                       컨트롤러 파이의 유닛은 [::]:5700: 리눅스에서는 IPv6와 IPv4를 같이 듣는다)
   --auto              자동 모드로 시작한다 (serve --sim에서만: 사람이 없는 판)
+  --pace <real|fast>  실행 루프의 박자 (serve --sim --auto에서만 fast: 팔이 일하는 동안 벽시계를 기다리지 않는다.
+                      시험과 리허설용. 기본 real)
   --pendant <폴더>    펜던트 화면 파일을 이 폴더에서 낸다 (serve. 기본은 실행 파일 옆의 pendant/가 있으면 그것.
                       PC에서는 pendant/app/dist: `corepack pnpm build`로 만든다, 0048의 9)
   --https <주소>      API와 펜던트 화면을 이 주소에서 HTTPS로도 낸다 (serve, --tls와 같이. 컨트롤러 파이의 유닛은
@@ -225,6 +227,8 @@ struct Options {
     listen: Option<SocketAddr>,
     /// 자동 모드로 시작한다 (serve --sim)
     auto: bool,
+    /// 실행 루프의 박자 (serve --sim --auto만 빠른 박자)
+    pace: Pace,
     /// 펜던트 화면 파일의 폴더 (serve)
     pendant: Option<PathBuf>,
     /// HTTPS의 주소 (serve)
@@ -314,6 +318,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         script: None,
         out: None,
         sim: None,
+        pace: Pace::Real,
         no_realtime: false,
         no_collision: false,
         hold_max: None,
@@ -406,6 +411,17 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                 options.out = Some(PathBuf::from(args.next().ok_or("--out 뒤에 파일이 없다")?))
             }
             "--sim" => options.sim = Some(args.next().ok_or("--sim 뒤에 주소가 없다")?),
+            "--pace" => {
+                options.pace = match args
+                    .next()
+                    .ok_or("--pace 뒤에 real이나 fast가 없다")?
+                    .as_str()
+                {
+                    "real" => Pace::Real,
+                    "fast" => Pace::Fast,
+                    other => return Err(format!("--pace는 real이나 fast다: {other}")),
+                }
+            }
             "--no-realtime" => options.no_realtime = true,
             "--no-collision" => options.no_collision = true,
             "--no-gamepad" => options.no_gamepad = true,
@@ -566,6 +582,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     if options.auto && (options.command != Command::Serve || options.sim.is_none()) {
         return Err(
             "--auto는 serve --sim에서만 쓴다 (실물은 수동 모드로 켜고 사람이 바꾼다, 0047의 3)"
+                .to_owned(),
+        );
+    }
+    if options.pace == Pace::Fast && !(options.command == Command::Serve && options.auto) {
+        return Err(
+            "--pace fast는 serve --sim --auto에서만 쓴다 (수동 모드의 허용 신호는 벽시계로 온다)"
                 .to_owned(),
         );
     }
@@ -1634,6 +1656,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 sim: true,
                 auto: options.auto,
                 realtime: off.is_none(),
+                pace: options.pace,
                 gamepad,
                 listener,
                 period: LOOP_PERIOD,
@@ -1680,6 +1703,7 @@ fn serve(options: &Options) -> Result<(), String> {
                 sim: false,
                 auto: false,
                 realtime: off.is_none(),
+                pace: Pace::Real,
                 gamepad,
                 listener,
                 period: LOOP_PERIOD,
