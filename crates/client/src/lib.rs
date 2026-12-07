@@ -310,7 +310,18 @@ impl Robot {
 
     /// 명령에 번호를 매겨 보내고 답을 기다린다: (번호, 답). 받지 않은 답도 그대로 돌려준다.
     pub async fn request(&self, command: ToController) -> Result<(u64, Reply), Error> {
+        self.request_noted(command, |_| {}).await
+    }
+
+    /// [`Robot::request`]처럼 보내되, 매긴 번호를 보내기 바로 전에 `note`에 알린다: 끝 이벤트를 받을 짝을 답보다
+    /// 먼저 넣는다 (움직이지 않는 이동은 끝 이벤트가 답보다 먼저 온다).
+    pub async fn request_noted(
+        &self,
+        command: ToController,
+        note: impl FnOnce(u64) + Send,
+    ) -> Result<(u64, Reply), Error> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        note(id);
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(id, tx);
         if self

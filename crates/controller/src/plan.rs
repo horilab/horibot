@@ -2,7 +2,7 @@
 //! 이동. 궤적은 모두 저크를 제한하고(관절 이동은 rsruckig, 직선 이동은 [`crate::timing`]), 실행 루프의 박자마다
 //! 점 하나다. 실행 루프가 실행 전에 한계를 다시 본다 (0009).
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
@@ -264,36 +264,15 @@ impl Planner {
     }
 }
 
-/// IK의 해 가운데 관절 한계 안이고 지금 관절 각에 가장 가까운 해. 한계가 ±π를 넘는 관절은 2π 차이 나는 각도
-/// 본다 (예: J4의 80°~235°에서 -160°는 200°다).
+/// IK의 해 가운데 관절 한계 안이고 지금 관절 각에 가장 가까운 해 ([`Kinematics::closest_solution`]: 로봇 모듈의 길
+/// 물음과 같이 쓰려고 기구학 크레이트에 둔다).
 pub fn closest_solution(
     kinematics: &Kinematics,
     target: &Pose,
     current: &[f64; 6],
     limits: &[(f64, f64); 6],
 ) -> Option<[f64; 6]> {
-    let distance = |q: &[f64; 6]| {
-        q.iter()
-            .zip(current)
-            .map(|(a, b)| (a - b).powi(2))
-            .sum::<f64>()
-    };
-    kinematics
-        .inverse(target)
-        .into_iter()
-        .filter_map(|solution| {
-            let mut chosen = [0.0; 6];
-            for i in 0..6 {
-                let (low, high) = limits[i];
-                chosen[i] = [-TAU, 0.0, TAU]
-                    .map(|turn| solution[i] + turn)
-                    .into_iter()
-                    .filter(|angle| (low..=high).contains(angle))
-                    .min_by(|a, b| (a - current[i]).abs().total_cmp(&(b - current[i]).abs()))?;
-            }
-            Some(chosen)
-        })
-        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    kinematics.closest_solution(target, current, limits)
 }
 
 /// 자세로 가기: 지금 관절 각에서 IK의 가장 가까운 해(관절 한계 안)까지 관절 이동한다.

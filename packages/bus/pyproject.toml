@@ -1,10 +1,12 @@
 [project]
 name = "horibot-bus"
 version = "0.1.0"
-description = "버스 패키지: horibot 메시지의 Python 타입 (crates/api에서 뽑는다). Zenoh 키와 로봇 도우미는 로봇 모듈을 만들 때 더한다 (docs/decisions/0046-software-foundation.md)"
+description = "버스 패키지: horibot 메시지의 Python 타입 (crates/api에서 뽑는다)과, 응용이 버스(Zenoh)로 로봇 모듈과 말하는 도우미 (docs/decisions/0046-software-foundation.md, 0050-application-path.md)"
 # 응용 레포가 받아 쓴다 (0046). 뽑은 타입이 3.12 문법(type 문)을 쓴다.
 requires-python = ">=3.12,<3.15"
 dependencies = [
+    # 버스 (0046의 7): 로봇 모듈(Rust zenoh)과 jenga와 같은 판
+    "eclipse-zenoh==1.10.2",
     "pydantic>=2.14",
 ]
 

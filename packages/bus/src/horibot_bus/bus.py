@@ -3494,9 +3494,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.16"
+API_VERSION = "0.17"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "dffd9d81"
+SCHEMA_HASH = "a63a11bf"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

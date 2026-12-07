@@ -1,6 +1,6 @@
 [package]
 name = "horibot-robot-module"
-description = "로봇 모듈 (docs/decisions/0046-software-foundation.md): 지금은 장면(바깥 물체)과 길 찾기, 순서 파일의 길을 PC에서 찾고 검사하는 명령"
+description = "로봇 모듈 (docs/decisions/0046-software-foundation.md, 0050-application-path.md): 버스(Zenoh)의 다리와, 장면(바깥 물체)과 길 찾기, 순서 파일의 길을 PC에서 찾고 검사하는 명령"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,14 +8,23 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+horibot-api = { version = "0.1.0", path = "../api" }
+horibot-client = { version = "0.1.0", path = "../client" }
 horibot-collision = { version = "0.1.0", path = "../collision" }
 horibot-kinematics = { version = "0.1.0", path = "../kinematics" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# 실행기: 버스의 다리 (컨트롤러 클라이언트와 같다)
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
+# 버스 (0046의 7, 0050): jenga의 eclipse-zenoh와 같은 판. 라우터에 TCP로 붙고, 사용자 이름은 라우터의 접근 규칙에 쓴다
+zenoh = { version = "=1.10.2", default-features = false, features = ["transport_tcp", "auth_usrpwd"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+# 버스 통합 시험(tests/bus.rs)이 컨트롤러 서비스를 프로세스 안에 시뮬레이션 서보로 띄운다 (tests/serve.rs와 같은 꼴)
+horibot-controller = { version = "0.1.0", path = "../controller" }
+horibot-servo = { version = "0.1.0", path = "../servo" }
 # 시험에서 볼록 조각의 꼭짓점을 만든다 (부딪힘 검사와 같은 판)
 parry3d = "0.28.0"

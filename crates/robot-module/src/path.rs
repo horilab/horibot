@@ -10,19 +10,25 @@
 //! 관절 공간의 거리는 팔이 움직이는 거리로 잰다: 관절마다 1 rad 돌 때 팔의 점이 움직이는 거리의 상한(검사의
 //! `reach`)을 곱해 더한다 [mm]. 어깨 쪽 관절이 같은 각에 더 멀리 움직이는 것을 따른다.
 //!
-//! 길의 검사는 부딪힘 검사의 곧은 길 검사([`Model::check_path`])다: 남는 거리만큼 건너뛰며 길 위의 모든 자세가
-//! 여유를 지키는지 본다.
+//! 길의 검사는 부딪힘 검사의 장면 검사([`SceneCheck`])다: 남는 거리만큼 건너뛰며 길 위의 모든 자세가 여유를
+//! 지키는지 본다. 로봇 자신·책상·벽은 `own` 모형(계획 여유를 더한 쓸고 간 손가락)으로, 장면의 물체는 `grip`
+//! 모형(그 길의 손가락 폭)으로 본다. 찾은 길은 처음부터 끝까지 한 번에 다시 본다: 처음부터 여유 안인 짝은 길의
+//! 시작에서 한 번만 정한다 ([`SceneCheck::polyline`]). 그래서 시작 자세는 여유 안이어도(겹치지만 않으면) 빠져나가는
+//! 길을 찾고, 끝 자세는 모든 여유를 지켜야 한다.
 //!
 //! 쉬는 자세에서 떠나고 쉬는 자세로 오는 길은 늘 쉬는 자세 위를 거친다: 그 사이는 J2만 움직이는 곧은 길이다
 //! (docs/decisions/0037). 부딪힘 검사는 받침에 앉는 짝을 그 길 둘레(관절마다 2°)에서 보지 않아서, 그 둘레 안에서
 //! 옆으로 가는 길은 받침을 누르거나 긁을 수 있다. 그래서 그 밖의 길은 받침에 앉는 짝도 늘 보는 모형으로 찾는다.
 //!
 //! 계획 여유: 길은 로봇 자신·책상·벽에서 컨트롤러의 여유(로봇 설정의 margin_mm)에 [`EXTRA_MARGIN_MM`]을 더한 만큼
-//! 떨어지게 찾는다. 받는 쪽([`Planner::new`]에 주는 모형)이 [`Model::with_margin`]으로 더한다. 컨트롤러의 여유만큼만
-//! 떨어진 길은 실행에서 팔이 계획한 길을 조금만 벗어나도 그 여유 안으로 든다 (2026-12-02 캘리브레이션 길에서 남는
-//! 거리 0.5 mm인 길이 나왔다). 장면의 물체는 물체마다 여유(계획용, 정밀도 재기와 캘리브레이션은 5 mm)를 그대로 쓴다.
+//! 떨어지게 찾는다. 받는 쪽([`Planner::new`]에 주는 `own` 모형)이 [`Model::with_margin`]으로 더한다. 컨트롤러의
+//! 여유만큼만 떨어진 길은 실행에서 팔이 계획한 길을 조금만 벗어나도 그 여유 안으로 든다 (2026-12-02 캘리브레이션
+//! 길에서 남는 거리 0.5 mm인 길이 나왔다). 장면의 물체는 물체마다 여유(계획용, 정밀도 재기와 캘리브레이션은 5 mm)를
+//! 그대로 쓴다.
 
-use horibot_collision::{Clearance, Model, Scene};
+#[cfg(doc)]
+use horibot_collision::Scene;
+use horibot_collision::{Clearance, Model, PathReport, SceneCheck, WINDOW_MM};
 
 /// 계획 여유 [mm]: 길 찾기가 로봇 자신·책상·벽 짝의 여유(컨트롤러의 여유)에 더한다. 가정: 장면 물체의 여유(5 mm)와
 /// 같은 거리가 되게 잡았다. 실행 기록의 뒤처짐(관절마다 다르게 늦는 만큼 길에서 벗어난다)으로 다시 정한다
@@ -48,6 +54,31 @@ pub struct Plan {
     pub tightest: Clearance,
     /// 찾는 동안 만든 자세 수 (곧은 길이면 0)
     pub nodes: usize,
+}
+
+/// 길을 찾지 못했다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoPath {
+    /// 사람이 읽는 까닭
+    pub detail: String,
+    /// 막힌 곳: 막힌 시작·끝 자세, 또는 곧은 길이 막힌 자리 (관절 한계 밖이면 없다)
+    pub blocked: Option<Box<PathReport>>,
+}
+
+impl NoPath {
+    fn new(detail: String, blocked: Option<Box<PathReport>>) -> Self {
+        Self { detail, blocked }
+    }
+}
+
+/// 자세 하나가 막혔다: 그 자세의 결과 (길의 몫 `at`).
+fn pose_report(q: &[f64; 6], clearance: Clearance, at: f64) -> Box<PathReport> {
+    Box::new(PathReport {
+        samples: 1,
+        tightest: clearance,
+        at,
+        q: *q,
+    })
 }
 
 /// 씨앗을 정한 마구 수열 (SplitMix64).
@@ -80,10 +111,10 @@ impl Rng {
 
 /// 길 찾기.
 pub struct Planner<'a> {
-    model: &'a Model,
-    /// 받침에 앉는 짝도 늘 보는 모형: 앉고 떠나는 길 밖의 길을 찾고 줄일 때 쓴다
+    /// 길을 볼 것: `own`은 계획 여유를 더한 모형이다
+    check: SceneCheck<'a>,
+    /// 받침에 앉는 짝도 늘 보는 `own`: 앉고 떠나는 길 밖의 길을 찾고 줄일 때 쓴다
     strict: Model,
-    scene: &'a Scene,
     /// 관절마다 [아래, 위] [rad]
     limits: [[f64; 2]; 6],
     /// 관절마다 1 rad가 팔에서 움직이는 거리 [mm]
@@ -127,15 +158,23 @@ enum Extend {
 }
 
 impl<'a> Planner<'a> {
-    pub fn new(model: &'a Model, scene: &'a Scene, limits: [[f64; 2]; 6], seed: u64) -> Self {
-        let reach = model.reach();
+    /// `check.own`은 계획 여유를 더한 모형이다 (모듈 설명).
+    pub fn new(check: SceneCheck<'a>, limits: [[f64; 2]; 6], seed: u64) -> Self {
+        let reach = check.own.reach();
         Self {
-            model,
-            strict: model.without_rest_contact(),
-            scene,
+            strict: check.own.without_rest_contact(),
+            check,
             limits,
             weights: reach.map(f64::from),
             rng: Rng::new(seed),
+        }
+    }
+
+    /// 받침에 앉는 짝도 보는 검사.
+    fn strict(&self) -> SceneCheck<'_> {
+        SceneCheck {
+            own: &self.strict,
+            ..self.check
         }
     }
 
@@ -146,7 +185,7 @@ impl<'a> Planner<'a> {
 
     /// 곧은 길이 지나가는가 (받침에 앉는 짝도 본다).
     fn free(&self, a: &[f64; 6], b: &[f64; 6]) -> bool {
-        self.strict.check_path(a, b, self.scene).is_ok()
+        self.strict().path(a, b).is_ok()
     }
 
     fn within_limits(&self, q: &[f64; 6]) -> bool {
@@ -160,55 +199,40 @@ impl<'a> Planner<'a> {
         std::array::from_fn(|k| limits[k][0] + (limits[k][1] - limits[k][0]) * self.rng.unit())
     }
 
-    /// 길의 모든 곧은 토막을 검사해 가장 빠듯한 것을 낸다. 막힌 토막이 있으면 그 결과를 `Err`로.
-    pub fn check(&self, waypoints: &[[f64; 6]]) -> Result<Clearance, Clearance> {
-        let mut tightest: Option<Clearance> = None;
-        for pair in waypoints.windows(2) {
-            match self.model.check_path(&pair[0], &pair[1], self.scene) {
-                Ok(report) => {
-                    if tightest
-                        .as_ref()
-                        .is_none_or(|t| report.tightest.slack < t.slack)
-                    {
-                        tightest = Some(report.tightest);
-                    }
-                }
-                Err(report) => return Err(report.tightest),
-            }
-        }
-        match tightest {
-            Some(t) => Ok(t),
-            None => {
-                let q = waypoints.first().copied().unwrap_or([0.0; 6]);
-                let here = self
-                    .model
-                    .clearance(&q, self.scene, horibot_collision::WINDOW_MM);
-                if here.slack < 0.0 {
-                    Err(here)
-                } else {
-                    Ok(here)
-                }
-            }
-        }
+    /// 길(경유 자세를 곧게 이은 것, 하나 이상)을 처음부터 끝까지 한 번에 본다: 처음부터 여유 안인 짝은 첫 자세에서
+    /// 한 번만 정한다. 막히면 그 자리의 결과를 `Err`로.
+    pub fn check(&self, waypoints: &[[f64; 6]]) -> Result<PathReport, Box<PathReport>> {
+        let (first, rest) = waypoints
+            .split_first()
+            .expect("검사할 길에는 자세가 하나 이상 있다");
+        self.check.polyline(first, rest)
     }
 
-    /// `from`에서 `to`까지 길을 찾는다. 쉬는 자세 둘레(앉고 떠나는 길 위)의 끝은 쉬는 자세 위를 거친다.
-    pub fn plan(&mut self, from: [f64; 6], to: [f64; 6]) -> Result<Plan, String> {
+    /// `from`에서 `to`까지 길을 찾는다. 쉬는 자세 둘레(앉고 떠나는 길 위)의 끝은 쉬는 자세 위를 거친다. 시작은 여유
+    /// 안이어도 겹치지만 않으면 되고, 끝은 모든 여유를 지켜야 한다.
+    pub fn plan(&mut self, from: [f64; 6], to: [f64; 6]) -> Result<Plan, NoPath> {
         for (name, q) in [("시작", &from), ("끝", &to)] {
             if !self.within_limits(q) {
-                return Err(format!("{name} 자세가 관절 한계 밖이다"));
-            }
-            let here = self
-                .model
-                .clearance(q, self.scene, horibot_collision::WINDOW_MM);
-            if here.slack < 0.0 {
-                return Err(format!(
-                    "{name} 자세가 막혔다: {} (여유를 {:.1} mm 넘었다)",
-                    here.what, -here.slack
-                ));
+                return Err(NoPath::new(format!("{name} 자세가 관절 한계 밖이다"), None));
             }
         }
-        let model = self.model;
+        if let Err(report) = self.check.polyline(&from, &[]) {
+            return Err(NoPath::new(
+                format!("시작 자세가 막혔다: {} (겹쳤다)", report.tightest.what),
+                Some(report),
+            ));
+        }
+        let here = self.check.clearance(&to, WINDOW_MM);
+        if here.slack < 0.0 {
+            return Err(NoPath::new(
+                format!(
+                    "끝 자세가 막혔다: {} (여유를 {:.1} mm 넘었다)",
+                    here.what, -here.slack
+                ),
+                Some(pose_report(&to, here, 1.0)),
+            ));
+        }
+        let model = self.check.own;
         let above = model.rest_path().map(|(_, above)| above);
         let via_above = |q: [f64; 6]| match above {
             Some(above) if model.on_rest_path(&q) => above,
@@ -217,22 +241,46 @@ impl<'a> Planner<'a> {
         let (start, end) = (via_above(from), via_above(to));
         let (middle, nodes) = if start == end {
             (vec![start], 0)
-        } else if self.free(&start, &end) {
-            (vec![start, end], 0)
         } else {
-            for (name, q) in [("시작", &start), ("끝", &end)] {
-                let here = self
-                    .strict
-                    .clearance(q, self.scene, horibot_collision::WINDOW_MM);
-                if here.slack < 0.0 {
-                    return Err(format!(
-                        "{name} 쪽에서 길을 찾을 자세가 막혔다: {} (여유를 {:.1} mm 넘었다)",
-                        here.what, -here.slack
-                    ));
+            let straight = self.strict().path(&start, &end);
+            match straight {
+                Ok(_) => (vec![start, end], 0),
+                Err(direct) => {
+                    let strict = self.strict();
+                    if let Err(report) = strict.polyline(&start, &[]) {
+                        return Err(NoPath::new(
+                            format!(
+                                "시작 쪽에서 길을 찾을 자세가 막혔다: {} (겹쳤다)",
+                                report.tightest.what
+                            ),
+                            Some(report),
+                        ));
+                    }
+                    let there = strict.clearance(&end, WINDOW_MM);
+                    if there.slack < 0.0 {
+                        return Err(NoPath::new(
+                            format!(
+                                "끝 쪽에서 길을 찾을 자세가 막혔다: {} (여유를 {:.1} mm 넘었다)",
+                                there.what, -there.slack
+                            ),
+                            Some(pose_report(&end, there, 1.0)),
+                        ));
+                    }
+                    match self.connect(start, end) {
+                        Ok((raw, nodes)) => (self.shortcut(raw), nodes),
+                        Err(why) => {
+                            return Err(NoPath::new(
+                                format!(
+                                    "{why} (곧은 길은 {:.0}%에서 막힌다: {})",
+                                    direct.at * 100.0,
+                                    direct.tightest.what
+                                ),
+                                Some(direct),
+                            ));
+                        }
+                    }
                 }
             }
-            let (raw, nodes) = self.connect(start, end)?;
-            (self.shortcut(raw), nodes)
         };
         let mut waypoints = Vec::with_capacity(middle.len() + 2);
         if start != from {
@@ -242,13 +290,16 @@ impl<'a> Planner<'a> {
         if end != to {
             waypoints.push(to);
         }
-        let tightest = self
-            .check(&waypoints)
-            .map_err(|t| format!("찾은 길을 다시 보니 막혔다: {}", t.what))?;
+        let report = self.check(&waypoints).map_err(|report| {
+            NoPath::new(
+                format!("찾은 길을 다시 보니 막혔다: {}", report.tightest.what),
+                Some(report),
+            )
+        })?;
         Ok(Plan {
-            direct: waypoints.len() == 2 && nodes == 0,
+            direct: waypoints.len() <= 2 && nodes == 0,
             waypoints,
-            tightest,
+            tightest: report.tightest,
             nodes,
         })
     }
@@ -367,9 +418,24 @@ mod tests {
 
     use std::sync::Arc;
 
-    use horibot_collision::{CollisionSettings, PartSpec, RestContact};
+    use horibot_collision::{CollisionSettings, PartSpec, RestContact, Rules, Scene};
     use horibot_kinematics::Kinematics;
     use parry3d::math::Vector;
+
+    static NO_RULES: Rules = Rules {
+        touch: Vec::new(),
+        margins: Vec::new(),
+    };
+
+    /// 한 모형으로 보는 검사 (명령 줄처럼 `grip` = `own`).
+    fn checker<'a>(model: &'a Model, scene: &'a Scene) -> SceneCheck<'a> {
+        SceneCheck {
+            own: model,
+            grip: model,
+            scene,
+            rules: &NO_RULES,
+        }
+    }
 
     /// 지금 팔과 같은 꼴의 기구학 (로봇 설정의 [kinematics])
     fn arm() -> Kinematics {
@@ -459,7 +525,7 @@ mod tests {
             model.check_path(&from, &to, &scene).is_err(),
             "곧은 길이 막혀야 시험이 된다"
         );
-        let mut planner = Planner::new(&model, &scene, limits(), 3);
+        let mut planner = Planner::new(checker(&model, &scene), limits(), 3);
         let plan = planner.plan(from, to).expect("길");
         assert!(!plan.direct);
         assert!(plan.waypoints.len() >= 3);
@@ -472,13 +538,44 @@ mod tests {
     #[test]
     fn the_same_seed_finds_the_same_path() {
         let (model, scene, from, to) = blocked_scene();
-        let first = Planner::new(&model, &scene, limits(), 5)
+        let first = Planner::new(checker(&model, &scene), limits(), 5)
             .plan(from, to)
             .expect("길");
-        let second = Planner::new(&model, &scene, limits(), 5)
+        let second = Planner::new(checker(&model, &scene), limits(), 5)
             .plan(from, to)
             .expect("길");
         assert_eq!(first.waypoints, second.waypoints);
+    }
+
+    /// 시작 자세가 물체의 여유 안이면(겹치지는 않는다) 빠져나가는 길은 찾고, 끝 자세가 여유 안이면 찾지 않고 그
+    /// 자세를 막힌 곳으로 낸다.
+    #[test]
+    fn a_start_inside_a_margin_may_leave_but_an_end_there_is_refused() {
+        let (model, scene, from, to) = blocked_scene();
+        let probe = checker(&model, &scene);
+        // J1을 가운데(물체 안)에서 + 쪽으로 돌려, 물체(여유 5 mm)에서 1 ~ 3 mm 떨어진 자세
+        let near = (1..4000)
+            .map(|k| [f64::from(k) * 1e-4, 0.5, 1.2, 0.0, 0.0, 0.0])
+            .find(|q| {
+                let here = probe.clearance(q, WINDOW_MM);
+                here.distance > 1.0 && here.distance < 3.0
+            })
+            .expect("여유 안의 자세");
+        let plan = Planner::new(probe, limits(), 1)
+            .plan(near, to)
+            .expect("빠져나가는 길");
+        assert!(plan.direct, "멀어지는 곧은 길");
+        let refused = Planner::new(probe, limits(), 1)
+            .plan(from, near)
+            .unwrap_err();
+        assert!(
+            refused.detail.contains("끝 자세가 막혔다"),
+            "{}",
+            refused.detail
+        );
+        let blocked = refused.blocked.expect("막힌 곳");
+        assert_eq!((blocked.q, blocked.at), (near, 1.0));
+        assert_eq!(blocked.tightest.other, "가운데 상자");
     }
 
     /// 쉬는 자세(J2만 다른 쉬는 자세 위의 밑)에서 떠나고 오는 길: 곧은 길이 비어 있어도 쉬는 자세 위를 거친다.
@@ -512,7 +609,7 @@ mod tests {
         let far = [0.6, 0.5, 1.2, 0.0, 0.0, 0.0];
         assert!(model.check_path(&rest, &far, &empty).is_ok());
         let plan = |from, to| {
-            Planner::new(&model, &empty, limits(), 1)
+            Planner::new(checker(&model, &empty), limits(), 1)
                 .plan(from, to)
                 .expect("길")
                 .waypoints
@@ -561,7 +658,7 @@ mod tests {
         )
         .expect("모델");
         let empty = Scene::default();
-        let direct = Planner::new(&model, &empty, limits(), 2)
+        let direct = Planner::new(checker(&model, &empty), limits(), 2)
             .plan(from, to)
             .expect("길");
         assert!(direct.direct, "컨트롤러의 여유로는 곧게 간다");
@@ -571,7 +668,7 @@ mod tests {
             direct.tightest
         );
         let planning = model.with_margin(model.margin() + EXTRA_MARGIN_MM);
-        let mut planner = Planner::new(&planning, &empty, limits(), 2);
+        let mut planner = Planner::new(checker(&planning, &empty), limits(), 2);
         let around = planner.plan(from, to).expect("길");
         assert!(!around.direct, "계획 여유로는 비켜 간다");
         assert!(around.tightest.distance >= 5.0, "{:?}", around.tightest);
@@ -582,7 +679,7 @@ mod tests {
     fn a_free_straight_path_is_kept_and_blocked_ends_are_refused() {
         let (model, _, from, to) = blocked_scene();
         let empty = Scene::default();
-        let plan = Planner::new(&model, &empty, limits(), 1)
+        let plan = Planner::new(checker(&model, &empty), limits(), 1)
             .plan(from, to)
             .expect("길");
         assert!(plan.direct);
@@ -590,14 +687,19 @@ mod tests {
         // 끝 자세가 물체 안이면 찾지 않는다
         let (model, scene, from, _) = blocked_scene();
         let inside = [0.0, 0.5, 1.2, 0.0, 0.0, 0.0];
-        let error = Planner::new(&model, &scene, limits(), 1)
+        let error = Planner::new(checker(&model, &scene), limits(), 1)
             .plan(from, inside)
             .unwrap_err();
-        assert!(error.contains("끝 자세가 막혔다"), "{error}");
+        assert!(
+            error.detail.contains("끝 자세가 막혔다"),
+            "{}",
+            error.detail
+        );
         // 한계 밖
-        let error = Planner::new(&model, &scene, limits(), 1)
+        let error = Planner::new(checker(&model, &scene), limits(), 1)
             .plan(from, [0.0, 0.5, 3.0, 0.0, 0.0, 0.0])
             .unwrap_err();
-        assert!(error.contains("관절 한계 밖"), "{error}");
+        assert!(error.detail.contains("관절 한계 밖"), "{}", error.detail);
+        assert!(error.blocked.is_none());
     }
 }

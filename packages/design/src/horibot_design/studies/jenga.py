@@ -29,6 +29,7 @@
     uv run python -m horibot_design.studies.jenga wait            # 사람 차례에 기다리는 자세 (버팀 토크가 작은 자세)
     uv run python -m horibot_design.studies.jenga budget          # 미는 손가락 끝의 높이 오차
     uv run python -m horibot_design.studies.jenga check           # 대표 자세를 설계 형상(placement)에 놓고 본 틈 (2분쯤)
+    uv run python -m horibot_design.studies.jenga bench           # 재기 2: 블록 하나하나의 탑에서 로봇 모듈 검사의 시간과 지나는 여유
     uv run python -m horibot_design.studies.jenga layers 3 3      # 층을 골라 빼기 (3층이 안 되는 까닭)
     uv run python -m horibot_design.studies.jenga layers 15 20 22 # 탑이 22층으로 자란 뒤의 15 ~ 20층
     uv run python -m horibot_design.studies.jenga oldgauge       # 옛 관절 시험대의 게이지 받침으로 재는 자리와 자세, 틈
@@ -45,12 +46,14 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import mujoco
 import numpy as np
 from build123d import Compound, Pos, Rot
 
 from horibot_design import placement as pl
+from horibot_design import robot as rbt
 from horibot_design import scene as scn
 from horibot_design.parts import camera_mount as cmt
 from horibot_design.parts import gripper as gp
@@ -891,6 +894,9 @@ MODEL_FILE = REPO_ROOT / "build" / "robot-model.json"
 # 로봇 모듈 검사에서 탑과 둘 여유 [mm]: 팔의 부품끼리 두는 여유(로봇 설정의 margin_mm 3 mm에 길 찾기의 덧여유
 # 2 mm)와 같다
 MODULE_MARGIN = 5.0
+# 로봇 모델의 기구학으로 다시 푼 관절 각이 설계 관절 각에서 관절 하나라도 이보다 많이 돌면 다른 IK 해로 넘어간
+# 것이다 [°] (재기 2, 2026-12-07: 같은 해는 밀기 자세에서 1.9 ~ 9.3° 달랐다)
+BRANCH_DEG = 20.0
 PUSH_STEPS = ("30 mm", "닿음", "19 mm", "38 mm")  # push_poses의 자세 이름
 
 
@@ -898,32 +904,39 @@ def _deg(q: np.ndarray) -> list[float]:
     return [round(math.degrees(float(v)), 3) for v in q]
 
 
-def module_check(
-    t: Tower, named: Sequence[tuple[str, np.ndarray]], layers: int = LAYERS
-) -> dict[str, dict]:
-    """로봇 모듈 check로 자세마다 되는지 (컨트롤러와 같은 형상과 여유, 손가락은 OPEN_PUSH, 장면은 layers층 탑 상자
-    하나에 여유 MODULE_MARGIN): 이름 → 답 (ok, distance_mm, what). 로봇 모델 파일을 먼저 다시 쓴다."""
-    out = PUSH_VIEW_FILE.parent
-    half = BLOCK_L / 2
-    tower = solid(
-        Pos(t.x, t.y, 0.0)
-        * (Rot(0, 0, math.degrees(t.yaw)) * box(-half, half, -half, half, 0.0, BLOCK_T * layers))
-    )
-    scene_file = scn.write(
-        out / "push-view-scene.json",
-        f"젠가 {layers}층 탑",
-        [scn.SceneObject("탑", tower, MODULE_MARGIN)],
-    )
-    queries, answers = out / "push-view-queries.json", out / "push-view-answers.json"
-    body = {"queries": [{"name": n, "from": _deg(q), "to": _deg(q)} for n, q in named]}
-    queries.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+def _write_model_file() -> None:
+    """로봇 모델 파일(MODEL_FILE)을 지금 로봇 설정으로 다시 쓴다 (컨트롤러의 model 명령)."""
     model = ("run", "-q", "-p", "horibot-controller", "--", "model", "--out", str(MODEL_FILE))
     if subprocess.run(["cargo", *model], cwd=REPO_ROOT, check=False).returncode:
         raise RuntimeError("로봇 모델 파일을 쓰지 못했다")
+
+
+def _flange_m(q: np.ndarray) -> list[list[float]]:
+    """설계 기구학(축 기울기 없음)의 관절 각 q [rad]에서 플랜지 자세 (베이스, 4×4, m)."""
+    return np.round(rbt.flange_pose(arm(OPEN_PUSH, 0.0).robot, q), 9).tolist()
+
+
+def _run_check(
+    stem: str, moves: Sequence[tuple[str, np.ndarray, np.ndarray]], extra: Sequence[str]
+) -> tuple[dict[str, dict], str]:
+    """로봇 모듈 check에 (이름, 시작, 끝) 곧은 길을 플랜지 자세로 묻는다 (시작과 끝이 같으면 그 자리에 서는 물음):
+    이름 → 답과 기구학 지문."""
+    out = PUSH_VIEW_FILE.parent
+    queries, answers = out / f"{stem}-queries.json", out / f"{stem}-answers.json"
+    body = {"queries": []}
+    for name, a, b in moves:
+        body["queries"].append(
+            {
+                "name": name,
+                "from": {"flange_m": _flange_m(a), "near_deg": _deg(a)},
+                "to": {"flange_m": _flange_m(b), "near_deg": _deg(b)},
+            }
+        )
+    queries.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
     run = subprocess.run(
         [
             *("cargo", "run", "-q", "--release", "-p", "horibot-robot-module", "--", "check"),
-            *("--model", str(MODEL_FILE), "--scene", str(scene_file)),
+            *("--model", str(MODEL_FILE), *extra),
             *("--fingers", f"{OPEN_PUSH:g}", "--queries", str(queries), "--out", str(answers)),
         ],
         cwd=REPO_ROOT,
@@ -934,7 +947,59 @@ def module_check(
     )
     if run.returncode == 2:
         raise RuntimeError(f"로봇 모듈의 check를 돌리지 못했다: {run.stderr.strip()}")
-    return {a["name"]: a for a in json.loads(answers.read_text(encoding="utf-8"))["answers"]}
+    data = json.loads(answers.read_text(encoding="utf-8"))
+    return {a["name"]: a for a in data["answers"]}, data["kinematics_hash"]
+
+
+def module_check(
+    t: Tower,
+    named: Sequence[tuple[str, np.ndarray]],
+    layers: int = LAYERS,
+    inside: Sequence[tuple[str, np.ndarray, np.ndarray]] = (),
+) -> tuple[dict[str, dict], str]:
+    """로봇 모듈 check로 되는지: 이름 → 답(ok, distance_mm, what, q_deg)과 로봇 모델의 기구학 지문.
+
+    설계 관절 각은 축 기울기 없는 설계 기구학으로 푼 것이라, 플랜지 자세로 넘겨 로봇 모듈이 로봇 모델의 기구학(보정한
+    축 기울기 포함)으로 다시 푼다 (설계 관절 각에 가장 가까운 해, 컨트롤러가 자세로 갈 때와 같다). 실제 팔은 그 관절
+    각으로 서므로 q_deg(끝 자세)가 그것이다. 설계 관절 각에서 BRANCH_DEG 넘게 돈 관절이 있으면 다른 해라 막힌 것으로
+    본다.
+    - named: 그 자세에 선다. 컨트롤러와 같은 형상과 여유(길 찾기의 덧여유 포함)로 layers층 탑 상자 하나(여유
+      MODULE_MARGIN)와 견준다.
+    - inside: (이름, 시작, 끝)의 짧은 곧은 길 (미는 줄의 토막). 미는 손가락이 블록 자리에 들어 탑 상자로는 볼 수
+      없다. 로봇 자신·책상·벽만 컨트롤러의 여유(덧여유 없이)로 본다: 컨트롤러가 그 길을 막는지다.
+    손가락은 OPEN_PUSH. 로봇 모델 파일을 먼저 다시 쓴다."""
+    half = BLOCK_L / 2
+    tower = solid(
+        Pos(t.x, t.y, 0.0)
+        * (Rot(0, 0, math.degrees(t.yaw)) * box(-half, half, -half, half, 0.0, BLOCK_T * layers))
+    )
+    scene_file = scn.write(
+        PUSH_VIEW_FILE.parent / "push-view-scene.json",
+        f"젠가 {layers}층 탑",
+        [scn.SceneObject("탑", tower, MODULE_MARGIN)],
+    )
+    _write_model_file()
+    stands = [(name, q, q) for name, q in named]
+    answers, kinematics_hash = _run_check("push-view", stands, ("--scene", str(scene_file)))
+    if inside:
+        more, _ = _run_check("push-inside", inside, ("--extra-margin", "0"))
+        answers |= more
+    design = {name: (_deg(a), _deg(b)) for name, a, b in [*stands, *inside]}
+    for name, a in answers.items():
+        if a.get("error"):
+            a["what"] = a["error"]
+        ends = (a["waypoints_deg"][0], a["waypoints_deg"][-1]) if a["waypoints_deg"] else None
+        a["q_deg"] = None if ends is None else ends[1]
+        if ends is not None:
+            moved = max(
+                abs((x - y + 180.0) % 360.0 - 180.0)
+                for got, want in zip(ends, design[name], strict=True)
+                for x, y in zip(got, want, strict=True)
+            )
+            if moved > BRANCH_DEG:
+                a["ok"] = False
+                a["what"] = f"다른 IK 해로 넘어감 (관절이 {moved:.0f}° 돈다)"
+    return answers, kinematics_hash
 
 
 def watch_blockers(sc: Scenes, layer: int, i: int, sign: int) -> str:
@@ -988,16 +1053,42 @@ def watch_blockers(sc: Scenes, layer: int, i: int, sign: int) -> str:
 def print_push_view(t: Tower, check: bool = True) -> None:
     """밀 자리(SKIP_LAYERS + 1 ~ LAYERS - 1층)마다 카메라 쪽 손가락으로 끝면을 보며 미는 줄(Push.watched)이 있는지.
 
-    줄은 pushes가 검토 형상으로 찾고, 모든 줄의 끝면 앞 30 mm 자세를 로봇 모듈 check로 다시 본다 (module_check):
-    검토 형상은 팔의 부품끼리 겹칠 때만 막아서, 컨트롤러가 여유 안이라 막는 자세를 지나보낸다. 닿음 ~ 38 mm는 미는
-    손가락이 블록 자리로 들어가 탑 상자로는 볼 수 없어 검토 형상으로만 본다. 검사를 지난 줄로 고른 줄(pick_push)과
-    후보를 PUSH_VIEW_FILE에 쓴다: 실제로 쓸 미는 줄은 이 파일의 것이다 (push_ok는 검토 형상만 보고 고른다)."""
+    줄은 pushes가 검토 형상으로 찾고, 모든 줄을 로봇 모듈 check로 다시 본다 (module_check): 검토 형상은 팔의 부품끼리
+    겹칠 때만 막아서, 컨트롤러가 여유 안이라 막는 자세를 지나보낸다. 설계 관절 각은 축 기울기 없는 설계 기구학의
+    것이라 로봇 모듈이 로봇 모델의 기구학(보정한 축 기울기)으로 다시 풀어서 본다. 끝면 앞 30 mm 자세는 탑 상자와
+    견주고, 30 mm → 닿음 → 19 mm → 38 mm의 토막은 미는 손가락이 블록 자리로 들어가 탑 상자로는 볼 수 없어 탑은 검토
+    형상으로 보고 로봇 자신·책상·벽만 컨트롤러의 여유로 본다. 다 지난 줄로 고른 줄(pick_push)과 후보를
+    PUSH_VIEW_FILE에 쓴다: 실제로 쓸 미는 줄은 이 파일의 것이다 (push_ok는 검토 형상만 보고 고른다). 줄의 q_deg는
+    로봇 모델로 푼 관절 각이고 그 기구학 지문(kinematics_hash)을 같이 쓴다: 보정이 바뀌면 다시 셈한다."""
     sc = Scenes(t)
     keys = [(k, i, s) for k in range(SKIP_LAYERS + 1, LAYERS) for i in (-1, 0, 1) for s in (1, -1)]
     found = {key: pushes(sc, *key) for key in keys}
     named = {f"{k} {i} {s} #{n}": p for (k, i, s), ps in found.items() for n, p in enumerate(ps)}
-    answers = module_check(t, [(name, p.path[0]) for name, p in named.items()]) if check else {}
-    verdict = {id(p): answers[name] for name, p in named.items() if name in answers}
+    answers: dict[str, dict] = {}
+    kinematics_hash = None
+    if check:
+        inside = [
+            (f"{name} [{n}]", p.path[n - 1], p.path[n])
+            for name, p in named.items()
+            for n in range(1, len(p.path))
+        ]
+        answers, kinematics_hash = module_check(
+            t, [(name, p.path[0]) for name, p in named.items()], inside=inside
+        )
+    verdict: dict[int, dict] = {}
+    for name, p in named.items():
+        if name not in answers:
+            continue
+        parts = [answers[name]] + [answers[f"{name} [{n}]"] for n in range(1, len(p.path))]
+        bad = next((n for n, a in enumerate(parts) if not a["ok"]), None)
+        worst = parts[0] if bad is None else parts[bad]
+        where = "30 mm 자세" if not bad else f"{PUSH_STEPS[bad - 1]} → {PUSH_STEPS[bad]}"
+        verdict[id(p)] = {
+            "ok": bad is None,
+            "distance_mm": worst["distance_mm"] if worst["distance_mm"] is not None else -1.0,
+            "what": worst["what"] if bad is None else f"{where}: {worst['what']}",
+            "q_deg": [a["q_deg"] for a in parts],
+        }
 
     def passes(p: Push) -> bool:
         a = verdict.get(id(p))
@@ -1071,7 +1162,12 @@ def print_push_view(t: Tower, check: bool = True) -> None:
                     "side": pick.side,
                     "finger": pick.finger,
                     "watched": pick.watched,
-                    "q_deg": [_deg(q) for q in pick.path],
+                    # 로봇 모델의 기구학으로 푼 관절 각 (검사 없이 셈하면 설계 관절 각)
+                    "q_deg": verdict[id(pick)]["q_deg"]
+                    if id(pick) in verdict
+                    else [_deg(q) for q in pick.path],
+                    "design_q_deg": [_deg(q) for q in pick.path],
+                    "flange_m": [_flange_m(q) for q in pick.path],
                 },
                 "candidates": [
                     {
@@ -1101,6 +1197,7 @@ def print_push_view(t: Tower, check: bool = True) -> None:
                 "layers": LAYERS,
                 "push_j6_deg": PUSH_J6,
                 "module_margin_mm": MODULE_MARGIN if check else None,
+                "kinematics_hash": kinematics_hash,
                 "pushes": rows,
             },
             ensure_ascii=False,
@@ -1109,6 +1206,139 @@ def print_push_view(t: Tower, check: bool = True) -> None:
         encoding="utf-8",
     )
     print(f"썼다: {PUSH_VIEW_FILE.relative_to(REPO_ROOT)}")
+
+
+# ------------------------------------------------------------------------------------------------
+# 재기 2: 탑을 블록 하나하나로 넣은 장면에서 로봇 모듈 검사의 시간과 지나는 여유 (horibot 0046의 11)
+
+BENCH_SCENE = PUSH_VIEW_FILE.parent / "bench-scene.json"
+BENCH_MOTIONS = PUSH_VIEW_FILE.parent / "bench-motions.json"
+BENCH_OUT = PUSH_VIEW_FILE.parent / "bench.json"
+# 젠가 날의 준비 자세 [°] (0050의 10): 동작마다 여기서 그 길의 처음으로 가고 끝에서 여기로 오는 길을 같이 본다
+READY_DEG = (-35.0, 20.0, 140.0, 329.0, 0.0, 0.0)
+# 집는 자리에 늘어놓은 블록의 가운데 (x, y) [mm]: jenga의 params/jenga.toml [pick](x 100 ~ 240, y -235 ~ -95 mm)과
+# jenga_tower.pick_spots(가운데 줄에 길이를 y로 두고 27 mm 간격)로 시뮬레이션이 처음 쌓기를 시작하는 다섯 자리
+PICK_ROW = tuple((100.0 + BLOCK_W / 2 + 2.0 + 27.0 * n, -165.0) for n in range(5))
+
+
+def block_name(layer: int, i: int) -> str:
+    """장면에서 탑 블록의 이름."""
+    return f"탑 {layer}층 {i:+d}"
+
+
+def bench_scene(t: Tower) -> Path:
+    """재기 2의 장면: LAYERS층 탑의 블록 하나하나와 집는 자리의 블록 (물체마다 여유 MODULE_MARGIN)."""
+    turn = Pos(t.x, t.y, 0.0) * Rot(0, 0, t.yaw / DEG)
+    objects = [
+        scn.SceneObject(
+            block_name(k, i),
+            solid(turn * (Pos(0, 0, BLOCK_T * (k - 1)) * _block_in_tower(k, i))),
+            MODULE_MARGIN,
+        )
+        for k in range(1, LAYERS + 1)
+        for i in (-1, 0, 1)
+    ]
+    h = BLOCK_L / 2
+    for n, (x, y) in enumerate(PICK_ROW):
+        shape = solid(box(x - BLOCK_W / 2, x + BLOCK_W / 2, y - h, y + h, 0.0, BLOCK_T))
+        objects.append(scn.SceneObject(f"집는 자리 {n + 1}", shape, MODULE_MARGIN))
+    name = f"젠가 {LAYERS}층 탑의 블록 {LAYERS * 3}개와 집는 자리 {len(PICK_ROW)}개"
+    return scn.write(BENCH_SCENE, name, objects)
+
+
+def _bench_pose(q: np.ndarray, joint: bool) -> dict:
+    """동작의 자세 하나: 설계 기구학(축 기울기 없음)의 관절 각과, 관절 자세가 아니면 그 플랜지 자세 [m]."""
+    return {"q_deg": _deg(q), "flange_m": None if joint else _flange_m(q)}
+
+
+def _motion(
+    name: str,
+    kind: str,
+    fingers: float,
+    poses: Sequence[dict],
+    touch: Sequence[str] = (),
+    line: bool = False,
+) -> dict:
+    return {
+        "name": name,
+        "kind": kind,
+        "fingers_mm": fingers,
+        "touch": list(touch),
+        "line": line,
+        "poses": list(poses),
+    }
+
+
+def bench_motions(t: Tower) -> list[dict]:
+    """재기 2의 동작: 젠가가 탑과 집는 자리 둘레에서 하는 동작(밀기, 옆에서 잡아 빼기, 탑 위에 놓기, 집기)마다 그 길과,
+    준비 자세에서 그 길의 처음으로 가는 길과 끝에서 준비 자세로 오는 길(관절 공간의 곧은 길, 종류 "오가기").
+    동작의 자세는 플랜지 자세로 주고(이웃한 자세 사이는 손끝 직선), 준비 자세는 관절 자세로 준다: 실제 팔은 컨트롤러가
+    보정한 기구학으로 손끝 자세를 푼다. 손가락은 그 동작의 열림 폭이고, 미는·잡는·집는 블록과는 손가락이 닿아도
+    된다. 탑 위에 놓을 때 든 블록은 장면에 넣지 않는다 (설계 형상의 틈 검토 print_check와 같다)."""
+    sc = Scenes(t)
+    ready = _bench_pose(np.radians(READY_DEG), joint=True)
+    out: list[dict] = []
+
+    def add(
+        kind: str, where: str, fingers: float, path: Sequence[np.ndarray], touch: Sequence[str] = ()
+    ) -> None:
+        name = f"{kind} {where}"
+        poses = [_bench_pose(q, joint=False) for q in path]
+        out.append(_motion(f"{name}: 가기", "오가기", fingers, [ready, poses[0]]))
+        out.append(_motion(name, kind, fingers, poses, touch, line=True))
+        out.append(_motion(f"{name}: 오기", "오가기", fingers, [poses[-1], ready]))
+
+    for k in range(SKIP_LAYERS + 1, LAYERS):
+        for i in (-1, 0, 1):
+            for s in (1, -1):
+                where = f"{k}층 {i:+d} {'+' if s > 0 else '-'}"
+                push = pick_push(pushes(sc, k, i, s))
+                if push is None:
+                    continue
+                add("밀기", where, OPEN_PUSH, push.path, [block_name(k, i)])
+                grab = side_grab_ok(sc, k, i, s)
+                if grab is not None:
+                    add("옆에서 잡아 빼기", where, OPEN_SIDE, grab, [block_name(k, i)])
+    found = top_place_ok(sc, LAYERS)
+    if found is not None:
+        i, s, eta = found
+        h = arm(OPEN_SIDE, BLOCK_G)
+        scene = sc.get(h, ("full", LAYERS), lambda: tower_prims(t, LAYERS))
+        path = chain(h, [(scene, T) for T in top_place_poses(t, LAYERS, i, s, eta)])
+        if path is not None:
+            add("탑 위에 놓기", f"{LAYERS + 1}층 {i:+d}", OPEN_SIDE, path)
+    h = arm(OPEN_GROOVE, BLOCK_G)
+    scene = sc.get(h, ("full", LAYERS), lambda: tower_prims(t, LAYERS))
+    for n, (x, y) in enumerate(PICK_ROW):
+        path = chain(h, [(scene, pick_pose(x, y, math.pi / 2, lift)) for lift in (25.0, 0.0)])
+        if path is not None:
+            add("집기", f"{n + 1}", OPEN_GROOVE, path, [f"집는 자리 {n + 1}"])
+    return out
+
+
+def print_bench(t: Tower) -> None:
+    """재기 2를 돌린다: 장면과 동작을 쓰고, 로봇 모델 파일을 다시 쓴 뒤 로봇 모듈의 scene_bench로 잰다. 요약은
+    scene_bench가 찍고, 동작마다의 결과는 BENCH_OUT에 쓴다."""
+    scene = bench_scene(t)
+    motions = bench_motions(t)
+    BENCH_MOTIONS.write_text(json.dumps({"motions": motions}, ensure_ascii=False), encoding="utf-8")
+    print(
+        f"썼다: {scene.relative_to(REPO_ROOT)}, {BENCH_MOTIONS.relative_to(REPO_ROOT)} "
+        f"(동작 {len(motions)}개)",
+        flush=True,
+    )
+    _write_model_file()
+    speed = read_toml(ROBOT_TOML)["run_loop"]["max_speed_deg_s"]
+    bench = ("run", "-q", "--release", "-p", "horibot-robot-module", "--example", "scene_bench")
+    subprocess.run(
+        [
+            *("cargo", *bench, "--"),
+            *("--model", str(MODEL_FILE), "--scene", str(scene), "--motions", str(BENCH_MOTIONS)),
+            *("--speed-deg-s", f"{speed:g}", "--out", str(BENCH_OUT)),
+        ],
+        cwd=REPO_ROOT,
+        check=True,
+    )
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1358,6 +1588,15 @@ def print_budget(t: Tower, blocks: Sequence[tuple[int, int, int]] | None = None)
 # 실제 부품으로 다시 보기 (검토 형상으로 찾은 자세를 placement의 설계 형상에 놓는다)
 
 
+def _block_in_tower(layer: int, i: int, shift: float = 0.0) -> Compound:
+    """탑 좌표계(가운데, 돌림 전)에서 층 바닥에 놓인 블록 (층, 자리)의 설계 형상 (mm). shift는 길이 방향으로 옮긴
+    거리다."""
+    h = BLOCK_L / 2
+    if layer % 2:
+        return box(-h + shift, h + shift, BLOCK_W * (i - 0.5), BLOCK_W * (i + 0.5), 0, BLOCK_T)
+    return box(-BLOCK_W * (i + 0.5), -BLOCK_W * (i - 0.5), -h + shift, h + shift, 0, BLOCK_T)
+
+
 def _tower_solids(
     t: Tower,
     layers: int,
@@ -1367,11 +1606,7 @@ def _tower_solids(
     """tower_prims와 같은 탑을 설계 형상(mm)으로."""
     turn = Pos(t.x, t.y, 0.0) * Rot(0, 0, t.yaw / DEG)
     h = BLOCK_L / 2
-
-    def one(layer: int, i: int, shift: float = 0.0) -> Compound:
-        if layer % 2:
-            return box(-h + shift, h + shift, BLOCK_W * (i - 0.5), BLOCK_W * (i + 0.5), 0, BLOCK_T)
-        return box(-BLOCK_W * (i + 0.5), -BLOCK_W * (i - 0.5), -h + shift, h + shift, 0, BLOCK_T)
+    one = _block_in_tower
 
     out: list[Compound] = []
     if slot is None:
@@ -1734,6 +1969,7 @@ def main() -> None:
         "wait": lambda: print_wait(t),
         "budget": lambda: print_budget(t),
         "check": lambda: print_check(t),
+        "bench": lambda: print_bench(t),
         "oldgauge": lambda: print_old_gauge(t),
     }
     commands[args[0] if args else "at"]()

@@ -1,0 +1,852 @@
+//! 이동, 길 물음, 그리퍼, 응용 자세 (0050의 4, 6, 8, 9).
+//!
+//! - 이동: 컨트롤러에서 계획만 받아(계획 번호와, 길을 관절 공간의 곧은 토막으로 나눈 자세) 장면과 견주고, 지나면 그
+//!   번호로 실행시킨다. 로봇 자신·책상·벽은 컨트롤러와 같은 모형(쓸고 간 손가락, 컨트롤러의 여유)으로, 장면의 물체는
+//!   줄 동안 손가락이 있을 수 있는 폭으로 본다. 길 전체를 한 번에 본다: 처음부터 여유 안인 짝은 길의 시작에서 한
+//!   번만 정한다 ([`SceneCheck::polyline`]. 토막마다 정하면 조금씩 다가가는 길이 지난다).
+//! - 길 물음: 조종권 없이 묻고 움직이지 않는다. 갈 곳은 이 모듈이 푼다: 관절, 이름 붙은 자세(로봇 모델의 공통 자세,
+//!   없으면 컨트롤러의 자세 목록), 끝점 자세(시작에 가장 가까운 IK 해, 컨트롤러와 같은 셈). 상대 이동은 받지 않는다.
+//!   로봇 자신·책상·벽은 계획 여유를 더한 모형으로 본다 ([`crate::path`]): 곧은 길로 지난다고 답한 길은 이동에서도
+//!   지난다. 찾지 못한 까닭은 답의 `detail`에 쓴다.
+//! - 끝 이벤트: 계획 실행과 그리퍼 명령의 컨트롤러 번호 → (보낸 모듈, 버스 번호)를 보내기 바로 전에 넣고
+//!   ([`horibot_client::Robot::request_noted`]: 움직이지 않는 이동은 끝 이벤트가 답보다 먼저 온다), 끝 이벤트를
+//!   `done`, `failed`, `cancelled`로 바꿔 낸다. 컨트롤러 연결이 끊기면 기다리던 명령은 `failed`다.
+//! - 줄 동안의 손가락 폭: 줄이 비면 지금 폭 ± 1 mm. 그리퍼 명령을 보내면 그 목표 폭까지 넓히고, 폭을 주지 않은 쥔
+//!   것 풀기는 ± [`RELEASE_SPAN_MM`] 넓힌다.
+//! - 응용 자세: 넣기·고치기·지우기는 임대를 쥔 모듈이 제 응용의 이름 공간(`<응용>/…`)만 한다. 목록은 누구나 묻는다.
+
+use std::sync::Arc;
+
+use horibot_api::bus::{
+    Blocked, BusAnswer, BusReply, GripEnd, GripperCommand, MarginOverride, Move, MoveKind,
+    MovePlan, MoveTarget, Nearness, OffsetFrame, PathAnswer, PathQuery, RobotEvent, TouchPair,
+};
+use horibot_api::{
+    Answer, Event, Frame, GripperGrasp, GripperOpen, GripperRelease, Plan, PlanMotion, PoseList,
+    PoseName, PoseSet, ReplyCode, RunPlan, Target, ToController, TorqueBand,
+};
+use horibot_collision::{
+    ArmSide, Clearance, Fingers, Model, OtherSide, PathReport, RobotFile, Rules, SceneCheck,
+};
+use horibot_kinematics::statics::{Masses, Payload};
+use horibot_kinematics::{Vec3, precise, rotation};
+
+use super::Core;
+use super::requests::{answer, from_controller, from_error, ok};
+use super::shared::{Link, Waiting};
+use crate::path::Planner;
+use crate::scene::{BusScene, FINGERS, MARGIN_LIMIT, TABLE};
+
+/// 폭을 주지 않은 쥔 것 풀기가 손가락을 데려갈 수 있는 폭 [mm]: 잡은 폭에서 로봇 설정의 풀기 거리(6 mm 가정)를
+/// 넉넉히 덮는다
+pub const RELEASE_SPAN_MM: f64 = 10.0;
+/// 길 찾기의 씨앗: 같은 장면, 같은 물음이면 같은 길이 나온다
+const PATH_SEED: u64 = 1;
+
+/// [°] → [rad]
+fn rad(q: &[f64; 6]) -> [f64; 6] {
+    q.map(f64::to_radians)
+}
+
+/// [rad] → [°] (0.0001° 단위, 컨트롤러의 계획 답과 같다)
+fn deg(q: &[f64; 6]) -> [f64; 6] {
+    q.map(|v| (v.to_degrees() * 1e4).round() / 1e4 + 0.0)
+}
+
+/// 버스의 갈 곳 → 컨트롤러의 갈 곳 (셀 좌표계 → 베이스 좌표계).
+fn target(link: &Link, to: &MoveTarget) -> Result<Target, String> {
+    Ok(match to {
+        MoveTarget::Joints { q_deg } => Target::Joints { q_deg: *q_deg },
+        MoveTarget::Pose { xyz_mm, quat_xyzw } => {
+            let base = link
+                .frame
+                .to_base(&horibot_api::Pose {
+                    xyz_mm: *xyz_mm,
+                    quat_xyzw: *quat_xyzw,
+                })
+                .ok_or_else(|| format!("끝점 자세가 틀리다: {xyz_mm:?}, {quat_xyzw:?}"))?;
+            Target::Pose {
+                xyz_mm: base.xyz_mm,
+                quat_xyzw: base.quat_xyzw,
+            }
+        }
+        MoveTarget::Named { name } => Target::Named { name: name.clone() },
+        MoveTarget::Offset {
+            frame: OffsetFrame::Cell,
+            offset_mm,
+        } => Target::Offset {
+            frame: Frame::Base,
+            offset_mm: link.frame.direction_to_base(offset_mm),
+        },
+        MoveTarget::Offset {
+            frame: OffsetFrame::Tool,
+            offset_mm,
+        } => Target::Offset {
+            frame: Frame::Tool,
+            offset_mm: *offset_mm,
+        },
+    })
+}
+
+/// 버스의 이동 → 컨트롤러가 계획할 이동.
+fn plan_motion(link: &Link, motion: &MoveKind) -> Result<PlanMotion, String> {
+    Ok(match motion {
+        MoveKind::Joint { to, speed_percent } => PlanMotion::Joint {
+            to: target(link, to)?,
+            speed_percent: *speed_percent,
+        },
+        MoveKind::Line {
+            to,
+            speed_mm_s,
+            guard,
+        } => PlanMotion::Line {
+            to: target(link, to)?,
+            speed_mm_s: *speed_mm_s,
+            guard: guard.clone(),
+        },
+        MoveKind::Waypoints {
+            q_deg,
+            speed_percent,
+        } => PlanMotion::Waypoints {
+            q_deg: q_deg.clone(),
+            speed_percent: *speed_percent,
+        },
+    })
+}
+
+/// 이동 하나의 짝 규칙 (0050의 5): 닿아도 되는 짝과 바꾼 여유. 장면에 없는 이름은 받지 않는다.
+fn rules(
+    scene: &BusScene,
+    touch: &[TouchPair],
+    margins: &[MarginOverride],
+) -> Result<Rules, String> {
+    let mut out = Rules::default();
+    for pair in touch {
+        let arm = if pair.arm == FINGERS {
+            ArmSide::Fingers
+        } else if scene
+            .attachments()
+            .iter()
+            .any(|a| a.object.name == pair.arm)
+        {
+            ArmSide::Attached(pair.arm.clone())
+        } else {
+            return Err(format!(
+                "닿아도 되는 짝의 팔 쪽은 {FINGERS}이나 붙인 물체다: {}",
+                pair.arm
+            ));
+        };
+        let other = if pair.object == TABLE {
+            if arm == ArmSide::Fingers {
+                return Err(format!(
+                    "{FINGERS}과 {TABLE}은 닿아도 되는 짝이 아니다: 컨트롤러가 늘 제 여유로 막는다"
+                ));
+            }
+            OtherSide::Plane(TABLE.to_owned())
+        } else if scene.knows(&pair.object) {
+            OtherSide::Object(pair.object.clone())
+        } else {
+            return Err(format!(
+                "닿아도 되는 짝의 물체 쪽이 장면에 없다: {}",
+                pair.object
+            ));
+        };
+        out.touch.push((arm, other));
+    }
+    for change in margins {
+        if !scene.knows(&change.object) {
+            return Err(format!("여유를 바꿀 물체가 장면에 없다: {}", change.object));
+        }
+        if !(change.margin_mm.is_finite() && (0.0..=MARGIN_LIMIT).contains(&change.margin_mm)) {
+            return Err(format!(
+                "{}: 여유는 0 ~ {MARGIN_LIMIT} mm다: {}",
+                change.object, change.margin_mm
+            ));
+        }
+        out.margins
+            .push((change.object.clone(), change.margin_mm as f32));
+    }
+    Ok(out)
+}
+
+/// 길(자세 [rad], 시작 포함)을 장면과 견준다: 로봇 자신·책상·벽은 `own`, 장면의 물체는 손가락을 `fingers` 폭에 둔
+/// 모형. 장면을 베이스 좌표계로 바꾸지 못하면 `Err`.
+fn scene_check(
+    link: &Link,
+    own: &Model,
+    scene: &BusScene,
+    rules: &Rules,
+    fingers: Fingers,
+    path: &[[f64; 6]],
+) -> Result<Result<PathReport, Box<PathReport>>, String> {
+    let (first, rest) = path.split_first().ok_or("검사할 길에 자세가 없다")?;
+    let collision = scene.collision(&link.frame)?;
+    let grip = own.with_fingers(fingers)?;
+    let check = SceneCheck {
+        own,
+        grip: &grip,
+        scene: &collision,
+        rules,
+    };
+    Ok(check.polyline(first, rest))
+}
+
+/// 줄 동안 손가락이 있을 수 있는 폭 → 손가락 자리. 모르면 쓸고 간 모양이다.
+pub(super) fn fingers_of(range: Option<(f64, f64)>) -> Fingers {
+    range.map_or(Fingers::Swept, |(low, high)| Fingers::Between(low, high))
+}
+
+/// 막힌 곳 (버스).
+fn blocked(report: &PathReport) -> Blocked {
+    let tightest = &report.tightest;
+    Blocked {
+        arm: tightest.arm.clone(),
+        other: tightest.other.clone(),
+        distance_mm: f64::from(tightest.distance.max(0.0)),
+        margin_mm: f64::from(tightest.margin),
+        q_deg: deg(&report.q),
+        along: report.at,
+    }
+}
+
+/// 막힌 곳의 사람이 읽는 글.
+fn blocked_detail(report: &PathReport) -> String {
+    let tightest = &report.tightest;
+    if tightest.slack >= 0.0 {
+        format!(
+            "길이 길어 자세 {}개까지 보고 멈췄다 (길의 {:.0}%)",
+            report.samples,
+            report.at * 100.0
+        )
+    } else {
+        format!(
+            "장면에 막혔다: {} {:.1} mm (여유 {:.1} mm, 길의 {:.0}%)",
+            tightest.what,
+            tightest.distance.max(0.0),
+            tightest.margin,
+            report.at * 100.0
+        )
+    }
+}
+
+/// 가장 빠듯한 짝 (창 안에 아무것도 없으면 없다).
+fn nearness(tightest: &Clearance) -> Option<Nearness> {
+    (!tightest.arm.is_empty()).then(|| Nearness {
+        arm: tightest.arm.clone(),
+        other: tightest.other.clone(),
+        slack_mm: f64::from(tightest.slack),
+    })
+}
+
+/// 정밀하게 서는 자세의 버팀 토크가 든 띠 (컨트롤러의 계획 답과 같은 꼴). 토크에는 든 짐이 든다. 로봇 모델에 무게
+/// 모형이 없으면(보정을 껐을 때) 보지 못한다.
+fn bands(model: &RobotFile, q: &[f64; 6], payload: Option<(f64, Vec3)>) -> Vec<TorqueBand> {
+    let Some(correction) = &model.correction else {
+        return Vec::new();
+    };
+    let (Ok(kinematics), Ok(masses)) = (
+        model.kinematics(),
+        Masses::new(
+            correction.gravity_m_s2,
+            correction.mass_kg,
+            correction.center_m,
+        ),
+    ) else {
+        return Vec::new();
+    };
+    let payload = payload.map(|(mass_g, center_mm)| Payload {
+        mass: mass_g * 1e-3,
+        center: center_mm.map(|v| v * 1e-3),
+    });
+    precise::bands(&masses, &kinematics.untilted(), q, payload)
+        .iter()
+        .map(|band| TorqueBand {
+            joint: band.joint,
+            torque_mnm: (band.torque * 1e4).round() / 10.0,
+            band_mnm: [band.band.0 * 1e3, band.band.1 * 1e3],
+            detail: band.describe(),
+        })
+        .collect()
+}
+
+/// 줄에 세운 이동 하나.
+pub(super) struct Queued {
+    /// 계획 실행의 컨트롤러 명령 번호: 끝 이벤트가 이 번호로 온다
+    pub command: u64,
+    /// 버스에 낼 계획
+    pub plan: MovePlan,
+}
+
+/// 길 물음 하나 (무거운 셈: 실행기 밖에서 돈다).
+pub(super) struct PathWork {
+    pub link: Arc<Link>,
+    pub scene: BusScene,
+    pub rules: Rules,
+    pub fingers: Fingers,
+    pub start: [f64; 6],
+    pub goal: [f64; 6],
+    pub search: bool,
+    pub precise: bool,
+    /// 든 짐 (무게 g, 링크 6 좌표계의 무게 중심 mm): 정밀하게 서는 자세의 토크 띠에 든다
+    pub payload: Option<(f64, Vec3)>,
+}
+
+impl PathWork {
+    /// 답과, 찾지 못했으면 그 까닭.
+    pub(super) fn run(self) -> Result<(PathAnswer, Option<String>), String> {
+        let link = &self.link;
+        let limits = link.model.limits_rad;
+        let not_found = |blocked: Option<Blocked>, bands: Vec<TorqueBand>| PathAnswer {
+            found: false,
+            direct: false,
+            waypoints_deg: Vec::new(),
+            nearest: None,
+            blocked,
+            bands,
+        };
+        // 정밀하게 서기: 다가가는 자리까지 가고, 거기서 곧게 다가간다
+        let (stop, last) = if self.precise {
+            match precise::approach_point(&self.goal, &limits.map(|[low, _]| low)) {
+                Some(pre) => (pre, Some(self.goal)),
+                None => {
+                    return Ok((
+                        not_found(None, Vec::new()),
+                        Some(format!(
+                            "다가가는 자리(J1 ~ J5 −{}°)가 관절 한계 밖이다",
+                            precise::APPROACH_DEG
+                        )),
+                    ));
+                }
+            }
+        } else {
+            (self.goal, None)
+        };
+        let bands = if self.precise {
+            bands(&link.model, &self.goal, self.payload)
+        } else {
+            Vec::new()
+        };
+        let collision = self.scene.collision(&link.frame)?;
+        let grip = link.collision.with_fingers(self.fingers)?;
+        let check = SceneCheck {
+            own: &link.planning,
+            grip: &grip,
+            scene: &collision,
+            rules: &self.rules,
+        };
+        let (mut waypoints, direct) = if self.search {
+            match Planner::new(check, limits, PATH_SEED).plan(self.start, stop) {
+                Ok(plan) => (plan.waypoints, plan.direct),
+                Err(no) => {
+                    return Ok((
+                        not_found(no.blocked.as_deref().map(blocked), bands),
+                        Some(no.detail),
+                    ));
+                }
+            }
+        } else {
+            let within = |q: &[f64; 6]| {
+                q.iter()
+                    .zip(&limits)
+                    .all(|(v, [low, high])| *v >= low - 1e-9 && *v <= high + 1e-9)
+            };
+            if !within(&self.start) || !within(&stop) {
+                return Ok((
+                    not_found(None, bands),
+                    Some("시작이나 끝 자세가 관절 한계 밖이다".to_owned()),
+                ));
+            }
+            (vec![self.start, stop], true)
+        };
+        waypoints.extend(last);
+        // 길 전체 (정밀하게 서면 다가가는 마지막 곧은 길까지)를 시작부터 한 번에 본다
+        match check.polyline(&waypoints[0], &waypoints[1..]) {
+            Ok(report) => Ok((
+                PathAnswer {
+                    found: true,
+                    direct,
+                    waypoints_deg: waypoints[1..].iter().map(deg).collect(),
+                    nearest: nearness(&report.tightest),
+                    blocked: None,
+                    bands,
+                },
+                None,
+            )),
+            Err(report) => {
+                let detail = blocked_detail(&report);
+                Ok((not_found(Some(blocked(&report)), bands), Some(detail)))
+            }
+        }
+    }
+}
+
+impl Core {
+    /// 이동 (0050의 4): 계획만 받기 → 장면 견주기 → 계획 실행. 답의 결과는 계획한 길이고 끝은 이벤트다.
+    pub async fn move_request(&self, sender: &str, id: Option<u64>, request: &Move) -> BusReply {
+        if let Err(reply) = self.check_lease(sender) {
+            return *reply;
+        }
+        let Some(id) = id else {
+            return answer(
+                ReplyCode::BadValue,
+                "이동에는 번호(id)가 있어야 한다: 끝 이벤트를 그 번호로 짝짓는다",
+            );
+        };
+        let Some(link) = self.shared.link() else {
+            return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
+        };
+        let scene = self.shared.scene();
+        let rules = match rules(&scene, &request.touch, &request.margins) {
+            Ok(rules) => rules,
+            Err(why) => return answer(ReplyCode::BadValue, why),
+        };
+        let motion = match plan_motion(&link, &request.motion) {
+            Ok(motion) => motion,
+            Err(why) => return answer(ReplyCode::BadValue, why),
+        };
+        let waiting = Waiting {
+            module: sender.to_owned(),
+            request: id,
+        };
+        match self
+            .queue_motion(&link, motion, request.precise, scene, rules, Some(waiting))
+            .await
+        {
+            Ok(queued) => BusReply {
+                code: ReplyCode::Ok,
+                detail: None,
+                blocked: None,
+                result: Some(BusAnswer::Move { plan: queued.plan }),
+            },
+            Err(reply) => *reply,
+        }
+    }
+
+    /// 계획만 받기 → 장면 견주기 → 계획 실행 (0050의 4). `waiting`이 있으면 끝 이벤트를 그 버스 명령의 끝으로
+    /// 짝짓는다. 없으면 끝은 컨트롤러 이벤트 그대로 나가고 부른 쪽이 기다린다 (쉬러 보내기의 한 걸음).
+    pub(super) async fn queue_motion(
+        &self,
+        link: &Arc<Link>,
+        motion: PlanMotion,
+        precise: bool,
+        scene: BusScene,
+        rules: Rules,
+        waiting: Option<Waiting>,
+    ) -> Result<Queued, Box<BusReply>> {
+        let refused = |reply: BusReply| Box::new(reply);
+        let plan = ToController::Plan(Plan { motion, precise });
+        let (plan_id, waypoints_deg, path_deg, duration_s, plan_bands) =
+            match link.robot.request(plan).await {
+                Ok((_, reply)) if reply.code == ReplyCode::Ok => {
+                    match reply.result.map(|result| *result) {
+                        Some(Answer::Plan {
+                            plan,
+                            waypoints_deg,
+                            path_deg,
+                            duration_s,
+                            bands,
+                            ..
+                        }) => (plan, waypoints_deg, path_deg, duration_s, bands),
+                        _ => {
+                            return Err(refused(answer(
+                                ReplyCode::Failed,
+                                "계획만 받기의 답에 계획이 없다",
+                            )));
+                        }
+                    }
+                }
+                Ok((_, reply)) => return Err(refused(from_controller(&reply))),
+                Err(e) => return Err(refused(from_error(&e))),
+            };
+        // 장면과 견주기: 무거운 셈은 실행기 밖에서
+        let path: Vec<[f64; 6]> = path_deg.iter().map(rad).collect();
+        let end = path.last().copied();
+        let fingers = fingers_of(self.shared.line_fingers());
+        let checked = {
+            let link = Arc::clone(link);
+            tokio::task::spawn_blocking(move || {
+                scene_check(&link, &link.collision, &scene, &rules, fingers, &path)
+            })
+            .await
+        };
+        let nearest = match checked {
+            Ok(Ok(Ok(report))) => nearness(&report.tightest),
+            Ok(Ok(Err(report))) => {
+                return Err(refused(BusReply {
+                    code: ReplyCode::Blocked,
+                    detail: Some(blocked_detail(&report)),
+                    blocked: Some(blocked(&report)),
+                    result: None,
+                }));
+            }
+            Ok(Err(why)) => return Err(refused(answer(ReplyCode::Failed, why))),
+            Err(e) => {
+                return Err(refused(answer(
+                    ReplyCode::Failed,
+                    format!("장면 검사가 멈췄다: {e}"),
+                )));
+            }
+        };
+        // 계획 실행: 끝 이벤트의 짝을 보내기 바로 전에 넣는다
+        let tracked = waiting.is_some();
+        let shared = Arc::clone(&self.shared);
+        let run = ToController::RunPlan(RunPlan { plan: plan_id });
+        match link
+            .robot
+            .request_noted(run, move |command| {
+                if let Some(waiting) = waiting {
+                    shared.expect_end(command, waiting, None);
+                }
+            })
+            .await
+        {
+            Ok((command, reply)) if reply.code == ReplyCode::Ok => {
+                if tracked && let Some(end) = end {
+                    self.shared.queued_move(end);
+                }
+                Ok(Queued {
+                    command,
+                    plan: MovePlan {
+                        duration_s,
+                        waypoints_deg,
+                        nearest,
+                        bands: plan_bands,
+                    },
+                })
+            }
+            Ok((command, reply)) => {
+                if tracked {
+                    self.shared.take_end(command);
+                }
+                Err(refused(from_controller(&reply)))
+            }
+            // 답이 오지 않았으면 짝은 둔다: 실행됐으면 끝 이벤트가 짝을 찾는다
+            Err(e) => Err(refused(from_error(&e))),
+        }
+    }
+
+    /// 길 찾기와 길 보기 (0050의 4): 조종권 없이, 움직이지 않는다.
+    pub async fn path_request(&self, query: &PathQuery) -> BusReply {
+        let Some(link) = self.shared.link() else {
+            return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
+        };
+        let scene = self.shared.scene();
+        let rules = match rules(&scene, &query.touch, &query.margins) {
+            Ok(rules) => rules,
+            Err(why) => return answer(ReplyCode::BadValue, why),
+        };
+        if let Some(width) = query.fingers_mm
+            && !(width.is_finite() && width >= 0.0)
+        {
+            return answer(
+                ReplyCode::BadValue,
+                format!("그리퍼 폭은 0 이상의 mm다: {width}"),
+            );
+        }
+        let start = match &query.from {
+            Some(from) => match self.resolve(&link, from, None).await {
+                Ok(q) => q,
+                Err(reply) => return *reply,
+            },
+            None => match self.shared.line_start() {
+                Some(q) => q,
+                None => {
+                    return answer(
+                        ReplyCode::BadState,
+                        "지금 자세를 모른다 (관절 각을 다 읽지 못했다)",
+                    );
+                }
+            },
+        };
+        let goal = match self.resolve(&link, &query.to, Some(&start)).await {
+            Ok(q) => q,
+            Err(reply) => return *reply,
+        };
+        // 그 길 동안의 손가락: 준 폭, 시작이 지금(줄의 끝)이면 줄 동안의 폭, 아니면 쓸고 간 모양
+        let fingers = match (query.fingers_mm, &query.from) {
+            (Some(width), _) => Fingers::At(width),
+            (None, None) => fingers_of(self.shared.line_fingers()),
+            (None, Some(_)) => Fingers::Swept,
+        };
+        let work = PathWork {
+            link,
+            payload: scene.payload(),
+            scene,
+            rules,
+            fingers,
+            start,
+            goal,
+            search: query.search,
+            precise: query.precise,
+        };
+        match tokio::task::spawn_blocking(move || work.run()).await {
+            Ok(Ok((path, detail))) => BusReply {
+                code: ReplyCode::Ok,
+                detail,
+                blocked: None,
+                result: Some(BusAnswer::Path { path }),
+            },
+            Ok(Err(why)) => answer(ReplyCode::Failed, why),
+            Err(e) => answer(ReplyCode::Failed, format!("길 찾기가 멈췄다: {e}")),
+        }
+    }
+
+    /// 길 물음의 갈 곳 → 관절 각 [rad]. 끝점 자세는 `near`(시작)에 가장 가까운 IK 해다 (시작에는 쓰지 않는다).
+    /// 거절하는 답은 커서 상자에 둔다.
+    pub(super) async fn resolve(
+        &self,
+        link: &Link,
+        to: &MoveTarget,
+        near: Option<&[f64; 6]>,
+    ) -> Result<[f64; 6], Box<BusReply>> {
+        let bad = |why: String| Box::new(answer(ReplyCode::BadValue, why));
+        match to {
+            MoveTarget::Joints { q_deg } => {
+                if q_deg.iter().all(|v| v.is_finite()) {
+                    Ok(rad(q_deg))
+                } else {
+                    Err(bad(format!("관절 각에 수가 아닌 값이 있다: {q_deg:?}")))
+                }
+            }
+            MoveTarget::Named { name } => {
+                if let Some(q) = link.model.pose(name) {
+                    return Ok(q);
+                }
+                // 응용 자세와 준비 자세: 컨트롤러의 자세 목록
+                let poses = link
+                    .robot
+                    .poses(None)
+                    .await
+                    .map_err(|e| Box::new(from_error(&e)))?;
+                poses
+                    .iter()
+                    .find(|pose| pose.name == *name)
+                    .map(|pose| rad(&pose.q_deg))
+                    .ok_or_else(|| bad(format!("이름 붙은 자세 {name}가 없다")))
+            }
+            MoveTarget::Pose { xyz_mm, quat_xyzw } => {
+                let Some(near) = near else {
+                    return Err(bad(
+                        "길의 시작은 관절 각이나 이름 붙은 자세로 준다 (끝점 자세는 앞 자세에 가장 가까운 IK 해다)"
+                            .to_owned(),
+                    ));
+                };
+                let base = link
+                    .frame
+                    .to_base(&horibot_api::Pose {
+                        xyz_mm: *xyz_mm,
+                        quat_xyzw: *quat_xyzw,
+                    })
+                    .ok_or_else(|| bad(format!("끝점 자세가 틀리다: {quat_xyzw:?}")))?;
+                let turn = rotation(base.quat_xyzw)
+                    .ok_or_else(|| bad(format!("사원수가 틀렸다: {quat_xyzw:?}")))?;
+                let kinematics = link
+                    .model
+                    .kinematics()
+                    .map_err(|e| Box::new(answer(ReplyCode::Failed, e)))?;
+                let flange = kinematics.flange_for_tool(&horibot_kinematics::Pose {
+                    rotation: turn,
+                    position: base.xyz_mm.map(|v| v * 1e-3),
+                });
+                let limits = link.model.limits_rad.map(|[low, high]| (low, high));
+                kinematics
+                    .closest_solution(&flange, near, &limits)
+                    .ok_or_else(|| {
+                        Box::new(answer(
+                            ReplyCode::Blocked,
+                            "끝점 자세에 닿는 해가 관절 한계 안에 없다",
+                        ))
+                    })
+            }
+            MoveTarget::Offset { .. } => Err(bad(
+                "길 물음은 상대 이동을 받지 않는다: 끝점 자세나 관절 각으로 준다".to_owned(),
+            )),
+        }
+    }
+
+    /// 그리퍼 (0050의 8): 끝은 이벤트로 온다 (`done`의 `grip`, 못 잡으면 `failed`).
+    pub async fn gripper_request(
+        &self,
+        sender: &str,
+        id: Option<u64>,
+        command: &GripperCommand,
+    ) -> BusReply {
+        if let Err(reply) = self.check_lease(sender) {
+            return *reply;
+        }
+        let Some(id) = id else {
+            return answer(
+                ReplyCode::BadValue,
+                "그리퍼 명령에는 번호(id)가 있어야 한다: 끝 이벤트를 그 번호로 짝짓는다",
+            );
+        };
+        let Some(link) = self.shared.link() else {
+            return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
+        };
+        let Some(max) = link
+            .welcome
+            .limits
+            .as_ref()
+            .and_then(|limits| limits.gripper_max_width_mm)
+        else {
+            return answer(ReplyCode::BadState, "단 도구에 그리퍼가 없다");
+        };
+        // 이 명령이 손가락을 데려갈 수 있는 폭
+        let (controller, widen) = match command {
+            GripperCommand::Open { width_mm, queued } => {
+                let width = width_mm.unwrap_or(max);
+                (
+                    ToController::GripperOpen(GripperOpen {
+                        width_mm: *width_mm,
+                        queued: *queued,
+                    }),
+                    (width, width),
+                )
+            }
+            GripperCommand::Grasp {
+                width_mm,
+                outward,
+                queued,
+            } => (
+                ToController::GripperGrasp(GripperGrasp {
+                    width_mm: *width_mm,
+                    outward: *outward,
+                    queued: *queued,
+                }),
+                (*width_mm, *width_mm),
+            ),
+            GripperCommand::Release { width_mm, queued } => {
+                let widen = match width_mm {
+                    Some(width) => (*width, *width),
+                    None => {
+                        let (low, high) = self.shared.line_fingers().unwrap_or((0.0, max));
+                        (low - RELEASE_SPAN_MM, high + RELEASE_SPAN_MM)
+                    }
+                };
+                (
+                    ToController::GripperRelease(GripperRelease {
+                        width_mm: *width_mm,
+                        queued: *queued,
+                    }),
+                    widen,
+                )
+            }
+        };
+        let waiting = Waiting {
+            module: sender.to_owned(),
+            request: id,
+        };
+        let shared = Arc::clone(&self.shared);
+        match link
+            .robot
+            .request_noted(controller, move |command| {
+                shared.expect_end(command, waiting, Some(widen));
+            })
+            .await
+        {
+            Ok((_, reply)) if reply.code == ReplyCode::Ok => ok(),
+            Ok((command, reply)) => {
+                self.shared.take_end(command);
+                from_controller(&reply)
+            }
+            Err(e) => from_error(&e),
+        }
+    }
+
+    /// 응용 자세 넣기·고치기 (0050의 6): 임대를 쥔 모듈이 제 응용의 이름 공간만. 답에 둔 자세가 온다.
+    pub async fn pose_set(&self, sender: &str, set: &PoseSet) -> BusReply {
+        if let Err(reply) = self.own_pose(sender, &set.name) {
+            return *reply;
+        }
+        self.poses(ToController::PoseSet(set.clone())).await
+    }
+
+    /// 응용 자세 지우기: 임대를 쥔 모듈이 제 응용의 이름 공간만.
+    pub async fn pose_delete(&self, sender: &str, name: &PoseName) -> BusReply {
+        if let Err(reply) = self.own_pose(sender, &name.name) {
+            return *reply;
+        }
+        self.poses(ToController::PoseDelete(name.clone())).await
+    }
+
+    /// 자세 목록: 누구나.
+    pub async fn pose_list(&self, list: &PoseList) -> BusReply {
+        self.poses(ToController::PoseList(list.clone())).await
+    }
+
+    /// 보낸 모듈이 임대를 쥐었고, 자세 이름이 그 응용의 이름 공간(`<응용>/…`)이다.
+    fn own_pose(&self, sender: &str, name: &str) -> Result<(), Box<BusReply>> {
+        let holder = self.check_lease(sender)?;
+        let bad = |why: String| Box::new(answer(ReplyCode::BadValue, why));
+        match name.split_once('/') {
+            Some((app, _)) if app == holder.app => Ok(()),
+            Some((app, _)) => Err(bad(format!(
+                "{name}: 응용 {}의 자세만 바꾼다 ({app}의 이름 공간이다)",
+                holder.app
+            ))),
+            None => Err(bad(format!("응용 자세 이름은 <응용>/<자세>다: {name}"))),
+        }
+    }
+
+    /// 자세 명령을 컨트롤러에 보내고 결과(자세 목록)를 옮긴다.
+    async fn poses(&self, command: ToController) -> BusReply {
+        let Some(link) = self.shared.link() else {
+            return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
+        };
+        match link.robot.request(command).await {
+            Ok((_, reply)) if reply.code == ReplyCode::Ok => {
+                let result = match reply.result.map(|result| *result) {
+                    Some(Answer::Poses { poses }) => Some(BusAnswer::Poses { poses }),
+                    _ => None,
+                };
+                BusReply {
+                    code: ReplyCode::Ok,
+                    detail: None,
+                    blocked: None,
+                    result,
+                }
+            }
+            Ok((_, reply)) => from_controller(&reply),
+            Err(e) => from_error(&e),
+        }
+    }
+
+    /// 컨트롤러 이벤트 → 버스 이벤트: 응용 명령의 끝은 `done`·`failed`·`cancelled`로 바꾸고, 그 밖은 그대로.
+    pub fn bus_event(&self, event: Event, session: u64) -> RobotEvent {
+        let command = match &event {
+            Event::Done { command, .. }
+            | Event::GripperDone { command, .. }
+            | Event::Failed { command, .. }
+            | Event::Cancelled { command } => *command,
+            _ => return RobotEvent::Controller { event },
+        };
+        if command.session != session {
+            return RobotEvent::Controller { event };
+        }
+        let Some(Waiting { module, request }) = self.shared.take_end(command.id) else {
+            return RobotEvent::Controller { event };
+        };
+        match event {
+            Event::Done { guard, .. } => RobotEvent::Done {
+                module,
+                request,
+                guard,
+                grip: None,
+            },
+            Event::GripperDone {
+                grasped, width_mm, ..
+            } => RobotEvent::Done {
+                module,
+                request,
+                guard: None,
+                grip: Some(GripEnd { grasped, width_mm }),
+            },
+            Event::Failed { detail, .. } => RobotEvent::Failed {
+                module,
+                request,
+                detail,
+            },
+            _ => RobotEvent::Cancelled { module, request },
+        }
+    }
+}

@@ -12,7 +12,7 @@
 //! 컨트롤러와 로봇 모듈이 같이 쓰려고 컨트롤러에서 떼어 낸 크레이트다 (docs/decisions/0046-software-foundation.md의
 //! 7): 로봇 모듈이 같은 모델로 계산하고 같은 지문으로 견준다.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use sha2::{Digest, Sha256};
 
@@ -211,6 +211,12 @@ impl Kinematics {
         self.tilts
     }
 
+    /// 관절마다 축 기울기의 회전 행렬 (행이 먼저): 정기구학은 원점으로 옮긴 뒤 이만큼 돌리고 관절 축으로 돈다
+    /// ([`Kinematics::link_frames`]). 부딪힘 검사가 같은 셈으로 링크를 놓는다.
+    pub fn tilt_rotations(&self) -> [Mat3; 6] {
+        self.tilt_rotations
+    }
+
     /// 축 기울기를 뺀 설계 기구학 (관절 각 보정의 버팀 토크를 셈한다, 0049의 5).
     pub fn untilted(&self) -> Self {
         Self {
@@ -262,6 +268,14 @@ impl Kinematics {
         Pose {
             position: add(flange.position, mat_vec(&flange.rotation, &self.tool)),
             rotation: flange.rotation,
+        }
+    }
+
+    /// 도구 끝점의 자세 → 그 끝점을 내는 플랜지 자세 ([`Kinematics::tool_pose`]의 거꾸로, IK에 준다).
+    pub fn flange_for_tool(&self, tool: &Pose) -> Pose {
+        Pose {
+            position: sub(tool.position, mat_vec(&tool.rotation, &self.tool)),
+            rotation: tool.rotation,
         }
     }
 
@@ -383,6 +397,37 @@ impl Kinematics {
             }
         }
         solutions
+    }
+
+    /// IK의 해 가운데 관절 한계 안이고 `current`에 가장 가까운 해. 한계가 ±π를 넘는 관절은 2π 차이 나는 각도 본다
+    /// (예: J4의 80° ~ 235°에서 -160°는 200°다). 컨트롤러의 자세로 가기와 로봇 모듈의 길 물음이 같이 쓴다.
+    pub fn closest_solution(
+        &self,
+        target: &Pose,
+        current: &[f64; 6],
+        limits: &[(f64, f64); 6],
+    ) -> Option<[f64; 6]> {
+        let distance = |q: &[f64; 6]| {
+            q.iter()
+                .zip(current)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+        };
+        self.inverse(target)
+            .into_iter()
+            .filter_map(|solution| {
+                let mut chosen = [0.0; 6];
+                for i in 0..6 {
+                    let (low, high) = limits[i];
+                    chosen[i] = [-TAU, 0.0, TAU]
+                        .map(|turn| solution[i] + turn)
+                        .into_iter()
+                        .filter(|angle| (low..=high).contains(angle))
+                        .min_by(|a, b| (a - current[i]).abs().total_cmp(&(b - current[i]).abs()))?;
+                }
+                Some(chosen)
+            })
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
     }
 
     /// 설계 모형의 닫힌 해에서 기운 모형의 해로 뉴턴 걸음을 간다. 닿지 않으면 없다.

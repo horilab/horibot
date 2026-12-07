@@ -42,7 +42,9 @@ mod robot_file;
 mod scene;
 
 pub use robot_file::{CorrectionFile, PlaneFile, RestContactFile, RobotFile, TableFile};
-pub use scene::{Clearance, Object, PathReport, Scene};
+pub use scene::{
+    ArmSide, Attached, Clearance, Object, OtherSide, PathReport, Rules, Scene, SceneCheck,
+};
 
 /// 부딪힘 검사의 기준 (docs/decisions/0041-collision-checking.md). 컨트롤러가 로봇 설정과 설치 설정에서 읽는다.
 #[derive(Debug, Clone, PartialEq)]
@@ -162,8 +164,9 @@ pub struct Model {
     parts: Vec<Part>,
     /// 링크마다 부품 번호
     by_link: Vec<Vec<usize>>,
-    /// 관절마다 부모 링크 좌표계에서 본 원점 [mm]과 축
+    /// 관절마다 부모 링크 좌표계에서 본 원점 [mm], 축 기울기(보정 결과, 0049의 1), 축
     origins: [Vector; 6],
+    tilts: [Rotation; 6],
     axes: [Vector; 6],
     planes: Vec<Plane>,
     rest: Option<Rest>,
@@ -171,6 +174,24 @@ pub struct Model {
     /// 거리의 상한이다 (이동 검사의 걸음)
     reach: [f32; 6],
     margin: f32,
+    /// 열림 폭을 따라 움직이는 부품 (손가락): 다른 폭으로 다시 만들 때 쓴다 ([`Model::with_fingers`])
+    slides: Vec<Slide>,
+}
+
+/// 손가락처럼 열림 폭을 따라 움직이는 부품 하나 (그리퍼의 열림 방향).
+#[derive(Clone)]
+struct Slide {
+    /// 부품 번호
+    part: usize,
+    /// 틀 좌표의 조각 꼭짓점 (폭 0의 자리)
+    pieces: PiecePoints,
+    /// 링크 좌표계에서 본 부품 틀의 회전(행이 먼저)과 폭 0의 옮김 [mm]
+    rotation: [[f64; 3]; 3],
+    translation_mm: [f64; 3],
+    /// 열림 폭 1 mm에 틀 좌표로 옮겨 가는 양
+    per_mm: [f64; 3],
+    /// 다 벌린 열림 폭 [mm]
+    max: f64,
 }
 
 #[derive(Clone)]
@@ -244,7 +265,7 @@ impl Rest {
 }
 
 /// 가까운 것.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Contact {
     /// 부품 둘 (번호)
     Parts(usize, usize),
@@ -302,6 +323,20 @@ pub enum Fingers {
     Swept,
     /// 이 열림 폭 [mm]의 자리 (설계 형상과 견주는 예제는 닫은 자리 0에 둔다)
     At(f64),
+    /// 두 열림 폭 [mm] 사이를 쓸고 간 모양 (로봇 모듈이 장면의 물체와 견줄 때: 그 길 동안 손가락이 갈 수 있는 폭)
+    Between(f64, f64),
+}
+
+impl Fingers {
+    /// 폭의 범위 [mm] (다 벌린 폭 `max` 안으로).
+    fn range(self, max: f64) -> (f64, f64) {
+        let clamp = |w: f64| w.clamp(0.0, max);
+        match self {
+            Fingers::Swept => (0.0, max),
+            Fingers::At(width) => (clamp(width), clamp(width)),
+            Fingers::Between(a, b) => (clamp(a.min(b)), clamp(a.max(b))),
+        }
+    }
 }
 
 /// 형상 자료를 읽을 때 쓰는 로봇의 값 (컨트롤러가 로봇 설정과 설치 설정에서 읽어 준다).
@@ -334,6 +369,7 @@ impl Model {
         let max_width = robot.gripper_max_width;
         let mut cache: HashMap<String, PiecePoints> = HashMap::new();
         let mut specs = Vec::new();
+        let mut slides = Vec::new();
         for part in &manifest.parts {
             // 도구는 달린 것만 넣는다 (지금 도구는 그리퍼 하나다)
             let opening = match part.tool.as_str() {
@@ -365,24 +401,15 @@ impl Model {
             let mut translation_mm = [t[0][3], t[1][3], t[2][3]];
             let mut sweep = None;
             if let (Some(v), Some(max)) = (part.slide, opening) {
-                match fingers {
-                    // 닫은 자리 조각과 다 연 자리 조각을 하나로 감싼다
-                    Fingers::Swept => {
-                        sweep = Some(Vector::new(
-                            (v[0] * max) as f32,
-                            (v[1] * max) as f32,
-                            (v[2] * max) as f32,
-                        ));
-                    }
-                    // 틀 좌표의 옮김을 링크 좌표로 돌려 더한다
-                    Fingers::At(width) => {
-                        let width = width.clamp(0.0, max);
-                        for (k, row) in rotation.iter().enumerate() {
-                            translation_mm[k] +=
-                                width * (row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
-                        }
-                    }
-                }
+                slides.push(Slide {
+                    part: specs.len(),
+                    pieces: pieces.clone(),
+                    rotation,
+                    translation_mm,
+                    per_mm: v,
+                    max,
+                });
+                (translation_mm, sweep) = slid(&rotation, translation_mm, v, fingers.range(max));
             }
             specs.push(PartSpec {
                 name: part.name.clone(),
@@ -395,7 +422,58 @@ impl Model {
                 sweep,
             });
         }
-        Self::new(robot.kinematics, specs, collision, rest)
+        let mut model = Self::new(robot.kinematics, specs, collision, rest)?;
+        model.slides = slides;
+        Ok(model)
+    }
+
+    /// 손가락(열림 폭을 따라 움직이는 부품)만 `fingers`의 자리로 다시 만든 모형. 형상 자료에서 읽은 모형만 손가락을
+    /// 안다 ([`Model::load`]). 로봇 모듈은 로봇 자신·책상·벽을 컨트롤러와 같은 쓸고 간 손가락으로 보고, 장면의
+    /// 물체는 그 길의 폭으로 본다.
+    pub fn with_fingers(&self, fingers: Fingers) -> Result<Model, String> {
+        let mut model = self.clone();
+        for slide in &self.slides {
+            let (translation_mm, sweep) = slid(
+                &slide.rotation,
+                slide.translation_mm,
+                slide.per_mm,
+                fingers.range(slide.max),
+            );
+            let old = &self.parts[slide.part];
+            let spec = PartSpec {
+                name: old.name.clone(),
+                group: old.group.clone(),
+                frame: old.frame.clone(),
+                link: old.link,
+                rotation: slide.rotation,
+                translation_mm,
+                pieces: slide.pieces.clone(),
+                sweep,
+            };
+            let built = build_shape(&spec)?;
+            let part = &mut model.parts[slide.part];
+            part.offset = pose_of(&spec.rotation, spec.translation_mm);
+            part.pieces = built.pieces;
+            part.local_box = built.local_box;
+            part.points = built.points;
+        }
+        Ok(model)
+    }
+
+    /// 부품이 손가락이다 (닿아도 되는 짝 `손가락`).
+    pub fn is_finger(&self, part: usize) -> bool {
+        self.slides.iter().any(|s| s.part == part)
+    }
+
+    /// 자세에서 링크(0 ~ 6)의 자리: 베이스 좌표계에서 본 회전(행이 먼저)과 원점 [mm]. 부딪힘 검사와 같은 셈이다
+    /// (붙인 물체를 링크 6에 둔다).
+    pub fn link_pose(&self, q: &[f64; 6], link: usize) -> ([[f64; 3]; 3], [f64; 3]) {
+        let pose = links_mm(q, &self.origins, &self.tilts, &self.axes)[link];
+        let m = Mat3::from_quat(pose.rotation);
+        (
+            std::array::from_fn(|i| std::array::from_fn(|j| f64::from(m.col(j)[i]))),
+            std::array::from_fn(|i| f64::from(pose.translation[i])),
+        )
     }
 
     /// 부품과 기준으로 만든다. `rest`는 앉고 떠나는 길(쉬는 자세, 쉬는 자세 위)이고, 로봇 설정에 rest_contact가
@@ -451,6 +529,9 @@ impl Model {
         let axes = kinematics
             .axes()
             .map(|a| Vector::new(a[0] as f32, a[1] as f32, a[2] as f32));
+        let tilts = kinematics
+            .tilt_rotations()
+            .map(|m| pose_of(&m, [0.0; 3]).rotation);
         // 링크마다 원점에서 가장 먼 점 [mm]
         let mut radius = [0.0f32; LINKS];
         for part in &parts {
@@ -508,11 +589,13 @@ impl Model {
             parts,
             by_link,
             origins,
+            tilts,
             axes,
             planes,
             rest,
             reach,
             margin: settings.margin_mm as f32,
+            slides: Vec::new(),
         })
     }
 
@@ -743,7 +826,7 @@ impl Model {
 
     /// 자세의 부품 자리와 상자.
     fn place(&self, q: &[f64; 6]) -> Placed {
-        let frames = links_mm(q, &self.origins, &self.axes);
+        let frames = links_mm(q, &self.origins, &self.tilts, &self.axes);
         let world: Vec<Pose> = self
             .parts
             .iter()
@@ -767,6 +850,7 @@ impl Model {
             world,
             boxes,
             link_boxes,
+            links: frames,
             q: *q,
         }
     }
@@ -967,8 +1051,32 @@ struct Placed {
     world: Vec<Pose>,
     boxes: Vec<Aabb>,
     link_boxes: Vec<Aabb>,
+    /// 링크 0 ~ 6의 자리
+    links: [Pose; LINKS],
     /// 관절 각 [rad]
     q: [f64; 6],
+}
+
+/// 열림 폭 범위 `(lo, hi)`의 손가락 자리: 폭 0의 옮김에 `lo`만큼 연 것을 링크 좌표로 더하고, `lo`부터 `hi`까지는
+/// 틀 좌표로 쓸고 간다.
+fn slid(
+    rotation: &[[f64; 3]; 3],
+    mut translation_mm: [f64; 3],
+    per_mm: [f64; 3],
+    (lo, hi): (f64, f64),
+) -> ([f64; 3], Option<Vector>) {
+    for (k, row) in rotation.iter().enumerate() {
+        translation_mm[k] += lo * (row[0] * per_mm[0] + row[1] * per_mm[1] + row[2] * per_mm[2]);
+    }
+    let span = hi - lo;
+    let sweep = (span > 0.0).then(|| {
+        Vector::new(
+            (per_mm[0] * span) as f32,
+            (per_mm[1] * span) as f32,
+            (per_mm[2] * span) as f32,
+        )
+    });
+    (translation_mm, sweep)
 }
 
 /// 부품 하나의 형상: 조각마다 볼록 껍질과 상자 (쓸고 가는 부품은 두 자리 꼭짓점의 껍질), 부품의 상자, 꼭짓점.
@@ -1024,12 +1132,20 @@ fn pose_of(rotation: &[[f64; 3]; 3], translation_mm: [f64; 3]) -> Pose {
     )
 }
 
-/// 관절 각에서 링크 0 ~ 6의 자리 [mm]. 정기구학([`Kinematics::link_frames`])과 같은 셈을 f32로 한다.
-fn links_mm(q: &[f64; 6], origins: &[Vector; 6], axes: &[Vector; 6]) -> [Pose; LINKS] {
+/// 관절 각에서 링크 0 ~ 6의 자리 [mm]. 정기구학([`Kinematics::link_frames`])과 같은 셈을 f32로 한다: 원점으로
+/// 옮긴 뒤 축 기울기만큼 돌리고 관절 축으로 돈다. 기울기를 빼면 카메라와 인식이 쓰는 팔과 어긋난다 (J1 1.2°에
+/// 끝점이 4 ~ 14 mm, 2026-12-07).
+fn links_mm(
+    q: &[f64; 6],
+    origins: &[Vector; 6],
+    tilts: &[Rotation; 6],
+    axes: &[Vector; 6],
+) -> [Pose; LINKS] {
     let mut out = [Pose::IDENTITY; LINKS];
     let mut pose = Pose::IDENTITY;
     for k in 0..6 {
-        pose *= Pose::from_parts(origins[k], Rotation::from_axis_angle(axes[k], q[k] as f32));
+        let turn = tilts[k] * Rotation::from_axis_angle(axes[k], q[k] as f32);
+        pose *= Pose::from_parts(origins[k], turn);
         out[k + 1] = pose;
     }
     out
@@ -1199,29 +1315,32 @@ mod tests {
         assert!(fingerprint(&dir).is_err(), "없는 폴더");
     }
 
+    /// 링크 자리가 정기구학과 같다: 축 기울기가 있어도 (보정 결과의 J1, J4 기울기와 같은 크기).
     #[test]
     fn links_follow_the_kinematics() {
-        let k = arm();
-        let origins = k.origins().map(|o| {
-            Vector::new(
-                (o[0] * 1e3) as f32,
-                (o[1] * 1e3) as f32,
-                (o[2] * 1e3) as f32,
-            )
-        });
-        let axes = k
-            .axes()
-            .map(|a| Vector::new(a[0] as f32, a[1] as f32, a[2] as f32));
-        let q = [0.3, -0.7, 1.1, 2.9, -0.4, 0.8];
-        let frames = links_mm(&q, &origins, &axes);
-        for (f, want) in frames[1..].iter().zip(k.link_frames(&q)) {
-            for i in 0..3 {
-                assert!((f.translation[i] - (want.position[i] * 1e3) as f32).abs() < 1e-3);
-            }
-            let m = Mat3::from_quat(f.rotation);
-            for (i, row) in want.rotation.iter().enumerate() {
-                for (j, v) in row.iter().enumerate() {
-                    assert!((m.col(j)[i] - *v as f32).abs() < 1e-5);
+        let tilted = arm()
+            .with_tilts([
+                [0.0213, -0.0012, 0.0],
+                [0.0; 3],
+                [0.0; 3],
+                [0.0, 0.0, 0.0051],
+                [0.0; 3],
+                [0.0; 3],
+            ])
+            .expect("기울기");
+        for k in [arm(), tilted] {
+            let model = Model::new(&k, Vec::new(), &settings(vec![]), None).expect("모델");
+            let q = [0.3, -0.7, 1.1, 2.9, -0.4, 0.8];
+            let frames = links_mm(&q, &model.origins, &model.tilts, &model.axes);
+            for (f, want) in frames[1..].iter().zip(k.link_frames(&q)) {
+                for i in 0..3 {
+                    assert!((f.translation[i] - (want.position[i] * 1e3) as f32).abs() < 1e-3);
+                }
+                let m = Mat3::from_quat(f.rotation);
+                for (i, row) in want.rotation.iter().enumerate() {
+                    for (j, v) in row.iter().enumerate() {
+                        assert!((m.col(j)[i] - *v as f32).abs() < 1e-5);
+                    }
                 }
             }
         }
@@ -1408,15 +1527,14 @@ mod tests {
         let tip = cube("손목 2/끝", "손목 2", 6, [0.0, 0.0, 100.0], 1.0);
         let model = Model::new(&arm(), vec![tip], &settings(vec![]), None).expect("모델");
         // 임의의 작은 관절 걸음에서 점이 움직인 거리 ≤ Σ reach |Δq|
-        let origins = model.origins;
-        let axes = model.axes;
+        let (origins, tilts, axes) = (model.origins, model.tilts, model.axes);
         let p = Vector::new(0.0, 0.0, 100.0);
         let a = [0.2, -0.4, 0.9, 2.5, 0.3, -1.0];
         for k in 0..6 {
             let mut b = a;
             b[k] += 0.01;
-            let pa = links_mm(&a, &origins, &axes)[6] * p;
-            let pb = links_mm(&b, &origins, &axes)[6] * p;
+            let pa = links_mm(&a, &origins, &tilts, &axes)[6] * p;
+            let pb = links_mm(&b, &origins, &tilts, &axes)[6] * p;
             let moved = (pa - pb).length();
             assert!(
                 moved <= model.reach[k] * 0.01 + 1e-3,

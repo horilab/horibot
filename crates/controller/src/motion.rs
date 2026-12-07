@@ -394,13 +394,7 @@ fn flange_target(context: &Context, start: &[f64; 6], goal: &Goal) -> Result<Pos
                     "끝점 자세에 수가 아닌 값이 있다".to_owned(),
                 ));
             }
-            let tool = kinematics.tool();
-            let reach: Vec3 =
-                std::array::from_fn(|i| (0..3).map(|j| pose.rotation[i][j] * tool[j]).sum::<f64>());
-            Ok(Pose {
-                rotation: pose.rotation,
-                position: std::array::from_fn(|i| pose.position[i] - reach[i]),
-            })
+            Ok(kinematics.flange_for_tool(pose))
         }
         Goal::Offset { tool_frame, offset } => {
             if offset.iter().any(|v| !v.is_finite()) {
