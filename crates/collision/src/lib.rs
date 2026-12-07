@@ -41,6 +41,49 @@ use serde::Deserialize;
 mod robot_file;
 mod scene;
 
+/// 셈 세기 (기능 `counters`, build/optimization-2026-12-07/plan.md의 C0): 이 스레드가 부른 GJK 수, 자리를 셈한 부품
+/// 수, 견준 상자 짝 수. 벤치가 자세마다 읽고 0으로 돌린다. 기능을 켜지 않으면 셈에 끼지 않는다.
+#[cfg(feature = "counters")]
+pub mod counters {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GJK: Cell<u64> = const { Cell::new(0) };
+        static PLACED: Cell<u64> = const { Cell::new(0) };
+        static BOXES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn gjk() {
+        GJK.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn placed(n: usize) {
+        PLACED.with(|c| c.set(c.get() + n as u64));
+    }
+
+    pub(crate) fn boxes() {
+        BOXES.with(|c| c.set(c.get() + 1));
+    }
+
+    /// (GJK, 부품 자리, 상자 짝)을 읽고 0으로 돌린다.
+    pub fn take() -> [u64; 3] {
+        [
+            GJK.with(Cell::take),
+            PLACED.with(Cell::take),
+            BOXES.with(Cell::take),
+        ]
+    }
+}
+
+/// 세는 값 하나를 더한다 (기능 `counters`가 꺼지면 아무것도 하지 않는다).
+macro_rules! count {
+    ($what:ident $(, $n:expr)?) => {
+        #[cfg(feature = "counters")]
+        crate::counters::$what($($n)?);
+    };
+}
+pub(crate) use count;
+
 pub use robot_file::{CorrectionFile, PlaneFile, RestContactFile, RobotFile, TableFile};
 pub use scene::{
     ArmSide, Attached, Clearance, Object, OtherSide, PathReport, Rules, Scene, SceneCheck,
@@ -265,7 +308,7 @@ impl Rest {
 }
 
 /// 가까운 것.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Contact {
     /// 부품 둘 (번호)
     Parts(usize, usize),
@@ -826,6 +869,7 @@ impl Model {
 
     /// 자세의 부품 자리와 상자.
     fn place(&self, q: &[f64; 6]) -> Placed {
+        count!(placed, self.parts.len());
         let frames = links_mm(q, &self.origins, &self.tilts, &self.axes);
         let world: Vec<Pose> = self
             .parts
@@ -903,6 +947,7 @@ impl Model {
                 if gap(&box_a, box_b) >= best {
                     continue;
                 }
+                count!(gjk);
                 let (distance, points) =
                     match query::closest_points(wi, &a.shape, wj, &b.shape, best) {
                         // 볼록 다면체끼리는 늘 된다. 안 되면 겹친 것으로 본다 (안전한 쪽)
@@ -1157,12 +1202,14 @@ fn merge(a: &Aabb, b: &Aabb) -> Aabb {
 
 /// 두 상자 사이의 틈 [mm] (겹치면 0).
 fn gap(a: &Aabb, b: &Aabb) -> f32 {
+    count!(boxes);
     let d = (a.mins - b.maxs).max(b.mins - a.maxs).max(Vector::ZERO);
     d.length()
 }
 
 /// 상자가 평면에서 팔 쪽으로 떨어진 거리의 하한 [mm] (넘었으면 0 이하).
 fn box_above(b: &Aabb, plane: &Plane) -> f32 {
+    count!(boxes);
     let n = plane.normal;
     // 법선 쪽으로 가장 낮은 꼭짓점
     let corner = Vector::new(

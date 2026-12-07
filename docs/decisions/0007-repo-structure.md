@@ -42,6 +42,7 @@ horibot/
 │   ├── client/       컨트롤러 API(WSS)의 클라이언트와 명령 줄 도구(horibot-remote). 로봇 모듈, 통합 시험이 쓴다
 │   ├── kinematics/   컨트롤러에서 떼어 낸 기구학 (정기구학, IK). 컨트롤러와 로봇 모듈이 같이 쓴다
 │   ├── collision/    컨트롤러에서 떼어 낸 부딪힘 검사 (0041). 컨트롤러와 로봇 모듈이 같이 쓴다
+│   ├── collision-reference/  얼린 옛 부딪힘 검사: 빠르게 고친 collision이 비트까지 같은 답을 내는지 견주는 시험과 예제만 쓴다
 │   ├── robot-module/ 로봇 모듈: Zenoh와 컨트롤러 API를 잇는다. 명령 임대, 장면과 물체 검사 (0046)
 │   ├── controller/   컨트롤러: 실행 루프, 안전 검사, 경로 계획(궤적, 0033), 조종권, API 서버(펜던트 화면, WSS), 기록, 서보 준비·맨 서보 확인 명령
 │   └── bench/        파이에서 미리 재는 시험 프로그램: 교차 빌드 확인, 실행 루프 부하 시험 (0026)
@@ -77,7 +78,7 @@ horibot/
   - 서보에 직접 닿는 코드(시리얼 포트, 서보 SDK, servo 패키지)는 `crates/servo`와 Python 기준 구현(`packages/servo`)에만 있다. 모듈과 응용은 컨트롤러를 거친다.
   - 파이에서도 도는 servo, camera와 응용이 따로 설치해 쓸 bus, camera-calibration은 무거운 라이브러리를 불러오지 않는다.
   - 따로 설치되는 것(servo, camera, bus, camera-calibration)은 불러오는 것을 모두 자기 pyproject에 적는다. 한 환경에 다 깔린 PC에서는 빠진 의존성이 드러나지 않기 때문이다.
-  - Rust: servo, api, kinematics는 다른 horibot 크레이트를 부르지 않는다. collision은 kinematics만, client는 api만 부른다. controller는 servo, api, kinematics, collision을 부른다 (시험에서는 client도 부른다: 서비스의 통합 시험이 로봇 모듈과 같은 클라이언트로 붙는다). robot-module은 api, client, kinematics, collision만 부르고 controller는 부르지 않는다: 컨트롤러 안쪽에 닿지 않고 같은 기구학과 부딪힘 검사를 쓴다 ([0046](0046-software-foundation.md)). 시험에서는 controller와 servo도 부른다: 버스 통합 시험이 컨트롤러 서비스를 시뮬레이션 서보로 프로세스 안에 띄운다 ([0050](0050-application-path.md)). bench는 servo와 controller의 실시간 함수(rt)를 부른다 (실행 명령과 같은 코드로 잰다, [0026](0026-pi-runtime-deploy-records.md)). 시리얼 크레이트는 servo만 쓴다.
+  - Rust: servo, api, kinematics는 다른 horibot 크레이트를 부르지 않는다. collision은 kinematics만, client는 api만 부른다. controller는 servo, api, kinematics, collision을 부른다 (시험에서는 client도 부른다: 서비스의 통합 시험이 로봇 모듈과 같은 클라이언트로 붙는다). robot-module은 api, client, kinematics, collision만 부르고 controller는 부르지 않는다: 컨트롤러 안쪽에 닿지 않고 같은 기구학과 부딪힘 검사를 쓴다 ([0046](0046-software-foundation.md)). 시험에서는 controller와 servo도 부른다: 버스 통합 시험이 컨트롤러 서비스를 시뮬레이션 서보로 프로세스 안에 띄운다 ([0050](0050-application-path.md)). collision-reference는 kinematics만 부르고, robot-module의 시험과 예제만 부른다. bench는 servo와 controller의 실시간 함수(rt)를 부른다 (실행 명령과 같은 코드로 잰다, [0026](0026-pi-runtime-deploy-records.md)). 시리얼 크레이트는 servo만 쓴다.
   - 펜던트 화면 ([0048](0048-pendant-screen.md)의 9): contract는 아무것도 부르지 않는다. panels는 react와 contract만, scene은 react, three, R3F, contract만 부른다. 연결, 상태 저장(zustand), drei는 app만 쓰고, 꾸러미는 app을 부르지 않는다.
 - 경계는 문서에만 두지 않고 코드 검사로 막는다.
   - Python: `tests/test_structure.py`가 커밋 전 검사에서 위 규칙을 모두 본다. 규칙의 원본은 그 파일이고, 아직 없는 패키지(camera-calibration)와 크레이트(kinematics, collision, robot-module)의 규칙도 미리 들어 있다. 규칙이 없는 새 패키지는 테스트를 통과하지 못한다. 서보에 직접 닿는 import는 ruff(banned-api)가 편집기에서도 바로 표시한다.

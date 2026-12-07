@@ -22,9 +22,15 @@ zenoh = { version = "=1.10.2", default-features = false, features = ["transport_
 [lints]
 workspace = true
 
+[features]
+# 벤치가 부딪힘 검사의 셈을 센다 (horibot-collision의 counters)
+counters = ["horibot-collision/counters"]
+
 [dev-dependencies]
 # 버스 통합 시험(tests/bus.rs)이 컨트롤러 서비스를 프로세스 안에 시뮬레이션 서보로 띄운다 (tests/serve.rs와 같은 꼴)
 horibot-controller = { version = "0.1.0", path = "../controller" }
 horibot-servo = { version = "0.1.0", path = "../servo" }
 # 시험에서 볼록 조각의 꼭짓점을 만든다 (부딪힘 검사와 같은 판)
 parry3d = "0.28.0"
+# 빠르게 고친 부딪힘 검사가 얼린 옛 셈과 같은 답을 내는지 견준다 (tests/same_as_reference.rs, 예제 scene_bench --compare)
+horibot-collision-reference = { version = "0.1.0", path = "../collision-reference" }

@@ -16,5 +16,9 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 # 형상 자료의 지문 (0046의 5): Python hashlib과 같은 SHA-256
 sha2 = "0.11.1"
 
+[features]
+# 셈 세기 (`counters` 모듈): 벤치가 자세마다 GJK 수, 자리를 셈한 부품 수, 견준 상자 짝 수를 본다. 켜지 않으면 셈에 끼지 않는다
+counters = []
+
 [lints]
 workspace = true

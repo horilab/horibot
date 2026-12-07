@@ -30,5 +30,9 @@ opt-level = 2
 [profile.dev.package.horibot-collision]
 opt-level = 2
 
+# 얼린 옛 부딪힘 검사: 새 셈과 같은 자세 수십만 개를 견준다
+[profile.dev.package.horibot-collision-reference]
+opt-level = 2
+
 [profile.dev.package.horibot-kinematics]
 opt-level = 2

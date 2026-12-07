@@ -1,0 +1,217 @@
+//! 로봇 모델 파일: 컨트롤러가 로봇 설정과 설치 설정에서 꺼내 PC의 모듈에 내주는 값 (docs/decisions/0046의 5, 9,
+//! 0023의 1). 로봇 모듈(장면과 길 찾기)과 카메라 캘리브레이션 모듈이 이 파일 하나로 같은 로봇 모델을 쓴다:
+//! 모듈이 로봇 설정을 따로 읽으면 모델이 두 벌이 된다.
+//!
+//! 컨트롤러의 `model` 명령이 쓴다 (`cargo run -p horibot-controller -- model --out <파일>`). 길이는 m, 각은 rad,
+//! 여유와 평면은 mm다. 컨트롤러에 붙은 모듈은 같은 값을 API의 로봇 모델 받기로 받는다 (0050의 1).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use horibot_kinematics::Kinematics;
+use serde::{Deserialize, Serialize};
+
+use crate::{CollisionSettings, Fingers, Model, RestContact, Robot, SafetyPlane};
+
+/// 로봇 모델 파일.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RobotFile {
+    /// 기구학의 지문 (API 인사의 `kinematics_hash`와 같다)
+    pub kinematics_hash: String,
+    /// 관절마다 부모 좌표계에서 본 원점 [m] (영점 자세에서 모든 링크 좌표계가 베이스와 같은 방향)
+    pub origins_m: [[f64; 3]; 6],
+    /// 관절 축 (부모 좌표계)
+    pub axes: [[f64; 3]; 6],
+    /// 관절마다 축의 작은 기울기: 부모 좌표계에서 본 회전 벡터 [rad] (보정 결과, 0049의 5). 원점으로 옮긴 뒤 이만큼
+    /// 돌리고 관절 축으로 돈다. 없으면 0이다
+    #[serde(default)]
+    pub tilts_rad: [[f64; 3]; 6],
+    /// 플랜지: J6 좌표계에서 본 회전(행이 먼저)과 위치 [m]
+    pub flange_rotation: [[f64; 3]; 3],
+    pub flange_position_m: [f64; 3],
+    /// 도구 끝점: 플랜지 좌표계에서 본 위치 [m] (설치 설정)
+    pub tool_m: [f64; 3],
+    /// 관절마다 소프트 한계 [아래, 위] [rad]
+    pub limits_rad: [[f64; 2]; 6],
+    /// 이름 붙은 자세 [rad]
+    pub poses_rad: BTreeMap<String, [f64; 6]>,
+    /// 부딪힘 검사의 여유 [mm]
+    pub margin_mm: f64,
+    /// 안전 평면 (설치 설정)
+    pub planes: Vec<PlaneFile>,
+    /// 쉬는 자세의 닿음
+    pub rest_contact: Option<RestContactFile>,
+    /// 달린 그리퍼의 다 벌린 열림 폭 [mm]. 그리퍼가 없으면 없다
+    pub gripper_max_width_mm: Option<f64>,
+    /// 관절 각 보정 (0049의 5): 서보가 읽은 각 → 실제 관절 각. 보정이 없으면 없다
+    #[serde(default)]
+    pub correction: Option<CorrectionFile>,
+}
+
+/// 관절 각 보정: 실제 각 = 읽은 각 + 표(버팀 토크) + 한결같은 몫. 버팀 토크는 이 무게 모형이 축 기울기 없는
+/// 기구학으로 읽은 각에서 낸다 (컨트롤러의 `correction`, 카메라 캘리브레이션 모듈의 `correction`과 같은 셈).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionFile {
+    /// 보정 결과 파일과 무게 모형의 지문
+    pub fingerprint: String,
+    pub gravity_m_s2: f64,
+    /// 링크 1 ~ 6의 질량 [kg]과 링크 좌표계에서 본 무게 중심 [m]
+    pub mass_kg: [f64; 6],
+    pub center_m: [[f64; 3]; 6],
+    /// 관절마다 한결같은 몫 [rad]
+    pub offsets_rad: [f64; 6],
+    /// 관절마다 버팀 토크 [N·m] → 더할 각 [rad]의 마디 (마디 사이는 곧게, 끝 밖은 끝 값). 표가 없는 관절은 없다
+    pub tables: [Option<TableFile>; 6],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableFile {
+    pub torque_nm: Vec<f64>,
+    pub add_rad: Vec<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaneFile {
+    pub name: String,
+    pub normal: [f64; 3],
+    pub offset_mm: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestContactFile {
+    pub groups: [String; 2],
+    pub to: String,
+    pub within_rad: f64,
+}
+
+impl RobotFile {
+    /// 기구학, 부딪힘 검사의 기준, 한계, 자세, 그리퍼 폭으로 만든다 (컨트롤러가 부른다).
+    pub fn new(
+        kinematics: &Kinematics,
+        collision: &CollisionSettings,
+        limits: [[f64; 2]; 6],
+        poses: &BTreeMap<String, [f64; 6]>,
+        gripper_max_width: Option<f64>,
+    ) -> Self {
+        Self {
+            kinematics_hash: kinematics.fingerprint(),
+            origins_m: *kinematics.origins(),
+            axes: kinematics.axes(),
+            tilts_rad: kinematics.tilts(),
+            flange_rotation: kinematics.flange_rotation(),
+            flange_position_m: kinematics.flange_position(),
+            tool_m: kinematics.tool(),
+            limits_rad: limits,
+            poses_rad: poses.clone(),
+            margin_mm: collision.margin_mm,
+            planes: collision
+                .planes
+                .iter()
+                .map(|p| PlaneFile {
+                    name: p.name.clone(),
+                    normal: p.normal,
+                    offset_mm: p.offset_mm,
+                })
+                .collect(),
+            rest_contact: collision.rest_contact.as_ref().map(|c| RestContactFile {
+                groups: c.groups.clone(),
+                to: c.to.clone(),
+                within_rad: c.within,
+            }),
+            gripper_max_width_mm: gripper_max_width,
+            correction: None,
+        }
+    }
+
+    /// 관절 각 보정을 싣는다.
+    pub fn with_correction(mut self, correction: Option<CorrectionFile>) -> Self {
+        self.correction = correction;
+        self
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
+        let file: Self =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        file.checked()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// 로봇 모델 받기의 답(API)에서 읽는다. 파일과 같은 값이다.
+    pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
+        let file: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        file.checked()
+    }
+
+    /// 적힌 기구학 지문이 값으로 셈한 것과 같아야 한다.
+    fn checked(self) -> Result<Self, String> {
+        let kinematics = self.kinematics()?;
+        if kinematics.fingerprint() != self.kinematics_hash {
+            return Err(format!(
+                "기구학 지문이 {}인데 값으로 셈하면 {}다",
+                self.kinematics_hash,
+                kinematics.fingerprint()
+            ));
+        }
+        Ok(self)
+    }
+
+    pub fn kinematics(&self) -> Result<Kinematics, String> {
+        Kinematics::new(
+            self.origins_m,
+            self.axes,
+            self.flange_rotation,
+            self.flange_position_m,
+        )?
+        .with_tool(self.tool_m)
+        .with_tilts(self.tilts_rad)
+    }
+
+    pub fn collision(&self) -> CollisionSettings {
+        CollisionSettings {
+            margin_mm: self.margin_mm,
+            planes: self
+                .planes
+                .iter()
+                .map(|p| SafetyPlane {
+                    name: p.name.clone(),
+                    normal: p.normal,
+                    offset_mm: p.offset_mm,
+                })
+                .collect(),
+            rest_contact: self.rest_contact.as_ref().map(|c| RestContact {
+                groups: c.groups.clone(),
+                to: c.to.clone(),
+                within: c.within_rad,
+            }),
+        }
+    }
+
+    /// 형상 자료(`dir`, 보통 `data/collision`)로 부딪힘 검사를 만든다.
+    pub fn model(&self, dir: &Path, fingers: Fingers) -> Result<Model, String> {
+        let kinematics = self.kinematics()?;
+        let collision = self.collision();
+        Model::load(
+            dir,
+            &Robot {
+                kinematics: &kinematics,
+                collision: &collision,
+                poses: &self.poses_rad,
+                gripper_max_width: self.gripper_max_width_mm,
+            },
+            fingers,
+        )
+    }
+
+    /// 이름 붙은 자세 [rad].
+    pub fn pose(&self, name: &str) -> Option<[f64; 6]> {
+        self.poses_rad.get(name).copied()
+    }
+}

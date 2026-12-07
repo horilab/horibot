@@ -50,6 +50,8 @@ CRATE_ALLOWED_INTERNAL: dict[str, set[str]] = {
     "horibot-api": set(),
     "horibot-kinematics": set(),
     "horibot-collision": {"horibot-kinematics"},
+    # 얼린 옛 부딪힘 검사: 새 셈과 견주는 시험과 예제만 쓴다 (build/optimization-2026-12-07/plan.md의 C0)
+    "horibot-collision-reference": {"horibot-kinematics"},
     "horibot-client": {"horibot-api"},
     "horibot-controller": {
         "horibot-servo",
@@ -71,7 +73,11 @@ CRATE_ALLOWED_INTERNAL: dict[str, set[str]] = {
 # 제품 코드의 방향(위)은 그대로다.
 CRATE_ALLOWED_DEV: dict[str, set[str]] = {
     "horibot-controller": {"horibot-client"},
-    "horibot-robot-module": {"horibot-controller", "horibot-servo"},
+    "horibot-robot-module": {
+        "horibot-controller",
+        "horibot-servo",
+        "horibot-collision-reference",
+    },
 }
 
 # 시리얼 포트를 여는 크레이트. 서보에 닿는 길이라 horibot-servo만 쓴다.

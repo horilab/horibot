@@ -1199,6 +1199,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "horibot-collision-reference"
+version = "0.1.0"
+dependencies = [
+ "horibot-kinematics",
+ "parry3d",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "horibot-controller"
 version = "0.1.0"
 dependencies = [
@@ -1243,6 +1254,7 @@ dependencies = [
  "horibot-api",
  "horibot-client",
  "horibot-collision",
+ "horibot-collision-reference",
  "horibot-controller",
  "horibot-kinematics",
  "horibot-servo",

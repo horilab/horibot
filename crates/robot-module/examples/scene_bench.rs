@@ -4,7 +4,12 @@
 //!
 //!     cargo run --release -p horibot-robot-module --example scene_bench -- --model <로봇 모델 파일>
 //!         --scene <장면 파일> --motions <동작 파일> [--collision data/collision] [--speed-deg-s 30]
-//!         [--rate-hz 30] [--out <결과 파일>]
+//!         [--rate-hz 30] [--out <결과 파일>] [--compare [--poses <자세 파일>]]
+//!
+//! `--compare`는 재지 않고 얼린 옛 셈(horibot-collision-reference)과 답을 견준다 (build/optimization-2026-12-07/plan.md의
+//! C0): 동작마다 길 검사, 같은 걸음의 자세 하나씩, 흐름 목표 사이의 길. `--poses`(부딪힘 검토의 자세 파일,
+//! `[{"tag": …, "q_deg": […]}, …]`)를 주면 자세마다 로봇 자신의 두 질문과 이웃한 자세 사이의 관절 이동도 견준다.
+//! 하나라도 다르면 오류로 끝난다.
 //!
 //! 동작 파일은 `{"motions": [{"name": …, "kind": …, "fingers_mm": …, "touch": [물체 이름…], "line": true,
 //! "poses": [{"q_deg": [J1 … J6], "flange_m": 4×4 또는 null}, …]}]}`이다. 설계 코드의 관절 각은 축 기울기 없는
@@ -29,6 +34,7 @@ use horibot_collision::{
     ArmSide, Fingers, MIN_STEP_MM, Model, OtherSide, PathReport, RobotFile, Rules, Scene,
     SceneCheck, WINDOW_MM,
 };
+use horibot_collision_reference as old;
 use horibot_kinematics::{Kinematics, Pose, PoseLine};
 use serde::{Deserialize, Serialize};
 
@@ -190,6 +196,10 @@ struct Options {
     speed_deg_s: f64,
     rate_hz: f64,
     out: Option<PathBuf>,
+    /// 재지 않고 옛 셈과 견준다
+    compare: bool,
+    /// 견줄 때 로봇 자신의 질문을 볼 자세 파일
+    poses: Option<PathBuf>,
 }
 
 impl Options {
@@ -198,8 +208,13 @@ impl Options {
         let (mut model, mut scene, mut motions, mut out) = (None, None, None, None);
         let mut collision = PathBuf::from("data/collision");
         let (mut speed_deg_s, mut rate_hz) = (30.0, 30.0);
+        let (mut compare, mut poses) = (false, None);
         let mut it = args.iter();
         while let Some(key) = it.next() {
+            if key == "--compare" {
+                compare = true;
+                continue;
+            }
             let value = it.next().ok_or_else(|| format!("{key}의 값이 없다"))?;
             let number = || -> Result<f64, String> {
                 value.parse().map_err(|e| format!("{key} {value}: {e}"))
@@ -212,6 +227,7 @@ impl Options {
                 "--speed-deg-s" => speed_deg_s = number()?,
                 "--rate-hz" => rate_hz = number()?,
                 "--out" => out = Some(PathBuf::from(value)),
+                "--poses" => poses = Some(PathBuf::from(value)),
                 _ => return Err(format!("모르는 인자: {key}")),
             }
         }
@@ -223,6 +239,8 @@ impl Options {
             speed_deg_s,
             rate_hz,
             out,
+            compare,
+            poses,
         })
     }
 }
@@ -324,6 +342,7 @@ fn walk(
     reach: &[f32; 6],
     path: &[[f64; 6]],
     times: &mut Vec<f64>,
+    counts: &mut Vec<[u64; 3]>,
 ) -> usize {
     let lengths: Vec<f64> = path
         .windows(2)
@@ -339,8 +358,14 @@ fn walk(
     loop {
         let q = at_distance(path, &lengths, d);
         let t = Instant::now();
+        #[cfg(feature = "counters")]
+        horibot_collision::counters::take();
         let clearance = check.clearance(&q, WINDOW_MM);
         times.push(ms(t));
+        #[cfg(feature = "counters")]
+        counts.push(horibot_collision::counters::take());
+        #[cfg(not(feature = "counters"))]
+        let _ = &counts;
         poses += 1;
         if d >= total {
             return poses;
@@ -443,6 +468,9 @@ fn main() -> Result<(), String> {
     if let Some(m) = file.motions.iter().find(|m| m.poses.is_empty()) {
         return Err(format!("{}: 길에 자세가 없다", m.name));
     }
+    if options.compare {
+        return compare(&options, &file);
+    }
     // 손가락 폭마다 물체와 견줄 모형 (폭은 몇 가지뿐이다)
     let mut grips: Vec<(f64, Model)> = Vec::new();
     for motion in &file.motions {
@@ -479,6 +507,8 @@ fn main() -> Result<(), String> {
     }
 
     let mut pose_times = Vec::new();
+    // 자세마다 (GJK, 부품 자리, 상자 짝): 기능 counters로 빌드했을 때만 찬다
+    let mut pose_counts: Vec<[u64; 3]> = Vec::new();
     let mut pose_by_kind: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut target_times = Vec::new();
     let mut results = Vec::with_capacity(file.motions.len());
@@ -522,7 +552,7 @@ fn main() -> Result<(), String> {
             Err(report) => (false, *report),
         };
         let mut times = Vec::new();
-        let poses = walk(&check, &reach, &path, &mut times);
+        let poses = walk(&check, &reach, &path, &mut times, &mut pose_counts);
         pose_times.extend_from_slice(&times);
         pose_by_kind
             .entry(motion.kind.clone())
@@ -576,6 +606,23 @@ fn main() -> Result<(), String> {
             "  {kind}: 중간 {:.3}, 99% {:.3}, 최대 {:.3} ({}자세)",
             s.median_ms, s.p99_ms, s.max_ms, s.count
         );
+    }
+    if !pose_counts.is_empty() {
+        for (k, what) in ["GJK", "자리를 셈한 부품", "견준 상자 짝"]
+            .iter()
+            .enumerate()
+        {
+            let mut values: Vec<u64> = pose_counts.iter().map(|c| c[k]).collect();
+            values.sort_unstable();
+            let at = |p: f64| values[((values.len() - 1) as f64 * p).round() as usize];
+            let mean = values.iter().sum::<u64>() as f64 / values.len() as f64;
+            println!(
+                "  자세 하나의 {what}: 평균 {mean:.1}, 중간 {}, 99% {}, 최대 {}",
+                at(0.5),
+                at(0.99),
+                values[values.len() - 1]
+            );
+        }
     }
     println!(
         "흐름 목표 하나 [ms] (기준: 99%가 10 안): 중간 {:.3}, 99% {:.3}, 최대 {:.3} ({}개)",
@@ -647,5 +694,331 @@ fn main() -> Result<(), String> {
         fs::write(out, text + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
         println!("썼다: {}", out.display());
     }
+    Ok(())
+}
+
+// ===== 옛 셈과 견주기 (--compare, build/optimization-2026-12-07/plan.md의 2.3 C0) =====
+
+/// 견줄 꼴의 짝: (갈래, 번호 둘).
+type ContactKey = Option<(u8, usize, usize)>;
+
+fn contact_new(c: Option<horibot_collision::Contact>) -> ContactKey {
+    c.map(|c| match c {
+        horibot_collision::Contact::Parts(a, b) => (0, a, b),
+        horibot_collision::Contact::Plane(a, b) => (1, a, b),
+    })
+}
+
+fn contact_old(c: Option<old::Contact>) -> ContactKey {
+    c.map(|c| match c {
+        old::Contact::Parts(a, b) => (0, a, b),
+        old::Contact::Plane(a, b) => (1, a, b),
+    })
+}
+
+type ClearanceKey = (u32, u32, String, String, String, u32);
+
+fn clearance_new(c: &horibot_collision::Clearance) -> ClearanceKey {
+    let s = |v: f32| v.to_bits();
+    (
+        s(c.slack),
+        s(c.distance),
+        c.what.clone(),
+        c.arm.clone(),
+        c.other.clone(),
+        s(c.margin),
+    )
+}
+
+fn clearance_old(c: &old::Clearance) -> ClearanceKey {
+    let s = |v: f32| v.to_bits();
+    (
+        s(c.slack),
+        s(c.distance),
+        c.what.clone(),
+        c.arm.clone(),
+        c.other.clone(),
+        s(c.margin),
+    )
+}
+
+type ReportKey = (bool, usize, ClearanceKey, u64, [u64; 6]);
+
+fn report_new(r: Result<PathReport, Box<PathReport>>) -> ReportKey {
+    let (ok, r) = match r {
+        Ok(r) => (true, r),
+        Err(r) => (false, *r),
+    };
+    (
+        ok,
+        r.samples,
+        clearance_new(&r.tightest),
+        r.at.to_bits(),
+        r.q.map(f64::to_bits),
+    )
+}
+
+fn report_old(r: Result<old::PathReport, Box<old::PathReport>>) -> ReportKey {
+    let (ok, r) = match r {
+        Ok(r) => (true, r),
+        Err(r) => (false, *r),
+    };
+    (
+        ok,
+        r.samples,
+        clearance_old(&r.tightest),
+        r.at.to_bits(),
+        r.q.map(f64::to_bits),
+    )
+}
+
+/// 견준 수와 다른 수, 두 셈의 시간 [ms].
+#[derive(Default)]
+struct Tally {
+    seen: usize,
+    differ: usize,
+    new_ms: f64,
+    old_ms: f64,
+}
+
+impl Tally {
+    fn add<T: PartialEq + std::fmt::Debug>(
+        &mut self,
+        what: &str,
+        a: T,
+        a_ms: f64,
+        b: T,
+        b_ms: f64,
+    ) {
+        self.seen += 1;
+        self.new_ms += a_ms;
+        self.old_ms += b_ms;
+        if a != b {
+            self.differ += 1;
+            if self.differ <= 5 {
+                eprintln!("다름 {what}:\n  새 {a:?}\n  옛 {b:?}");
+            }
+        }
+    }
+
+    fn line(&self, name: &str) -> String {
+        format!(
+            "{name}: {}개 가운데 다른 것 {}개, 시간 새 {:.1} ms · 옛 {:.1} ms ({:.2}배)",
+            self.seen,
+            self.differ,
+            self.new_ms,
+            self.old_ms,
+            if self.new_ms > 0.0 {
+                self.old_ms / self.new_ms
+            } else {
+                0.0
+            }
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct TaggedPose {
+    q_deg: [f64; 6],
+}
+
+/// 옛 셈과 견준다: 동작마다 길 검사(polyline), 같은 걸음의 자세 하나씩(clearance), 흐름 목표 사이의 길(path).
+/// 자세 파일(`--poses`)이 있으면 자세마다 로봇 자신의 두 질문(nearest, first_within)과 이웃한 자세 사이의 관절
+/// 이동(check_move). 하나라도 다르면 오류로 끝난다.
+fn compare(options: &Options, file: &MotionFile) -> Result<(), String> {
+    let robot = RobotFile::load(&options.model)?;
+    let own = robot.model(&options.collision, Fingers::Swept)?;
+    let robot_old = old::RobotFile::load(&options.model)?;
+    let own_old = robot_old.model(&options.collision, old::Fingers::Swept)?;
+    let kin = robot.kinematics()?;
+    let nominal = kin.untilted();
+    let limits = robot.limits_rad.map(|[lower, upper]| (lower, upper));
+    let scene = Scene::load(&options.scene)?;
+    let scene_old = old::Scene::load(&options.scene)?;
+    let reach = own.reach();
+    let step = (options.speed_deg_s / options.rate_hz).to_radians();
+    let (mut paths, mut poses, mut targets, mut queries, mut moves) = (
+        Tally::default(),
+        Tally::default(),
+        Tally::default(),
+        Tally::default(),
+        Tally::default(),
+    );
+    for motion in &file.motions {
+        let Ok(solved) = solve_path(motion, &kin, &nominal, &limits) else {
+            continue;
+        };
+        let path = solved.path;
+        let grip = own.with_fingers(Fingers::At(motion.fingers_mm))?;
+        let grip_old = own_old.with_fingers(old::Fingers::At(motion.fingers_mm))?;
+        let rules = Rules {
+            touch: motion
+                .touch
+                .iter()
+                .map(|name| (ArmSide::Fingers, OtherSide::Object(name.clone())))
+                .collect(),
+            margins: Vec::new(),
+        };
+        let rules_old = old::Rules {
+            touch: motion
+                .touch
+                .iter()
+                .map(|name| (old::ArmSide::Fingers, old::OtherSide::Object(name.clone())))
+                .collect(),
+            margins: Vec::new(),
+        };
+        let check = SceneCheck {
+            own: &own,
+            grip: &grip,
+            scene: &scene,
+            rules: &rules,
+        };
+        let check_old = old::SceneCheck {
+            own: &own_old,
+            grip: &grip_old,
+            scene: &scene_old,
+            rules: &rules_old,
+        };
+        let t = Instant::now();
+        let a = report_new(check.polyline(&path[0], &path[1..]));
+        let a_ms = ms(t);
+        let t = Instant::now();
+        let b = report_old(check_old.polyline(&path[0], &path[1..]));
+        paths.add(&format!("{} polyline", motion.name), a, a_ms, b, ms(t));
+        // 같은 걸음의 자세 하나씩 (걸음은 새 셈의 남는 거리로 간다: 다르면 이미 센다)
+        let lengths: Vec<f64> = path
+            .windows(2)
+            .map(|w| {
+                (0..6)
+                    .map(|k| f64::from(reach[k]) * (w[1][k] - w[0][k]).abs())
+                    .sum()
+            })
+            .collect();
+        let total: f64 = lengths.iter().sum();
+        let mut d = 0.0f64;
+        loop {
+            let q = at_distance(&path, &lengths, d);
+            let t = Instant::now();
+            let c = check.clearance(&q, WINDOW_MM);
+            let a_ms = ms(t);
+            let t = Instant::now();
+            let c_old = check_old.clearance(&q, old::WINDOW_MM);
+            let b_ms = ms(t);
+            let slack = c.slack;
+            poses.add(
+                &format!("{} clearance {q:?}", motion.name),
+                clearance_new(&c),
+                a_ms,
+                clearance_old(&c_old),
+                b_ms,
+            );
+            if d >= total {
+                break;
+            }
+            d = (d + f64::from(slack.max(MIN_STEP_MM))).min(total);
+        }
+        let stream = stream_targets(&path, step);
+        for pair in stream.windows(2) {
+            let t = Instant::now();
+            let a = report_new(check.path(&pair[0], &pair[1]));
+            let a_ms = ms(t);
+            let t = Instant::now();
+            let b = report_old(check_old.path(&pair[0], &pair[1]));
+            targets.add(&format!("{} path", motion.name), a, a_ms, b, ms(t));
+        }
+    }
+    println!("{}", paths.line("동작의 길 검사 (polyline)"));
+    println!("{}", poses.line("자세 하나 (clearance)"));
+    println!("{}", targets.line("흐름 목표 사이 (path)"));
+    if let Some(path) = &options.poses {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let list: Vec<TaggedPose> =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let margin = own.margin();
+        let mut previous: Option<[f64; 6]> = None;
+        for (n, pose) in list.iter().enumerate() {
+            let q = pose.q_deg.map(f64::to_radians);
+            let t = Instant::now();
+            let a = own.nearest(&q, WINDOW_MM);
+            let a_ms = ms(t);
+            let t = Instant::now();
+            let b = own_old.nearest(&q, old::WINDOW_MM);
+            queries.add(
+                &format!("{n} nearest"),
+                (a.distance.to_bits(), contact_new(a.contact)),
+                a_ms,
+                (b.distance.to_bits(), contact_old(b.contact)),
+                ms(t),
+            );
+            let t = Instant::now();
+            let a = own.first_within(&q, margin);
+            let a_ms = ms(t);
+            let t = Instant::now();
+            let b = own_old.first_within(&q, margin);
+            queries.add(
+                &format!("{n} first_within"),
+                a.map(|x| (x.distance.to_bits(), contact_new(x.contact))),
+                a_ms,
+                b.map(|x| (x.distance.to_bits(), contact_old(x.contact))),
+                ms(t),
+            );
+            if let Some(from) = previous {
+                let t = Instant::now();
+                let a = match own.check_move(&from, &q) {
+                    Ok(r) => (
+                        true,
+                        r.samples,
+                        r.nearest.distance.to_bits(),
+                        contact_new(r.nearest.contact),
+                        0,
+                        [0; 6],
+                    ),
+                    Err(b) => (
+                        false,
+                        0,
+                        b.nearest.distance.to_bits(),
+                        contact_new(b.nearest.contact),
+                        b.fraction.to_bits(),
+                        b.q.map(f64::to_bits),
+                    ),
+                };
+                let a_ms = ms(t);
+                let t = Instant::now();
+                let b = match own_old.check_move(&from, &q) {
+                    Ok(r) => (
+                        true,
+                        r.samples,
+                        r.nearest.distance.to_bits(),
+                        contact_old(r.nearest.contact),
+                        0,
+                        [0; 6],
+                    ),
+                    Err(b) => (
+                        false,
+                        0,
+                        b.nearest.distance.to_bits(),
+                        contact_old(b.nearest.contact),
+                        b.fraction.to_bits(),
+                        b.q.map(f64::to_bits),
+                    ),
+                };
+                moves.add(&format!("{n} check_move"), a, a_ms, b, ms(t));
+            }
+            previous = Some(q);
+        }
+        println!(
+            "{}",
+            queries.line("자세 파일의 로봇 자신 질문 (nearest, first_within)")
+        );
+        println!(
+            "{}",
+            moves.line("자세 파일의 이웃한 자세 사이 관절 이동 (check_move)")
+        );
+    }
+    let differ = paths.differ + poses.differ + targets.differ + queries.differ + moves.differ;
+    if differ > 0 {
+        return Err(format!("옛 셈과 다른 답 {differ}개"));
+    }
+    println!("옛 셈과 모두 같다");
     Ok(())
 }

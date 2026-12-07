@@ -23,7 +23,7 @@
 //! 장면 파일(JSON)은 설계 코드가 쓴다:
 //! `{"name": …, "objects": [{"name": …, "margin_mm": 5.0, "pieces": [[[x, y, z], …], …]}]}`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -33,7 +33,9 @@ use parry3d::query::{self, ClosestPoints};
 use parry3d::shape::ConvexPolyhedron;
 use serde::Deserialize;
 
-use crate::{Contact, LINKS, MIN_STEP_MM, Model, Placed, Plane, Visit, WINDOW_MM, bounds, gap};
+use crate::{
+    Contact, LINKS, MIN_STEP_MM, Model, Placed, Plane, Visit, WINDOW_MM, bounds, count, gap,
+};
 
 /// 볼록 조각과 그 상자.
 type Pieces = Vec<(ConvexPolyhedron, Aabb)>;
@@ -292,7 +294,7 @@ pub struct PathReport {
 }
 
 /// 검사하는 짝.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Pair {
     /// 로봇 자신·책상·벽 (`own` 모형의 짝)
     Own(Contact),
@@ -354,7 +356,7 @@ pub struct SceneCheck<'a> {
 impl SceneCheck<'_> {
     /// 한 자세의 빠듯함. `window` [mm] 밖은 창으로 본다.
     pub fn clearance(&self, q: &[f64; 6], window: f32) -> Clearance {
-        let tight = self.evaluate(q, window, &HashMap::new());
+        let tight = self.evaluate(q, window, &BTreeMap::new());
         self.describe(&tight)
     }
 
@@ -458,9 +460,10 @@ impl SceneCheck<'_> {
         }
     }
 
-    /// 처음 자세에서 여유 안인 짝과 그 거리. 겹친 짝(거리 0)은 넣지 않는다: 그대로 막힌다.
-    fn start_pairs(&self, q: &[f64; 6]) -> HashMap<Pair, f32> {
-        let mut out = HashMap::new();
+    /// 처음 자세에서 여유 안인 짝과 그 거리. 겹친 짝(거리 0)은 넣지 않는다: 그대로 막힌다. 짝의 차례로 든다: 남는
+    /// 거리가 같은 짝 가운데 무엇을 내는지가 돌 때마다 같다 (HashMap은 프로세스마다 차례가 달라 흔들렸다, 2026-12-08).
+    fn start_pairs(&self, q: &[f64; 6]) -> BTreeMap<Pair, f32> {
+        let mut out = BTreeMap::new();
         let po = self.own.place(q);
         let margin = self.own_margin();
         self.own.visit(&po, margin, |distance, contact| {
@@ -484,7 +487,7 @@ impl SceneCheck<'_> {
     }
 
     /// 가장 빠듯한 짝. 처음부터 여유 안인 짝(`start`)은 그 거리를 여유로 본다.
-    fn evaluate(&self, q: &[f64; 6], window: f32, start: &HashMap<Pair, f32>) -> Tight {
+    fn evaluate(&self, q: &[f64; 6], window: f32, start: &BTreeMap<Pair, f32>) -> Tight {
         let own = self.own;
         let own_margin = self.own_margin();
         let po = own.place(q);
@@ -782,6 +785,7 @@ fn pieces_distance<'a, 'b>(
             if gap(&box_a, box_b) >= best {
                 continue;
             }
+            count!(gjk);
             let distance = match query::closest_points(pose_a, shape_a, pose_b, *shape_b, best) {
                 // 볼록 다면체끼리는 늘 된다. 안 되면 겹친 것으로 본다 (안전한 쪽)
                 Ok(ClosestPoints::Intersecting) | Err(_) => return Some(0.0),
