@@ -703,7 +703,9 @@ export interface RobotModelMsg {
 /**
  * 계획만 받기 (0050의 4): 움직이지 않고 이동을 계획해 계획 번호와 지나는 길을 답한다 (결과 plan). 로봇 모듈이
  * 그 길을 장면의 물체와 견준 뒤 번호로 실행한다 (계획 실행). 줄에 선 이동이 있으면 그 끝 자세에서, 없으면 지금
- * 자세에서 계획한다. 움직이는 명령처럼 조종권을 쥔 손님만 한다
+ * 자세에서 계획한다. 움직이는 명령처럼 조종권을 쥔 손님만 한다. 시작 자세(`from_deg`)를 주면 그 자세에서
+ * 계획만 하고 들지 않는다 (계획 번호 0, 실행할 수 없다): 조종권 없이, 팔이 쉬고 있어도 받는다 (로봇 모듈의 사슬
+ * 물음, 0050의 4)
  */
 export interface PlanMsg {
   type: "plan";
@@ -720,6 +722,14 @@ export interface Plan {
    * 이동에는 쓰지 않는다
    */
   precise: boolean;
+  /**
+   * 시작 자세 [°], J1 ~ J6: 주면 지금 자세나 줄의 끝 대신 이 자세에서 계획하고, 계획을 들지 않는다 (답의 계획 번호
+   * 0, 계획 실행으로 세울 수 없다). 걸음을 잇는 사슬 물음에 쓴다. 없으면 지금처럼 계획한다
+   *
+   * @minItems 6
+   * @maxItems 6
+   */
+  from_deg?: [number, number, number, number, number, number] | null;
 }
 /**
  * 관절 이동
@@ -1171,7 +1181,7 @@ export interface CameraInfo {
 export interface PlanResult {
   kind: "plan";
   /**
-   * 계획 번호: 계획 실행에 준다
+   * 계획 번호: 계획 실행에 준다. 시작 자세를 준 계획은 들지 않아 0이다 (실행할 수 없다)
    */
   plan: number;
   /**
@@ -2166,4 +2176,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.18";
+export const API_VERSION = "0.19";

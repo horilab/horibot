@@ -12,6 +12,9 @@
 - 응용 자세: 제 이름 공간만 넣고 지우고, 길 물음이 그 이름으로 간다.
 - 2026-12-06 R1의 두 거절: tower-16 → 준비 자세의 곧은 길은 길 보기도 막혔다고 답하고(로봇 자신은 컨트롤러와 같은
   쓸고 간 손가락으로 본다), 쉬는 자세 선반 쪽으로 내려가는 직선은 버스로 보내도 막힌다.
+- 사슬 물음(움직이지 않고 걸음마다 앞 걸음의 끝에서 계획만 받아 장면과 견줌): 상자에 막힌 이동은 같은 짝·거리·자리로
+  막히고, 경유 자세 이동은 실제로 돈 계획과 시간·끝 자세가 같고, 직선 둘(위 10 mm, 아래 10 mm)은 시작으로 돌아오고,
+  팔이 다른 데 있어도 위 자세에서 시작한 선반 쪽 직선은 컨트롤러의 같은 까닭으로 거절된다.
 """
 
 import argparse
@@ -71,6 +74,11 @@ def go(robot: Robot, motion: bus.JointMove | bus.LineMove | bus.WaypointsMove) -
     request, plan = robot.move(motion)
     robot.wait_done(request, DONE)
     return plan
+
+
+def chain_move(motion: bus.JointMove | bus.LineMove | bus.WaypointsMove) -> bus.ChainMoveStep:
+    """사슬의 이동 걸음 (닿아도 되는 짝과 바꾼 여유 없이)."""
+    return bus.ChainMoveStep(motion=motion, touch=[], margins=[], precise=False)
 
 
 def refused(call) -> bus.BusReply:
@@ -135,12 +143,28 @@ def main() -> None:
         assert why is not None
         step(f"곧은 길 보기도 막혔다: {why}")
 
-        # 길 찾기의 경유 자세로 가면 끝난다
+        # 사슬 물음: 같은 이동을 움직이지 않고 물으면 같은 짝과 거리, 같은 자리에서 막힌다
+        chain = robot.chain([chain_move(bus.JointMove(to=joints(AWAY)))])
+        assert not chain.passed and len(chain.steps) == 1, chain
+        seen = chain.steps[0].blocked
+        assert seen is not None and (seen.arm, seen.other) == (blocked.arm, blocked.other), chain
+        assert seen.distance_mm == blocked.distance_mm and seen.along == blocked.along, (
+            seen,
+            blocked,
+        )
+        assert seen.q_deg == blocked.q_deg, (seen, blocked)
+        step(f"사슬 물음도 같은 곳에서 막혔다: {seen.arm} ↔ {seen.other} {seen.distance_mm:.2f} mm")
+
+        # 길 찾기의 경유 자세로 가면 끝난다. 사슬로 먼저 물은 답(시간, 끝 자세)이 실제로 돈 계획과 같다
         found, _ = robot.path(joints(AWAY))
         assert found.found and not found.direct, found
         assert all(abs(a - b) < 1e-3 for a, b in zip(found.waypoints_deg[-1], AWAY, strict=True))
+        ahead = robot.chain([chain_move(bus.WaypointsMove(q_deg=found.waypoints_deg))])
+        assert ahead.passed and ahead.steps[0].end_deg is not None, ahead
         plan = go(robot, bus.WaypointsMove(q_deg=found.waypoints_deg))
         settle(robot, AWAY)
+        assert ahead.steps[0].duration_s == plan.duration_s, (ahead, plan)
+        assert all(abs(a - b) < 1e-3 for a, b in zip(ahead.steps[0].end_deg, AWAY, strict=True))
         assert plan.nearest is not None
         step(
             f"경유 자세 {len(found.waypoints_deg) - 1}개로 비켜 갔다 "
@@ -212,14 +236,32 @@ def main() -> None:
             f"{straight.blocked.distance_mm:.1f} mm에 막히고, 찾은 길은 경유 자세 {len(around.waypoints_deg) - 1}개"
         )
 
-        # R1의 거절 2: 위 자세에서 선반 쪽으로 30 mm 내려가는 직선은 버스로 보내도 막힌다
+        # 사슬: 직선 둘(위 10 mm → 아래 10 mm)은 앞 걸음의 끝에서 옮겨 시작으로 돌아온다 (팔은 홈 자세에 서 있다)
+        up10 = bus.OffsetGoal(frame=bus.OffsetFrame.cell, offset_mm=[0.0, 0.0, 10.0])
+        down10 = bus.OffsetGoal(frame=bus.OffsetFrame.cell, offset_mm=[0.0, 0.0, -10.0])
+        there_and_back = robot.chain(
+            [chain_move(bus.LineMove(to=up10)), chain_move(bus.LineMove(to=down10))],
+            start=joints(HOME),
+        )
+        assert there_and_back.passed and len(there_and_back.steps) == 2, there_and_back
+        back_deg = there_and_back.steps[1].end_deg
+        assert back_deg is not None and all(
+            abs(a - b) < 0.05 for a, b in zip(back_deg, HOME, strict=True)
+        )
+        step("사슬: 위 10 mm, 아래 10 mm 직선이 시작으로 돌아왔다")
+
+        # R1의 거절 2: 위 자세에서 선반 쪽으로 30 mm 내려가는 직선은 버스로 보내도 막힌다. 사슬은 팔이 다른 데(홈 자세)
+        # 있어도 위 자세에서 시작해 컨트롤러의 같은 까닭으로 거절한다
+        down = bus.OffsetGoal(frame=bus.OffsetFrame.cell, offset_mm=[0.0, 0.0, -30.0])
+        early = robot.chain([chain_move(bus.LineMove(to=down))], start=joints(TOP))
+        assert not early.passed and early.steps[0].refused is not None, early
         to_top, _ = robot.path(joints(TOP))
         assert to_top.found, to_top
         go(robot, bus.WaypointsMove(q_deg=to_top.waypoints_deg))
         settle(robot, TOP)
-        down = bus.OffsetGoal(frame=bus.OffsetFrame.cell, offset_mm=[0.0, 0.0, -30.0])
         reply = refused(lambda: robot.move(bus.LineMove(to=down)))
-        step(f"선반 쪽 직선은 막혔다: {reply.detail}")
+        assert reply.detail is not None and reply.detail in early.steps[0].refused, (reply, early)
+        step(f"선반 쪽 직선은 막혔다 (사슬도 같은 까닭): {reply.detail}")
 
         robot.release_control()
     session.close()

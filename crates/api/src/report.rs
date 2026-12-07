@@ -104,7 +104,7 @@ pub enum Answer {
     /// 계획만 받기의 답
     #[schemars(title = "PlanResult")]
     Plan {
-        /// 계획 번호: 계획 실행에 준다
+        /// 계획 번호: 계획 실행에 준다. 시작 자세를 준 계획은 들지 않아 0이다 (실행할 수 없다)
         plan: u64,
         /// 계획한 출발 자세 [°]
         start_deg: [f64; 6],

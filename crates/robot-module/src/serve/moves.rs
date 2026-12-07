@@ -23,8 +23,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use horibot_api::bus::{
-    Blocked, BusAnswer, BusReply, GripEnd, GripperCommand, MarginOverride, Move, MoveKind,
-    MovePlan, MoveTarget, Nearness, OffsetFrame, PathAnswer, PathQuery, RobotEvent, TouchPair,
+    Blocked, BusAnswer, BusReply, ChainAnswer, ChainQuery, ChainStep, ChainStepAnswer, GripEnd,
+    GripperCommand, MarginOverride, Move, MoveKind, MovePlan, MoveTarget, Nearness, OffsetFrame,
+    PathAnswer, PathQuery, RobotEvent, TouchPair,
 };
 use horibot_api::{
     Answer, Event, Frame, GripperGrasp, GripperOpen, GripperRelease, Plan, PlanMotion, PoseList,
@@ -273,6 +274,28 @@ fn blocked_detail(report: &PathReport) -> String {
 }
 
 /// 가장 빠듯한 짝 (창 안에 아무것도 없으면 없다).
+/// 사슬의 걸음 하나가 지났다 (이동 아닌 걸음).
+fn step_ok() -> ChainStepAnswer {
+    ChainStepAnswer {
+        ok: true,
+        end_deg: None,
+        duration_s: None,
+        nearest: None,
+        controller_nearest: None,
+        blocked: None,
+        refused: None,
+    }
+}
+
+/// 사슬의 걸음 하나를 받지 않았다.
+fn step_refused(why: String) -> ChainStepAnswer {
+    ChainStepAnswer {
+        ok: false,
+        refused: Some(why),
+        ..step_ok()
+    }
+}
+
 fn nearness(tightest: &Clearance) -> Option<Nearness> {
     (!tightest.arm.is_empty()).then(|| Nearness {
         arm: tightest.arm.clone(),
@@ -477,7 +500,11 @@ impl Core {
         waiting: Option<Waiting>,
     ) -> Result<Queued, Box<BusReply>> {
         let refused = |reply: BusReply| Box::new(reply);
-        let plan = ToController::Plan(Plan { motion, precise });
+        let plan = ToController::Plan(Plan {
+            motion,
+            precise,
+            from_deg: None,
+        });
         let (plan_id, waypoints_deg, path_deg, duration_s, plan_bands) =
             match link.robot.request(plan).await {
                 Ok((_, reply)) if reply.code == ReplyCode::Ok => {
@@ -616,6 +643,192 @@ impl Core {
             },
             Ok(Err(why)) => answer(ReplyCode::Failed, why),
             Err(e) => answer(ReplyCode::Failed, format!("길 찾기가 멈췄다: {e}")),
+        }
+    }
+
+    /// 사슬 물음 (0050의 4): 걸음을 차례로, 이동마다 앞 걸음의 끝 자세에서 컨트롤러에 계획만 받고(시작 자세를 준
+    /// 계획, 컨트롤러가 들지 않는다) 이동과 같은 장면 검사([`scene_check`], 같은 짝 규칙)로 본다. 로봇 자신·책상·벽과
+    /// 쉬는 자세 선반은 컨트롤러가 계획할 때 본다. 손가락 폭·붙이기·떼기는 이 물음 안의 장면 사본에만 한다. 조종권
+    /// 없이, 움직이지 않고, 첫 막힘에서 멈춘다.
+    pub async fn chain_request(&self, query: &ChainQuery) -> BusReply {
+        let Some(link) = self.shared.link() else {
+            return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
+        };
+        let mut scene = self.shared.scene();
+        let mut at = match &query.from {
+            Some(MoveTarget::Offset { .. }) => {
+                return answer(
+                    ReplyCode::BadValue,
+                    "사슬의 시작 자세에 offset은 받지 않는다",
+                );
+            }
+            Some(from) => match self.resolve(&link, from, None).await {
+                Ok(q) => q,
+                Err(reply) => return *reply,
+            },
+            None => match self.shared.line_start() {
+                Some(q) => q,
+                None => {
+                    return answer(
+                        ReplyCode::BadState,
+                        "지금 자세를 모른다 (관절 각을 다 읽지 못했다)",
+                    );
+                }
+            },
+        };
+        let mut fingers = match query.fingers_mm {
+            Some(width) if width.is_finite() && width >= 0.0 => Fingers::At(width),
+            Some(width) => {
+                return answer(
+                    ReplyCode::BadValue,
+                    format!("그리퍼 폭은 0 이상의 mm다: {width}"),
+                );
+            }
+            None => fingers_of(self.shared.line_fingers()),
+        };
+        let mut steps = Vec::with_capacity(query.steps.len());
+        let mut passed = true;
+        for step in &query.steps {
+            let (done, end) = match step {
+                ChainStep::Move {
+                    motion,
+                    touch,
+                    margins,
+                    precise,
+                } => {
+                    self.chain_move(
+                        &link, &scene, &at, fingers, motion, touch, margins, *precise,
+                    )
+                    .await
+                }
+                ChainStep::Fingers { width_mm } => {
+                    if width_mm.is_finite() && *width_mm >= 0.0 {
+                        fingers = Fingers::At(*width_mm);
+                        (step_ok(), None)
+                    } else {
+                        (
+                            step_refused(format!("그리퍼 폭은 0 이상의 mm다: {width_mm}")),
+                            None,
+                        )
+                    }
+                }
+                ChainStep::Attach { name } => {
+                    let link6 = link.link6_in_cell(&at);
+                    match scene.attach(name, self.shared.robot(), 0.0, None, &link6) {
+                        Ok(()) => (step_ok(), None),
+                        Err(why) => (step_refused(why), None),
+                    }
+                }
+                ChainStep::Detach { name } => {
+                    let link6 = link.link6_in_cell(&at);
+                    match scene.detach(name, &link6) {
+                        Ok(()) => (step_ok(), None),
+                        Err(why) => (step_refused(why), None),
+                    }
+                }
+            };
+            let ok = done.ok;
+            steps.push(done);
+            if let Some(end) = end {
+                at = end;
+            }
+            if !ok {
+                passed = false;
+                break;
+            }
+        }
+        BusReply {
+            code: ReplyCode::Ok,
+            detail: None,
+            blocked: None,
+            result: Some(BusAnswer::Chain {
+                chain: ChainAnswer { passed, steps },
+            }),
+        }
+    }
+
+    /// 사슬의 이동 걸음: `at`(rad)에서 계획만 받고 장면과 견준다. 지나면 끝 자세(rad)를 같이 낸다.
+    #[allow(clippy::too_many_arguments)]
+    async fn chain_move(
+        &self,
+        link: &Arc<Link>,
+        scene: &BusScene,
+        at: &[f64; 6],
+        fingers: Fingers,
+        motion: &MoveKind,
+        touch: &[TouchPair],
+        margins: &[MarginOverride],
+        precise: bool,
+    ) -> (ChainStepAnswer, Option<[f64; 6]>) {
+        let refused = |why: String| (step_refused(why), None);
+        let rules = match rules(scene, touch, margins) {
+            Ok(rules) => rules,
+            Err(why) => return refused(why),
+        };
+        let motion = match plan_motion(link, motion) {
+            Ok(motion) => motion,
+            Err(why) => return refused(why),
+        };
+        let plan = ToController::Plan(Plan {
+            motion,
+            precise,
+            from_deg: Some(deg(at)),
+        });
+        let (path_deg, duration_s, controller_nearest) = match link.robot.request(plan).await {
+            Ok((_, reply)) if reply.code == ReplyCode::Ok => {
+                match reply.result.map(|result| *result) {
+                    Some(Answer::Plan {
+                        path_deg,
+                        duration_s,
+                        nearest,
+                        ..
+                    }) => (path_deg, duration_s, nearest),
+                    _ => return refused("계획만 받기의 답에 계획이 없다".to_owned()),
+                }
+            }
+            Ok((_, reply)) => {
+                return refused(format!(
+                    "컨트롤러가 계획하지 않았다 ({:?}): {}",
+                    reply.code,
+                    reply.detail.unwrap_or_default()
+                ));
+            }
+            Err(e) => return refused(format!("컨트롤러에 묻지 못했다: {e}")),
+        };
+        let path: Vec<[f64; 6]> = path_deg.iter().map(rad).collect();
+        let end = path.last().copied();
+        let checked = {
+            let link = Arc::clone(link);
+            let scene = scene.clone();
+            tokio::task::spawn_blocking(move || {
+                scene_check(&link, &link.collision, &scene, &rules, fingers, &path)
+            })
+            .await
+        };
+        let planned = ChainStepAnswer {
+            end_deg: end.as_ref().map(deg),
+            duration_s: Some(duration_s),
+            controller_nearest: Some(controller_nearest),
+            ..step_ok()
+        };
+        match checked {
+            Ok(Ok(Ok(report))) => (
+                ChainStepAnswer {
+                    nearest: nearness(&report.tightest),
+                    ..planned
+                },
+                end,
+            ),
+            Ok(Ok(Err(report))) => (
+                ChainStepAnswer {
+                    ok: false,
+                    blocked: Some(blocked(&report)),
+                    ..planned
+                },
+                None,
+            ),
+            Ok(Err(why)) => refused(why),
+            Err(e) => refused(format!("장면 검사가 멈췄다: {e}")),
         }
     }
 

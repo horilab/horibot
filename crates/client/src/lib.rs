@@ -56,7 +56,7 @@ impl Drop for Enabling {
         self.task.abort();
         let _ = self.outbox.try_send(Outgoing::Message {
             id: None,
-            command: ToController::Enable(Enable { held: false }),
+            command: Box::new(ToController::Enable(Enable { held: false })),
         });
     }
 }
@@ -176,7 +176,8 @@ pub struct StateAt {
 enum Outgoing {
     Message {
         id: Option<u64>,
-        command: ToController,
+        /// 상자에 둔다: 닫기보다 크게 커지지 않게 (clippy::large_enum_variant)
+        command: Box<ToController>,
     },
     Close,
 }
@@ -337,7 +338,7 @@ impl Robot {
             .outbox
             .send(Outgoing::Message {
                 id: Some(id),
-                command,
+                command: Box::new(command),
             })
             .await
             .is_err()
@@ -420,7 +421,10 @@ impl Robot {
     /// 번호 없이 보낸다: 답이 없다 (조그처럼 흘려보내는 명령). 받지 않으면 거절 이벤트가 온다.
     pub async fn send(&self, command: ToController) -> Result<(), Error> {
         self.outbox
-            .send(Outgoing::Message { id: None, command })
+            .send(Outgoing::Message {
+                id: None,
+                command: Box::new(command),
+            })
             .await
             .map_err(|_| self.closed_error())
     }
@@ -435,7 +439,7 @@ impl Robot {
                 ticker.tick().await;
                 let held = Outgoing::Message {
                     id: None,
-                    command: ToController::Enable(Enable { held: true }),
+                    command: Box::new(ToController::Enable(Enable { held: true })),
                 };
                 if outbox.send(held).await.is_err() {
                     return;
@@ -570,7 +574,7 @@ async fn write(mut sink: Sink, mut outbox: mpsc::Receiver<Outgoing>) {
                     id,
                     seq,
                     t: now_ms(),
-                    msg: command,
+                    msg: *command,
                 };
                 seq += 1;
                 let Ok(text) = serde_json::to_string(&envelope) else {

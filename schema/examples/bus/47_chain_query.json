@@ -1,0 +1,83 @@
+{
+  "sender": "jenga-game",
+  "id": 12,
+  "seq": 11,
+  "t": 1796010006000,
+  "type": "chain",
+  "body": {
+    "from": {
+      "kind": "named",
+      "name": "ready"
+    },
+    "fingers_mm": 2.0,
+    "steps": [
+      {
+        "kind": "move",
+        "motion": {
+          "kind": "joint",
+          "to": {
+            "kind": "joints",
+            "q_deg": [-51.481, 24.675, 125.578, 287.747, -94.0, 10.639]
+          }
+        },
+        "touch": [],
+        "margins": [],
+        "precise": false
+      },
+      {
+        "kind": "move",
+        "motion": {
+          "kind": "line",
+          "to": {
+            "kind": "offset",
+            "frame": "cell",
+            "offset_mm": [0.0, 0.0, -21.9]
+          },
+          "speed_mm_s": 10.0,
+          "guard": {
+            "load_change_percent": 15.0,
+            "lag_deg": 2.0,
+            "then": {
+              "kind": "hold"
+            }
+          }
+        },
+        "touch": [
+          {
+            "arm": "손가락",
+            "object": "블록-3"
+          }
+        ],
+        "margins": [],
+        "precise": false
+      },
+      {
+        "kind": "fingers",
+        "width_mm": 18.0
+      },
+      {
+        "kind": "attach",
+        "name": "블록-3"
+      },
+      {
+        "kind": "move",
+        "motion": {
+          "kind": "line",
+          "to": {
+            "kind": "offset",
+            "frame": "cell",
+            "offset_mm": [0.0, 0.0, 10.0]
+          },
+          "speed_mm_s": 10.0
+        },
+        "touch": [],
+        "margins": [],
+        "precise": false
+      },
+      {
+        "kind": "detach",
+        "name": "블록-3"
+      }
+    ]
+  }
+}

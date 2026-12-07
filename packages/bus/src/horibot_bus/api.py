@@ -2286,7 +2286,7 @@ class PlanResult(BaseModel):
     kind: Literal["plan"] = "plan"
     plan: Annotated[int, Field(ge=0)]
     """
-    계획 번호: 계획 실행에 준다
+    계획 번호: 계획 실행에 준다. 시작 자세를 준 계획은 들지 않아 0이다 (실행할 수 없다)
     """
     start_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
     """
@@ -2968,6 +2968,11 @@ class Plan(BaseModel):
     움직임을 붙이고(그 자리에서 선다), 끝 자세의 버팀 토크가 띠에 들면 답에 싣는다 (0049의 운용 규칙). 직선
     이동에는 쓰지 않는다
     """
+    from_deg: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
+    """
+    시작 자세 [°], J1 ~ J6: 주면 지금 자세나 줄의 끝 대신 이 자세에서 계획하고, 계획을 들지 않는다 (답의 계획 번호
+    0, 계획 실행으로 세울 수 없다). 걸음을 잇는 사슬 물음에 쓴다. 없으면 지금처럼 계획한다
+    """
 
 
 class Limits(BaseModel):
@@ -3226,7 +3231,9 @@ class PlanMsg(BaseModel):
     """
     계획만 받기 (0050의 4): 움직이지 않고 이동을 계획해 계획 번호와 지나는 길을 답한다 (결과 plan). 로봇 모듈이
     그 길을 장면의 물체와 견준 뒤 번호로 실행한다 (계획 실행). 줄에 선 이동이 있으면 그 끝 자세에서, 없으면 지금
-    자세에서 계획한다. 움직이는 명령처럼 조종권을 쥔 손님만 한다
+    자세에서 계획한다. 움직이는 명령처럼 조종권을 쥔 손님만 한다. 시작 자세(`from_deg`)를 주면 그 자세에서
+    계획만 하고 들지 않는다 (계획 번호 0, 실행할 수 없다): 조종권 없이, 팔이 쉬고 있어도 받는다 (로봇 모듈의 사슬
+    물음, 0050의 4)
     """
 
     id: Annotated[int | None, Field(ge=0)] = None
@@ -3485,5 +3492,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.18"
+API_VERSION = "0.19"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

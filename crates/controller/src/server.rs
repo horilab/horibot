@@ -96,8 +96,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// API 스레드 → 실행 루프.
 #[derive(Debug)]
 pub enum Inbound {
-    /// 손님의 명령 (손님을 붙였다)
-    Command(Request),
+    /// 손님의 명령 (손님을 붙였다). 상자에 둔다: 끊김보다 크게 커지지 않게 (clippy::large_enum_variant)
+    Command(Box<Request>),
     /// 인사한 연결이 끊겼다 (연결 번호)
     Gone(u64),
 }
@@ -856,7 +856,7 @@ impl Hub {
                     id,
                     command,
                 };
-                match self.inbound.try_send(Inbound::Command(request)) {
+                match self.inbound.try_send(Inbound::Command(Box::new(request))) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => self.answer(
                         session,

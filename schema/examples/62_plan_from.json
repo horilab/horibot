@@ -1,0 +1,26 @@
+{
+  "type": "plan",
+  "id": 8,
+  "seq": 7,
+  "t": 1796010000600,
+  "body": {
+    "motion": {
+      "kind": "line",
+      "to": {
+        "kind": "offset",
+        "frame": "base",
+        "offset_mm": [0.0, 0.0, -30.0]
+      },
+      "speed_mm_s": 3.0,
+      "guard": {
+        "load_change_percent": 15.0,
+        "lag_deg": 2.0,
+        "then": {
+          "kind": "hold"
+        }
+      }
+    },
+    "precise": false,
+    "from_deg": [21.541, 30.54, 156.029, 263.431, -90.0, -25.459]
+  }
+}

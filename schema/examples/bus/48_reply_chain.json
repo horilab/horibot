@@ -1,0 +1,33 @@
+{
+  "sender": "robot-module/horibot",
+  "id": 12,
+  "seq": 12,
+  "t": 1796010006120,
+  "type": "reply",
+  "body": {
+    "code": "ok",
+    "result": {
+      "kind": "chain",
+      "chain": {
+        "passed": false,
+        "steps": [
+          {
+            "ok": true,
+            "end_deg": [-51.481, 24.675, 125.578, 287.747, -94.0, 10.639],
+            "duration_s": 2.84,
+            "nearest": {
+              "arm": "그리퍼/손가락 1",
+              "other": "블록-2",
+              "slack_mm": 6.4
+            },
+            "controller_nearest": "아래팔/뒷덮개 ↔ 선반/쉬는 자세 선반 21.3 mm"
+          },
+          {
+            "ok": false,
+            "refused": "컨트롤러가 계획하지 않았다 (Blocked): 길의 64% 자리에서 선반/쉬는 자세 선반 ↔ 아래팔/뒷덮개 (3.0 mm)"
+          }
+        ]
+      }
+    }
+  }
+}

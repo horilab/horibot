@@ -141,6 +141,25 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "chain",
+              "default": "chain"
+            },
+            "body": {
+              "$ref": "#/$defs/ChainQuery"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "ChainMsg",
+          "description": "사슬 물음 (request): 걸음을 차례로, 앞 걸음의 끝 자세에서 컨트롤러에 계획만 받고(시작 자세를 준 계획) 이동과\n같은 장면 검사로 본다. 움직이지 않고 장면도 바꾸지 않는다. 조종권 없이 묻는다. 첫 막힘에서 멈춘다 (0050의 4)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "gripper",
               "default": "gripper"
             },
@@ -945,6 +964,152 @@
         "precise"
       ],
       "description": "길 찾기와 길 보기: 움직이지 않고 장면의 물체, 로봇 자신, 책상·벽을 본다."
+    },
+    "ChainQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "시작 자세 (`offset`은 받지 않는다). 없으면 지금 자세 (줄에 선 이동이 있으면 그 끝 자세)"
+        },
+        "fingers_mm": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "시작의 그리퍼 열림 폭 [mm]. 없으면 지금 폭 (줄에 선 그리퍼 명령이 있으면 그 폭)"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChainStep"
+          },
+          "description": "걸음 (차례대로)"
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "description": "사슬 물음: 이동 여럿과 그 사이의 손가락 폭 바꾸기·붙이기·떼기를 차례로 본다. 이동마다 컨트롤러가 앞 걸음의 끝\n자세에서 계획하고(로봇 자신·책상·벽과 쉬는 자세 선반은 컨트롤러가 본다), 로봇 모듈이 이동과 같은 장면 검사를 한다."
+    },
+    "ChainStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "move",
+              "default": "move"
+            },
+            "motion": {
+              "$ref": "#/$defs/MoveKind"
+            },
+            "touch": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TouchPair"
+              },
+              "description": "이 이동 동안 닿아도 되는 짝"
+            },
+            "margins": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MarginOverride"
+              },
+              "description": "이 이동 동안 바꿀 여유"
+            },
+            "precise": {
+              "type": "boolean",
+              "description": "정밀하게 서기 ([`Move::precise`]와 같다)"
+            }
+          },
+          "required": [
+            "kind",
+            "motion",
+            "touch",
+            "margins",
+            "precise"
+          ],
+          "title": "ChainMoveStep",
+          "description": "이동: 버스의 이동과 같다 (`offset`은 앞 걸음의 끝 자세에서 옮긴다)"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fingers",
+              "default": "fingers"
+            },
+            "width_mm": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "width_mm"
+          ],
+          "title": "ChainFingersStep",
+          "description": "그리퍼 열림 폭 바꾸기 [mm]: 그 뒤 이동은 이 폭의 손가락으로 본다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "attach",
+              "default": "attach"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "title": "ChainAttachStep",
+          "description": "장면의 물체를 그 자세의 도구에 붙인다 (이 사슬 안에서만): 그 뒤 이동은 붙인 물체도 본다"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "detach",
+              "default": "detach"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "title": "ChainDetachStep",
+          "description": "붙인 물체를 그 자세의 자리에 둔다 (이 사슬 안에서만)"
+        }
+      ],
+      "description": "사슬의 걸음 (`kind`로 가른다).",
+      "discriminator": {
+        "propertyName": "kind"
+      }
     },
     "GripperCommand": {
       "oneOf": [
@@ -1773,6 +1938,26 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "chain",
+              "default": "chain"
+            },
+            "chain": {
+              "$ref": "#/$defs/ChainAnswer"
+            }
+          },
+          "required": [
+            "kind",
+            "chain"
+          ],
+          "title": "ChainResult",
+          "description": "사슬 물음"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "poses",
               "default": "poses"
             },
@@ -1990,6 +2175,99 @@
         "bands"
       ],
       "description": "길 찾기와 길 보기의 답."
+    },
+    "ChainAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "passed": {
+          "type": "boolean",
+          "description": "모든 걸음이 지난다"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChainStepAnswer"
+          },
+          "description": "걸음마다의 답: 첫 막힘까지 (막힌 걸음이 마지막이다)"
+        }
+      },
+      "required": [
+        "passed",
+        "steps"
+      ],
+      "description": "사슬 물음의 답."
+    },
+    "ChainStepAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "지난다 (이동이 아닌 걸음은 받으면 참)"
+        },
+        "end_deg": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "이동의 끝 자세 [°]"
+        },
+        "duration_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "이동의 시간 [s] (속도 비율 100%에서)"
+        },
+        "nearest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Nearness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "이동에서 가장 빠듯한 짝 (장면 검사)"
+        },
+        "controller_nearest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "컨트롤러가 본 로봇 자신·책상·벽에서 가장 가까웠던 것 (사람이 읽는 글)"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Blocked"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "장면 검사에 막힌 곳"
+        },
+        "refused": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "받지 않은 까닭: 컨트롤러가 계획하지 않았거나(로봇 자신·책상·벽, 관절 한계 등) 걸음이 틀렸다 (사람이 읽는 글)"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "description": "사슬의 걸음 하나의 답."
     },
     "NamedPose": {
       "type": "object",
@@ -4463,7 +4741,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.18",
+  "x-api-version": "0.19",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

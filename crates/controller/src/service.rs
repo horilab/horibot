@@ -1228,7 +1228,7 @@ fn drive<B: ServoBus>(
         arm.set_clock_ms(clock_ns / 1_000_000);
         while let Ok(message) = side.inbound.try_recv() {
             match message {
-                Inbound::Command(request) => arm.command(request),
+                Inbound::Command(request) => arm.command(*request),
                 Inbound::Gone(session) => arm.disconnected(session),
             }
         }

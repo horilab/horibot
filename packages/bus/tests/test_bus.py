@@ -49,7 +49,9 @@ def test_examples_exist() -> None:
 def test_good_example_round_trips(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     message = MESSAGE.validate_json(text)
-    assert MESSAGE.dump_python(message, mode="json", exclude_none=True) == json.loads(text)
+    # 보내는 꼴(`Robot`이 별칭으로 덤프한다): `from`은 Python 이름이 `from_`이다
+    dumped = MESSAGE.dump_python(message, mode="json", exclude_none=True, by_alias=True)
+    assert dumped == json.loads(text)
 
 
 @pytest.mark.parametrize("path", BAD, ids=_name)

@@ -415,6 +415,28 @@ class Robot:
         assert isinstance(result, bus.PathResult), reply
         return result.path, reply.detail
 
+    def chain(
+        self,
+        steps: list[
+            bus.ChainMoveStep | bus.ChainFingersStep | bus.ChainAttachStep | bus.ChainDetachStep
+        ],
+        *,
+        start: bus.JointsGoal | bus.NamedGoal | None = None,
+        fingers_mm: float | None = None,
+    ) -> bus.ChainAnswer:
+        """사슬 물음 (0050의 4): 걸음을 차례로, 이동마다 앞 걸음의 끝에서 컨트롤러에 계획만 받고 이동과 같은 장면
+        검사로 본다. 움직이지 않고 장면도 바꾸지 않으며 조종권 없이 묻는다. 시작을 주지 않으면 지금 자세(줄에 선 이동이
+        있으면 그 끝)와 지금 손가락 폭이다. 첫 막힘에서 멈춘다: 답의 `passed`가 거짓이면 마지막 걸음이 막힌 것이다."""
+        fields: dict[str, object] = {"steps": steps}
+        if start is not None:
+            fields["from"] = start
+        if fingers_mm is not None:
+            fields["fingers_mm"] = fingers_mm
+        _, reply = self.command(bus.ChainMsg, bus.ChainQuery.model_validate(fields))
+        result = reply.result
+        assert isinstance(result, bus.ChainResult), reply
+        return result.chain
+
     def gripper(
         self, command: bus.GripperOpenCmd | bus.GripperGraspCmd | bus.GripperReleaseCmd
     ) -> int:

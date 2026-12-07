@@ -137,6 +137,10 @@ pub enum ToRobot {
     /// 길 찾기와 길 보기 (request): 움직이지 않는다. 조종권 없이 묻는다
     #[schemars(title = "PathMsg")]
     Path(PathQuery),
+    /// 사슬 물음 (request): 걸음을 차례로, 앞 걸음의 끝 자세에서 컨트롤러에 계획만 받고(시작 자세를 준 계획) 이동과
+    /// 같은 장면 검사로 본다. 움직이지 않고 장면도 바꾸지 않는다. 조종권 없이 묻는다. 첫 막힘에서 멈춘다 (0050의 4)
+    #[schemars(title = "ChainMsg")]
+    Chain(ChainQuery),
     /// 그리퍼 (request)
     #[schemars(title = "GripperMsg")]
     Gripper(GripperCommand),
@@ -342,6 +346,48 @@ pub struct PathQuery {
     pub fingers_mm: Option<f64>,
 }
 
+/// 사슬 물음: 이동 여럿과 그 사이의 손가락 폭 바꾸기·붙이기·떼기를 차례로 본다. 이동마다 컨트롤러가 앞 걸음의 끝
+/// 자세에서 계획하고(로봇 자신·책상·벽과 쉬는 자세 선반은 컨트롤러가 본다), 로봇 모듈이 이동과 같은 장면 검사를 한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainQuery {
+    /// 시작 자세 (`offset`은 받지 않는다). 없으면 지금 자세 (줄에 선 이동이 있으면 그 끝 자세)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<MoveTarget>,
+    /// 시작의 그리퍼 열림 폭 [mm]. 없으면 지금 폭 (줄에 선 그리퍼 명령이 있으면 그 폭)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingers_mm: Option<f64>,
+    /// 걸음 (차례대로)
+    pub steps: Vec<ChainStep>,
+}
+
+/// 사슬의 걸음 (`kind`로 가른다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("discriminator" = {"propertyName": "kind"}))]
+pub enum ChainStep {
+    /// 이동: 버스의 이동과 같다 (`offset`은 앞 걸음의 끝 자세에서 옮긴다)
+    #[schemars(title = "ChainMoveStep")]
+    Move {
+        motion: MoveKind,
+        /// 이 이동 동안 닿아도 되는 짝
+        touch: Vec<TouchPair>,
+        /// 이 이동 동안 바꿀 여유
+        margins: Vec<MarginOverride>,
+        /// 정밀하게 서기 ([`Move::precise`]와 같다)
+        precise: bool,
+    },
+    /// 그리퍼 열림 폭 바꾸기 [mm]: 그 뒤 이동은 이 폭의 손가락으로 본다
+    #[schemars(title = "ChainFingersStep")]
+    Fingers { width_mm: f64 },
+    /// 장면의 물체를 그 자세의 도구에 붙인다 (이 사슬 안에서만): 그 뒤 이동은 붙인 물체도 본다
+    #[schemars(title = "ChainAttachStep")]
+    Attach { name: String },
+    /// 붙인 물체를 그 자세의 자리에 둔다 (이 사슬 안에서만)
+    #[schemars(title = "ChainDetachStep")]
+    Detach { name: String },
+}
+
 /// 그리퍼 명령 (`kind`로 가른다).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -534,6 +580,9 @@ pub enum BusAnswer {
     /// 길 찾기와 길 보기
     #[schemars(title = "PathResult")]
     Path { path: PathAnswer },
+    /// 사슬 물음
+    #[schemars(title = "ChainResult")]
+    Chain { chain: ChainAnswer },
     /// 자세 목록
     #[schemars(title = "PosesResult")]
     Poses { poses: Vec<NamedPose> },
@@ -576,6 +625,42 @@ pub struct PathAnswer {
     pub blocked: Option<Blocked>,
     /// 정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
     pub bands: Vec<TorqueBand>,
+}
+
+/// 사슬 물음의 답.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainAnswer {
+    /// 모든 걸음이 지난다
+    pub passed: bool,
+    /// 걸음마다의 답: 첫 막힘까지 (막힌 걸음이 마지막이다)
+    pub steps: Vec<ChainStepAnswer>,
+}
+
+/// 사슬의 걸음 하나의 답.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainStepAnswer {
+    /// 지난다 (이동이 아닌 걸음은 받으면 참)
+    pub ok: bool,
+    /// 이동의 끝 자세 [°]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_deg: Option<[f64; 6]>,
+    /// 이동의 시간 [s] (속도 비율 100%에서)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<f64>,
+    /// 이동에서 가장 빠듯한 짝 (장면 검사)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<Nearness>,
+    /// 컨트롤러가 본 로봇 자신·책상·벽에서 가장 가까웠던 것 (사람이 읽는 글)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller_nearest: Option<String>,
+    /// 장면 검사에 막힌 곳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Blocked>,
+    /// 받지 않은 까닭: 컨트롤러가 계획하지 않았거나(로봇 자신·책상·벽, 관절 한계 등) 걸음이 틀렸다 (사람이 읽는 글)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// 가장 빠듯한 짝.
