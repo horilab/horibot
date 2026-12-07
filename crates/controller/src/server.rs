@@ -2460,6 +2460,29 @@ mod tests {
         server.join().unwrap().unwrap();
     }
 
+    /// 기다리지 않고 끊은 손님(`abort`, 로봇 모듈이 조용한 컨트롤러를 버릴 때)은 명령을 보내지 않고 바로 끊겼다는
+    /// 오류를 받고, 컨트롤러는 끊김을 안다.
+    #[test]
+    fn an_aborted_client_fails_requests_at_once() {
+        let (side, url, server) = start();
+        runtime().block_on(async {
+            let robot = Robot::connect(&url, ClientKind::Test, "끊는 쪽")
+                .await
+                .unwrap();
+            robot.abort();
+            let started = Instant::now();
+            let error = robot.request(ToController::Ping).await.unwrap_err();
+            assert!(matches!(error, horibot_client::Error::Closed(_)), "{error}");
+            assert!(started.elapsed() < Duration::from_secs(1));
+        });
+        match side.inbound.recv_timeout(WAIT) {
+            Ok(Inbound::Gone(session)) => assert_eq!(session, 1),
+            other => panic!("끊김이 와야 한다: {other:?}"),
+        }
+        drop(side);
+        server.join().unwrap().unwrap();
+    }
+
     fn view() -> View {
         let snapshot = Snapshot {
             torque_enable: 1,

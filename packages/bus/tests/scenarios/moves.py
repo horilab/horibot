@@ -1,0 +1,230 @@
+"""버스 시나리오: 이동과 길, 그리퍼, 응용 자세 (docs/decisions/0050-application-path.md의 4, 6, 8, 9).
+
+로봇 모듈 통합 시험(`crates/robot-module/tests/bus.rs`)이 돌린다. 응용처럼 버스로만 말한다. 팔을 깨우는 것만 시험의
+사람 쪽 손님에게 부탁한다 (버스의 일어나기는 아직 없다).
+
+- 장면의 물체에 막힌 관절 이동은 무엇과 몇 mm, 길의 어디로 거절되고, 곧은 길 보기도 막혔다고 답한다. 길 찾기의 경유
+  자세로 보내면 끝난다.
+- 지킴이 있는 직선은 걸린 까닭을 끝 이벤트에 싣는다 (시뮬레이션 서보의 엔코더 한 칸은 0.088°라, 뒤처짐 기준
+  0.001°는 직선을 시작하자마자 걸린다).
+- 그리퍼: 연 폭이 끝 이벤트에 오고, 빈손으로 닫으면 못 잡았다고 끝난다. 줄에 이동이 있는 동안은 바로(`queued:
+  false`) 움직이지 않고, 줄이 비면 받는다.
+- 응용 자세: 제 이름 공간만 넣고 지우고, 길 물음이 그 이름으로 간다.
+- 2026-12-06 R1의 두 거절: tower-16 → 준비 자세의 곧은 길은 길 보기도 막혔다고 답하고(로봇 자신은 컨트롤러와 같은
+  쓸고 간 손가락으로 본다), 쉬는 자세 선반 쪽으로 내려가는 직선은 버스로 보내도 막힌다.
+"""
+
+import argparse
+import sys
+
+from horibot_bus import bus
+from horibot_bus.robot import NotDone, Refused, Robot
+from horibot_bus.session import open_session
+
+HOME = [0.0, 15.0, 110.0, 145.0, 90.0, 0.0]
+"""홈 자세 (로봇 설정): 일어나면 여기다 (시험의 설치 설정에는 준비 자세가 없다)"""
+MIDDLE = [25.0, 15.0, 110.0, 145.0, 90.0, 0.0]
+AWAY = [50.0, 15.0, 110.0, 145.0, 90.0, 0.0]
+"""홈에서 J1만 50° 돈 자세: 그 사이 가운데(`MIDDLE`)의 끝점에 상자를 둔다"""
+TOP = [21.541, 30.54, 156.029, 263.431, -90.0, -25.459]
+"""R1의 위 자세: 2026-12-06 15:41 여기서 30 mm 내려가는 직선을 컨트롤러가 선반 3 mm로 거절했다"""
+TOWER16 = [31.864, 73.519, 15.088, 200.91, 94.458, 0.0]
+"""R1의 tower-16 보기 자세: 여기서 준비 자세로 곧게 가는 길을 컨트롤러가 거절했다"""
+READY = [-35.0, 20.0, 140.0, 329.0, 0.0, 0.0]
+"""젠가 날의 준비 자세 (0050의 10)"""
+DONE = 60.0
+"""끝을 기다리는 상한 [s] (벽시계)"""
+
+
+def step(text: str) -> None:
+    print(f"단계 {text}", flush=True)
+
+
+def ask(what: str) -> None:
+    """시험에 부탁하고 끝나기를 기다린다."""
+    print(f"부탁 {what}", flush=True)
+    answer = sys.stdin.readline().strip()
+    assert answer == "됨", answer
+
+
+def joints(q: list[float]) -> bus.JointsGoal:
+    return bus.JointsGoal(q_deg=q)
+
+
+def settle(robot: Robot, q: list[float]) -> bus.RobotState:
+    """팔이 `q` [°]를 목표로 서 있을 때까지 기다린다."""
+
+    def match(state: bus.RobotState) -> bool:
+        arm = state.controller
+        return (
+            arm is not None
+            and arm.motion == bus.Motion.still
+            and arm.target_deg is not None
+            and all(abs(a - b) < 0.01 for a, b in zip(arm.target_deg, q, strict=True))
+        )
+
+    return robot.wait_state(match, timeout=DONE)
+
+
+def go(robot: Robot, motion: bus.JointMove | bus.LineMove | bus.WaypointsMove) -> bus.MovePlan:
+    """이동을 보내고 끝까지 기다린다."""
+    request, plan = robot.move(motion)
+    robot.wait_done(request, DONE)
+    return plan
+
+
+def refused(call) -> bus.BusReply:
+    """막혀야 하는 이동: 그 답."""
+    try:
+        call()
+    except Refused as error:
+        assert error.reply.code == bus.ReplyCode.blocked, error.reply
+        return error.reply
+    raise AssertionError("막혀야 한다")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--router", required=True)
+    parser.add_argument("--robot", required=True)
+    args = parser.parse_args()
+    session = open_session(args.router)
+    with Robot(session, sender="scenario-moves", robot=args.robot) as robot:
+        robot.check(timeout=10)
+        robot.wait_state(lambda s: s.connected and s.controller is not None, timeout=60)
+        ask("팔 깨우기")
+        robot.wait_state(
+            lambda s: (
+                s.controller is not None
+                and s.controller.phase == bus.Phase.ready
+                and s.controller.control is None
+            ),
+            timeout=DONE,
+        )
+        robot.take_control("scenario")
+        settle(robot, HOME)
+        step("깨웠다")
+
+        # 상자: 홈과 AWAY 사이 가운데 자세의 끝점 (셀 좌표계)
+        go(robot, bus.JointMove(to=joints(MIDDLE)))
+        tcp = settle(robot, MIDDLE).controller
+        assert tcp is not None and tcp.tcp is not None
+        center = tcp.tcp.xyz_mm
+        go(robot, bus.JointMove(to=bus.NamedGoal(name="home")))
+        settle(robot, HOME)
+        box = bus.SceneObject(
+            name="상자",
+            margin_mm=5.0,
+            pose=bus.Pose(xyz_mm=center, quat_xyzw=[0.0, 0.0, 0.0, 1.0]),
+            shape=bus.BoxShape(size_mm=[40.0, 40.0, 40.0]),
+        )
+        robot.scene_add([box])
+
+        # 곧은 관절 이동은 상자에 막힌다: 무엇과 몇 mm, 길의 어디
+        reply = refused(lambda: robot.move(bus.JointMove(to=joints(AWAY))))
+        blocked = reply.blocked
+        assert blocked is not None and blocked.other == "상자", reply
+        assert 0.0 < blocked.along < 0.5 and blocked.distance_mm < blocked.margin_mm, blocked
+        assert 0.0 < blocked.q_deg[0] < MIDDLE[0], blocked
+        step(
+            f"상자에 막혔다: {blocked.arm} ↔ {blocked.other} {blocked.distance_mm:.1f} mm "
+            f"(여유 {blocked.margin_mm:.0f}), 길의 {blocked.along:.0%}"
+        )
+        view, why = robot.path(joints(AWAY), search=False)
+        assert not view.found and view.blocked is not None and view.blocked.other == "상자", view
+        assert why is not None
+        step(f"곧은 길 보기도 막혔다: {why}")
+
+        # 길 찾기의 경유 자세로 가면 끝난다
+        found, _ = robot.path(joints(AWAY))
+        assert found.found and not found.direct, found
+        assert all(abs(a - b) < 1e-3 for a, b in zip(found.waypoints_deg[-1], AWAY, strict=True))
+        plan = go(robot, bus.WaypointsMove(q_deg=found.waypoints_deg))
+        settle(robot, AWAY)
+        assert plan.nearest is not None
+        step(
+            f"경유 자세 {len(found.waypoints_deg) - 1}개로 비켜 갔다 "
+            f"(가장 빠듯: {plan.nearest.arm} ↔ {plan.nearest.other} {plan.nearest.slack_mm:.1f} mm)"
+        )
+        robot.scene_remove(["상자"])
+
+        # 지킴이 있는 직선: 걸린 까닭이 끝 이벤트에 온다
+        guard = bus.Guard(lag_deg=0.001, then=bus.GuardHold())
+        up = bus.OffsetGoal(frame=bus.OffsetFrame.cell, offset_mm=[0.0, 0.0, 10.0])
+        request, _ = robot.move(bus.LineMove(to=up, speed_mm_s=10.0, guard=guard))
+        done = robot.wait_done(request, DONE)
+        assert done.guard is not None and done.guard.cause == bus.GuardCause.lag, done
+        step(f"지킴이에 걸렸다: J{done.guard.joint} 뒤처짐 {done.guard.value:.3f}°")
+
+        # 그리퍼: 연 폭이 끝에 오고, 빈손으로 닫으면 못 잡는다
+        opened = robot.wait_done(
+            robot.gripper(bus.GripperOpenCmd(width_mm=30.0, queued=True)), DONE
+        )
+        assert opened.grip is not None and not opened.grip.grasped, opened
+        assert abs(opened.grip.width_mm - 30.0) < 2.0, opened
+        grasp = robot.gripper(bus.GripperGraspCmd(width_mm=2.0, outward=False, queued=True))
+        try:
+            robot.wait_done(grasp, DONE)
+        except NotDone as error:
+            assert isinstance(error.event, bus.RequestFailedEvent), error.event
+            assert "못 잡았다" in error.event.detail, error.event
+        else:
+            raise AssertionError("빈손으로 닫으면 못 잡아야 한다")
+        step(f"그리퍼: {opened.grip.width_mm:.1f} mm로 열었고, 빈손으로 닫으니 못 잡았다")
+
+        # 줄에 이동이 있는 동안은 그리퍼를 바로 움직이지 않는다 (그 이동은 지금 폭으로 검사했다). 줄이 비면 받는다
+        request, _ = robot.move(bus.JointMove(to=bus.NamedGoal(name="home")))
+        try:
+            robot.gripper(bus.GripperOpenCmd(width_mm=20.0, queued=False))
+        except Refused as error:
+            assert error.reply.code == bus.ReplyCode.bad_state, error.reply
+        else:
+            raise AssertionError("줄에 이동이 있으면 바로 움직이는 그리퍼는 받지 않아야 한다")
+        robot.wait_done(request, DONE)
+        settle(robot, HOME)
+        now = robot.wait_done(robot.gripper(bus.GripperOpenCmd(width_mm=20.0, queued=False)), DONE)
+        assert now.grip is not None and abs(now.grip.width_mm - 20.0) < 2.0, now
+        step("줄에 이동이 있는 동안 바로 움직이는 그리퍼는 거절했고, 줄이 비자 받았다")
+
+        # 응용 자세: 제 이름 공간만
+        kept = robot.pose_set("scenario/대기")
+        assert kept.name == "scenario/대기" and not kept.common, kept
+        try:
+            robot.pose_set("jenga/남의 것")
+        except Refused as error:
+            assert error.reply.code == bus.ReplyCode.bad_value, error.reply
+        else:
+            raise AssertionError("다른 응용의 이름 공간은 받지 않아야 한다")
+        assert [p.name for p in robot.poses("scenario")] == ["scenario/대기"]
+        back, _ = robot.path(bus.NamedGoal(name="scenario/대기"), start=bus.NamedGoal(name="home"))
+        assert back.found, back
+        robot.pose_delete("scenario/대기")
+        assert robot.poses("scenario") == []
+        step("응용 자세를 넣고 길을 물은 뒤 지웠다")
+
+        # R1의 거절 1: tower-16 → 준비 자세의 곧은 길은 막히고, 찾으면 비켜 간다 (`found`는 `direct`가 아니다)
+        straight, why = robot.path(joints(READY), start=joints(TOWER16), search=False)
+        assert not straight.found and straight.blocked is not None, straight
+        around, _ = robot.path(joints(READY), start=joints(TOWER16))
+        assert around.found and not around.direct, around
+        step(
+            f"tower-16 → 준비 자세: 곧은 길은 {straight.blocked.arm} ↔ {straight.blocked.other} "
+            f"{straight.blocked.distance_mm:.1f} mm에 막히고, 찾은 길은 경유 자세 {len(around.waypoints_deg) - 1}개"
+        )
+
+        # R1의 거절 2: 위 자세에서 선반 쪽으로 30 mm 내려가는 직선은 버스로 보내도 막힌다
+        to_top, _ = robot.path(joints(TOP))
+        assert to_top.found, to_top
+        go(robot, bus.WaypointsMove(q_deg=to_top.waypoints_deg))
+        settle(robot, TOP)
+        down = bus.OffsetGoal(frame=bus.OffsetFrame.cell, offset_mm=[0.0, 0.0, -30.0])
+        reply = refused(lambda: robot.move(bus.LineMove(to=down)))
+        step(f"선반 쪽 직선은 막혔다: {reply.detail}")
+
+        robot.release_control()
+    session.close()
+    print("끝", flush=True)
+
+
+if __name__ == "__main__":
+    main()

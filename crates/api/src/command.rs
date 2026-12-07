@@ -283,6 +283,10 @@ pub enum PlanMotion {
         /// 끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed_mm_s: Option<f64>,
+        /// 지킴이: 계획 실행에서 직선 이동의 지킴이처럼 건다 (0050의 9). 로봇 모듈이 버스의 지킴이 있는 직선을 장면과
+        /// 견준 뒤 실행한다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<Guard>,
     },
     /// 경유 자세 묶음: 관절 이동을 차례로 잇는다. 경유 자세마다 선다
     #[schemars(title = "WaypointsPlan")]

@@ -67,9 +67,11 @@ CRATE_ALLOWED_INTERNAL: dict[str, set[str]] = {
 }
 
 # 시험에서만(dev-dependencies) 더 부를 수 있는 크레이트. 컨트롤러 서비스의 통합 시험은 로봇 모듈과 같은 클라이언트로
-# 붙는다 (0023의 4). 제품 코드의 방향(위)은 그대로다.
+# 붙는다 (0023의 4). 로봇 모듈의 버스 통합 시험은 컨트롤러 서비스를 시뮬레이션 서보로 프로세스 안에 띄운다 (0050).
+# 제품 코드의 방향(위)은 그대로다.
 CRATE_ALLOWED_DEV: dict[str, set[str]] = {
     "horibot-controller": {"horibot-client"},
+    "horibot-robot-module": {"horibot-controller", "horibot-servo"},
 }
 
 # 시리얼 포트를 여는 크레이트. 서보에 닿는 길이라 horibot-servo만 쓴다.

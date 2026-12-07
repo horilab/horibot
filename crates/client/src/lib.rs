@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -189,6 +189,8 @@ pub struct Robot {
     outbox: mpsc::Sender<Outgoing>,
     pending: Pending,
     next_id: AtomicU64,
+    /// [`Robot::abort`]로 끊었다
+    aborted: AtomicBool,
     events: broadcast::Receiver<Event>,
     state: watch::Receiver<Option<Arc<StateAt>>>,
     closed: watch::Receiver<Option<String>>,
@@ -244,6 +246,7 @@ impl Robot {
             outbox,
             pending,
             next_id: AtomicU64::new(1),
+            aborted: AtomicBool::new(false),
             events,
             state,
             closed,
@@ -310,9 +313,26 @@ impl Robot {
 
     /// 명령에 번호를 매겨 보내고 답을 기다린다: (번호, 답). 받지 않은 답도 그대로 돌려준다.
     pub async fn request(&self, command: ToController) -> Result<(u64, Reply), Error> {
+        self.request_noted(command, |_| {}).await
+    }
+
+    /// [`Robot::request`]처럼 보내되, 매긴 번호를 보내기 바로 전에 `note`에 알린다: 끝 이벤트를 받을 짝을 답보다
+    /// 먼저 넣는다 (움직이지 않는 이동은 끝 이벤트가 답보다 먼저 온다).
+    pub async fn request_noted(
+        &self,
+        command: ToController,
+        note: impl FnOnce(u64) + Send,
+    ) -> Result<(u64, Reply), Error> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        note(id);
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(id, tx);
+        // 받는 작업이 이미 끝났으면 기다리지 않는다: 끝난 뒤에 넣은 기다림은 아무도 깨우지 않는다 (받는 작업은 끊긴
+        // 까닭을 남긴 뒤 기다림을 비운다)
+        if self.is_closed() {
+            lock(&self.pending).remove(&id);
+            return Err(self.closed_error());
+        }
         if self
             .outbox
             .send(Outgoing::Message {
@@ -488,10 +508,26 @@ impl Robot {
         self.closed.borrow().clone()
     }
 
+    /// 받는 작업이 끝났다 (끊겼거나 [`Robot::abort`]로 멈췄다).
+    fn is_closed(&self) -> bool {
+        self.aborted.load(Ordering::Acquire)
+            || self.closed.borrow().is_some()
+            || self.closed.has_changed().is_err()
+    }
+
     /// 닫기를 알리고 끊는다 (컨트롤러가 닫기에 답할 때까지 조금 기다린다).
     pub async fn close(mut self) {
         let _ = self.outbox.send(Outgoing::Close).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.reader).await;
+    }
+
+    /// 닫기를 기다리지 않고 끊는다 (상대가 조용히 죽었거나, 이벤트를 놓쳐 이 연결을 믿을 수 없을 때): 닫기를 보내고
+    /// 받는 작업을 멈춘다. 상태와 이벤트를 받는 쪽은 끝나고, 답을 기다리던 쪽은 끊겼다는 오류를 받는다.
+    pub fn abort(&self) {
+        self.aborted.store(true, Ordering::Release);
+        let _ = self.outbox.try_send(Outgoing::Close);
+        self.reader.abort();
+        lock(&self.pending).clear();
     }
 
     fn closed_error(&self) -> Error {

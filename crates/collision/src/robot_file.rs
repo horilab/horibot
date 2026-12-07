@@ -140,16 +140,27 @@ impl RobotFile {
             .map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
         let file: Self =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let kinematics = file.kinematics()?;
-        if kinematics.fingerprint() != file.kinematics_hash {
+        file.checked()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// 로봇 모델 받기의 답(API)에서 읽는다. 파일과 같은 값이다.
+    pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
+        let file: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        file.checked()
+    }
+
+    /// 적힌 기구학 지문이 값으로 셈한 것과 같아야 한다.
+    fn checked(self) -> Result<Self, String> {
+        let kinematics = self.kinematics()?;
+        if kinematics.fingerprint() != self.kinematics_hash {
             return Err(format!(
-                "{}: 기구학 지문이 {}인데 값으로 셈하면 {}다",
-                path.display(),
-                file.kinematics_hash,
+                "기구학 지문이 {}인데 값으로 셈하면 {}다",
+                self.kinematics_hash,
                 kinematics.fingerprint()
             ));
         }
-        Ok(file)
+        Ok(self)
     }
 
     pub fn kinematics(&self) -> Result<Kinematics, String> {

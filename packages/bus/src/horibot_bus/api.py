@@ -2254,6 +2254,11 @@ class LinePlan(BaseModel):
     """
     끝점의 빠르기 [mm/s]. 없으면 로봇 설정의 값
     """
+    guard: Guard | None = None
+    """
+    지킴이: 계획 실행에서 직선 이동의 지킴이처럼 건다 (0050의 9). 로봇 모듈이 버스의 지킴이 있는 직선을 장면과
+    견준 뒤 실행한다
+    """
 
 
 class SetPayload(BaseModel):
@@ -3480,5 +3485,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.16"
+API_VERSION = "0.18"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

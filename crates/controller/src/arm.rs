@@ -303,12 +303,13 @@ enum PendingItem {
         width: Option<f64>,
         goal: GripGoal,
     },
-    /// 계획만 받기: 다리들(경유 자세 묶음이면 여럿), 빠르기, 받은 손님의 연결 번호, 정밀하게 서기
+    /// 계획만 받기: 다리들(경유 자세 묶음이면 여럿), 빠르기, 받은 손님의 연결 번호, 정밀하게 서기, 직선의 지킴이
     Plan {
         legs: Vec<Leg>,
         speed: MoveSpeed,
         session: Option<u64>,
         precise: bool,
+        guard: Option<Guard>,
     },
     /// 계획 실행: 들고 있는 계획의 번호와 보낸 손님의 연결 번호
     Run { plan: u64, session: Option<u64> },
@@ -323,6 +324,8 @@ struct StoredPlan {
     start: [f64; 6],
     planned: Planned,
     speed: MoveSpeed,
+    /// 직선의 지킴이: 실행할 때 줄의 이동에 싣는다
+    guard: Option<Guard>,
 }
 
 /// 들고 있는 계획의 수: 넘으면 오래된 것부터 버린다
@@ -2290,6 +2293,7 @@ impl<B: ServoBus> Arm<B> {
                 Leg::Joint { goal, speed }
             }
         };
+        let mut plan_guard = None;
         let (legs, speed) = match motion {
             PlanMotion::Joint { to, speed_percent } => {
                 let speed = match joint_speed(speed_percent) {
@@ -2302,13 +2306,23 @@ impl<B: ServoBus> Arm<B> {
                 };
                 (vec![joint_leg(goal, speed, true)], MoveSpeed::Joint(speed))
             }
-            PlanMotion::Line { to, speed_mm_s } => {
+            PlanMotion::Line {
+                to,
+                speed_mm_s,
+                guard,
+            } => {
                 if precise {
                     return Some(reply(
                         ReplyCode::BadValue,
                         "정밀하게 서기는 직선 이동에 쓰지 않는다",
                     ));
                 }
+                if let Some(guard) = &guard
+                    && let Err(why) = check_guard(guard)
+                {
+                    return Some(reply(ReplyCode::BadValue, why));
+                }
+                plan_guard = guard;
                 if let Some(v) = speed_mm_s
                     && !(v.is_finite() && v > 0.0)
                 {
@@ -2354,6 +2368,7 @@ impl<B: ServoBus> Arm<B> {
                 speed,
                 session: client.session,
                 precise,
+                guard: plan_guard,
             },
         });
         self.pump_planning();
@@ -2436,7 +2451,10 @@ impl<B: ServoBus> Arm<B> {
                 legs: stored.planned.legs.into(),
                 end: stored.planned.end,
                 speed: stored.speed,
-                extra: Box::default(),
+                extra: Box::new(MoveExtra {
+                    guard: stored.guard,
+                    ..MoveExtra::default()
+                }),
             },
         });
         ok()
@@ -2449,6 +2467,7 @@ impl<B: ServoBus> Arm<B> {
         speed: MoveSpeed,
         session: Option<u64>,
         precise: bool,
+        guard: Option<Guard>,
     ) -> Reply {
         let deg = |q: &[f64; 6]| q.map(|v| (v.to_degrees() * 1e4).round() / 1e4 + 0.0);
         let start = planned.path.first().copied().unwrap_or(planned.end);
@@ -2482,6 +2501,7 @@ impl<B: ServoBus> Arm<B> {
             start,
             planned,
             speed,
+            guard,
         });
         Reply {
             code: ReplyCode::Ok,
@@ -3317,6 +3337,7 @@ impl<B: ServoBus> Arm<B> {
                     speed,
                     session,
                     precise,
+                    guard,
                 } => {
                     let start = self.plan_end.unwrap_or_else(|| self.current_target());
                     self.next_job += 1;
@@ -3341,6 +3362,7 @@ impl<B: ServoBus> Arm<B> {
                                 speed,
                                 session,
                                 precise,
+                                guard,
                             },
                         },
                     ));
@@ -3394,11 +3416,12 @@ impl<B: ServoBus> Arm<B> {
             speed,
             session,
             precise,
+            guard,
             ..
         } = pending.item
         {
             let answer = match outcome {
-                Ok(planned) => self.store_plan(planned, speed, session, precise),
+                Ok(planned) => self.store_plan(planned, speed, session, precise, guard),
                 Err(Refused::BadValue(why)) => reply(ReplyCode::BadValue, why),
                 Err(Refused::Blocked(why)) => reply(ReplyCode::Blocked, why),
             };
@@ -3672,7 +3695,7 @@ impl<B: ServoBus> Arm<B> {
 
     /// 지킴이에 걸려 섰다 (0050의 9): 까닭과 간 거리를 셈하고 줄의 다음 명령은 버린다 (이 직선의 끝 자세에서
     /// 계획했다). 버티기면 끝을 알리고, 물러나기면 이 직선이 들어온 쪽으로 직선을 계획해 물러난 뒤 알린다 (그 끝
-    /// 이벤트에 까닭을 싣는다).
+    /// 이벤트에 까닭을 싣는다). 물러나기는 직선의 시작에서 멈춘다.
     fn guard_stopped(
         &mut self,
         cmd: Option<CommandRef>,
@@ -3689,7 +3712,7 @@ impl<B: ServoBus> Arm<B> {
         let at = measured
             .and_then(|q| <[f64; 6]>::try_from(q).ok())
             .unwrap_or(now);
-        let (from, to, reached) = (tip(&start), tip(&end), tip(&at));
+        let (from, to, reached, here) = (tip(&start), tip(&end), tip(&at), tip(&now));
         let traveled = (0..3)
             .map(|k| (reached[k] - from[k]).powi(2))
             .sum::<f64>()
@@ -3727,7 +3750,23 @@ impl<B: ServoBus> Arm<B> {
                     }
                     return;
                 }
-                let offset = way.map(|v| -v / length * distance_mm * 1e-3);
+                // 들어온 길로만 물러난다: 직선의 시작보다 뒤로 가지 않는다 (시작 뒤는 응용이 장면과 견주지 않았다)
+                let back = (0..3)
+                    .map(|k| (here[k] - from[k]).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                let distance = (distance_mm * 1e-3).min(back);
+                if distance < 1e-6 {
+                    // 이미 직선의 시작에 있다
+                    if let Some(command) = cmd {
+                        self.event(Event::Done {
+                            command,
+                            guard: Some(trip),
+                        });
+                    }
+                    return;
+                }
+                let offset = way.map(|v| -v / length * distance);
                 let leg = Leg::Line {
                     goal: Goal::Offset {
                         tool_frame: false,
@@ -4282,19 +4321,32 @@ impl<B: ServoBus> Arm<B> {
         }
         self.end_jog();
         let start = self.current_target();
-        self.next_job += 1;
-        let id = self.next_job;
-        let job = Job {
-            id,
-            start,
-            routes: rest_routes(
+        // 로봇 모듈(버스의 쉬러 보내기)은 장면을 피하는 길로 쉬는 자세 위까지 데려온 뒤 보낸다: 쉬는 자세 위 ↔ 쉬는
+        // 자세의 곧은 길 하나만 간다. 다른 후보(홈 자세나 준비 자세를 거치는 길)는 책상 위 물체를 모른다 (0050의 10)
+        let module = by.kind == ClientKind::RobotModule;
+        if module && !on_rest_line(&start, &self.rest, &self.above) {
+            return Err(other(
+                "로봇 모듈의 쉬러 가기는 쉬는 자세 위에서 받는다 (장면을 피하는 길로 쉬는 자세 위까지 먼저 간다)",
+            ));
+        }
+        let routes = if module {
+            let leg = |goal: [f64; 6]| Leg::Joint {
+                goal: Goal::Joints(goal),
+                speed: WAKE_SPEED,
+            };
+            vec![vec![leg(self.above), leg(self.rest)]]
+        } else {
+            rest_routes(
                 &start,
                 &self.rest,
                 &self.above,
                 &self.home,
                 self.installation.ready.is_some(),
-            ),
+            )
         };
+        self.next_job += 1;
+        let id = self.next_job;
+        let job = Job { id, start, routes };
         self.worker.request(job).map_err(|why| other(&why))?;
         self.clear_passing_reason();
         self.procedure = Some(Procedure::Rest {
@@ -5554,6 +5606,7 @@ mod tests {
                         offset_mm: [0.0, 0.0, 60.0],
                     },
                     speed_mm_s: None,
+                    guard: None,
                 },
                 precise: false,
             }),
@@ -5763,6 +5816,40 @@ mod tests {
         assert_eq!(rig.targets_deg(), ABOVE);
     }
 
+    /// 로봇 모듈의 쉬러 가기는 쉬는 자세 위에서만 받고 그 곧은 길로 간다: 다른 후보는 책상 위 물체를 모른다.
+    #[test]
+    fn a_robot_module_rests_only_from_above_the_rest_pose() {
+        let mut rig = rig();
+        let (person, module) = (tool(), app());
+        rig.wake(&person);
+        rig.send(&person, 3, ToController::ReleaseControl);
+        rig.send(
+            &person,
+            4,
+            ToController::SetMode(SetMode {
+                mode: ControlMode::Auto,
+            }),
+        );
+        assert_eq!(rig.code(1, 4), ReplyCode::Ok);
+        rig.send(&module, 1, ToController::TakeControl);
+        assert_eq!(rig.code(2, 1), ReplyCode::Ok);
+        rig.send(&module, 2, ToController::Rest);
+        let refused = rig.reply(2, 2).unwrap();
+        assert_eq!(refused.code, ReplyCode::BadState);
+        assert!(refused.detail.unwrap().contains("쉬는 자세 위"));
+        assert_eq!(rig.arm.phase(), Phase::Ready);
+        rig.send(&module, 3, move_to(named("rest_above"), None));
+        rig.until(2000, "쉬는 자세 위", |rig| {
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 3))
+        });
+        rig.send(&module, 5, ToController::Rest);
+        rig.tick_with(None);
+        assert_eq!(rig.code(2, 5), ReplyCode::Ok);
+        rig.until(4000, "앉기", |rig| rig.arm.phase() == Phase::Off);
+        let q = rig.arm.view().q;
+        assert!((q[1].to_degrees() - REST[1]).abs() < 0.2, "{q:?}");
+    }
+
     #[test]
     fn moves_and_grips_run_in_order_and_a_missed_grasp_cancels_the_rest() {
         let mut rig = rig();
@@ -5958,6 +6045,69 @@ mod tests {
         assert_eq!(rig.arm.motion(), Motion::Still);
     }
 
+    /// 계획만 받기의 직선에 실은 지킴이는 계획 실행에서 직선 이동의 지킴이처럼 건다 (로봇 모듈의 지킴이 있는 직선).
+    #[test]
+    fn a_planned_line_carries_its_guard() {
+        let mut rig = rig();
+        let who = tool();
+        wake_for_lines(&mut rig, &who);
+        let ToController::MoveLine(MoveLine {
+            to,
+            speed_mm_s,
+            guard,
+        }) = guarded_up(GuardThen::Hold)
+        else {
+            unreachable!()
+        };
+        rig.send(
+            &who,
+            3,
+            ToController::Plan(Plan {
+                motion: PlanMotion::Line {
+                    to,
+                    speed_mm_s,
+                    guard,
+                },
+                precise: false,
+            }),
+        );
+        rig.ticks(2);
+        let answer = rig.reply(1, 3).unwrap();
+        let Some(Answer::Plan { plan, .. }) = answer.result.clone().map(|answer| *answer) else {
+            panic!("계획이 와야 한다: {answer:?}");
+        };
+        rig.send(&who, 4, ToController::RunPlan(RunPlan { plan }));
+        rig.until(300, "직선 시작", |rig| {
+            rig.arm.motion() == Motion::Moving
+        });
+        rig.ticks(100);
+        assert!(!done(&rig, 4));
+        rig.fake(3).held = true; // 끝점이 물건에 닿아 J3가 더 가지 못한다
+        rig.until(200, "지킴이", |rig| done(rig, 4));
+        let trip = done_trip(&rig, 4).expect("끝 이벤트에 까닭이 실린다");
+        assert_eq!((trip.cause, trip.joint), (GuardCause::Load, 3));
+        assert_eq!(rig.arm.motion(), Motion::Still);
+        // 틀린 지킴이는 계획하지 않는다
+        rig.send(
+            &who,
+            5,
+            ToController::Plan(Plan {
+                motion: PlanMotion::Line {
+                    to: named("home"),
+                    speed_mm_s: None,
+                    guard: Some(Guard {
+                        load_change_percent: None,
+                        lag_deg: None,
+                        then: GuardThen::Hold,
+                    }),
+                },
+                precise: false,
+            }),
+        );
+        rig.ticks(2);
+        assert_eq!(rig.code(1, 5), ReplyCode::BadValue);
+    }
+
     #[test]
     fn a_guarded_line_retreats_the_way_it_came_and_then_reports() {
         let tip = |rig: &Rig| {
@@ -5991,11 +6141,17 @@ mod tests {
         assert!((end[0] - start[0]).abs() < 1e-4 && (end[1] - start[1]).abs() < 1e-4);
     }
 
+    /// 간 거리보다 길게 물러나라고 해도 직선의 시작에서 멈춘다: 시작 뒤는 응용이 장면과 견주지 않았다.
     #[test]
-    fn a_retreat_with_no_way_back_fails_the_command() {
+    fn a_retreat_stops_at_the_start_of_the_line() {
+        let tip = |rig: &Rig| {
+            let q = rig.arm.view().targets;
+            rig.arm.settings.kinematics.tool_pose(&q).position
+        };
         let mut rig = rig();
         let who = tool();
         wake_for_lines(&mut rig, &who);
+        let start = tip(&rig);
         rig.send(
             &who,
             3,
@@ -6008,19 +6164,18 @@ mod tests {
         });
         rig.ticks(100);
         rig.fake(3).held = true;
-        rig.until(300, "실패", |rig| {
-            rig.has(|e| matches!(e, Event::Failed { command, .. } if command.id == 3))
-        });
-        let detail = rig
-            .events
-            .iter()
-            .find_map(|event| match event {
-                Event::Failed { command, detail } if command.id == 3 => Some(detail.clone()),
-                _ => None,
-            })
-            .unwrap();
-        assert!(detail.contains("물러나는 길을 찾지 못했다"), "{detail}");
-        assert!(!done(&rig, 3));
+        rig.until(100, "지킴이", |rig| rig.arm.motion() == Motion::Stopping);
+        rig.fake(3).held = false;
+        rig.until(1500, "물러남", |rig| done(rig, 3));
+        let trip = done_trip(&rig, 3).expect("끝 이벤트에 까닭이 실린다");
+        assert!(trip.traveled_mm > 1.0, "{trip:?}");
+        let end = tip(&rig);
+        for k in 0..3 {
+            assert!(
+                (end[k] - start[k]).abs() < 1e-4,
+                "직선의 시작으로 돌아왔다: {end:?} {start:?}"
+            );
+        }
     }
 
     #[test]
