@@ -102,7 +102,14 @@ mod tests {
         );
         assert_eq!(file.motion.jerk_rad_s3.to_vec(), motion.jerk);
         assert_eq!(file.motion.speed_rad_s[4], 0.3);
-        assert_eq!(file.motion.speed_rad_s[3], settings.run_loop.max_speed);
+        // 관절에 값이 없으면 run_loop의 값이다 (설치된 파일의 어느 관절에 값이 있는지는 이동 확인 판마다 바뀐다)
+        for (joint, speed) in settings.joints.iter().zip(file.motion.speed_rad_s.iter()) {
+            let want = joint
+                .limits
+                .max_speed
+                .unwrap_or(settings.run_loop.max_speed);
+            assert_eq!(*speed, want, "{}", joint.name);
+        }
         // 파일로 쓰고 다시 읽어도 같다
         let back = RobotFile::from_value(serde_json::to_value(&file).unwrap()).unwrap();
         assert_eq!(back.motion, file.motion);

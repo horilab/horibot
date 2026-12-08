@@ -746,6 +746,20 @@ fn run_to_the_end(scripts: Vec<(String, String)>, fast: bool) {
         // 길과 단계, 시험 값의 쓰고 되돌리기, 끝자리는 그대로 본다
         if fast {
             script.speed_up(10.0);
+            // 시험 값으로 목표 앞당김을 주는 순서(앞당김 견주기)는 절반 빠르기까지만 올린다. 시험 값의 앞당김은 빠르기와
+            // 상관없이 들고(0.15초까지), 시뮬레이션 서보는 거의 늦지 않아(0.02초) 서보가 목표를 그만큼 앞서 간다. 100 %
+            // (J4 45°/s, 2026-12-08 로봇 설정)에서는 0.13 s × 45°/s ≈ 5.9°로 따라가기 기준 6°를 넘었다. 실물 서보는
+            // 빠를 때 0.2 ~ 0.26초 늦어 이렇게 앞서지 않고, 이 순서가 실물에서 쓰는 가장 큰 빠르기도 50 %다.
+            let leads = script.steps.iter().any(|step| {
+                matches!(step, Step::Trial(trials) if trials.lead.is_some_and(|lead| lead > 0.0))
+            });
+            if leads {
+                for step in &mut script.steps {
+                    if let Step::Move { speed, .. } = step {
+                        *speed = speed.min(0.5);
+                    }
+                }
+            }
         }
         let pauses = script
             .steps

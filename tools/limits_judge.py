@@ -9,7 +9,9 @@
 3. 넘침(run_metrics의 넘침): 관절마다 가장 큰 넘침이 바탕보다 1칸 넘게 늘지 않는다. 처음 기준(2칸 안)은 지금 설정의
    실물 기록(12-05 J2 22칸)과 시뮬레이션(J2 9칸)도 넘어 새 한계를 가르지 못해, 같은 움직임의 바탕과 견준다
    (사용자, 2026-12-08).
-4. 시험: J1이 멈춘 뒤 1초 안에 오간 몫이 12-07의 14 %(86번 가운데 12번)보다 작다. 바탕의 몫을 같이 적는다.
+4. J1이 멈춘 뒤 1초 안에 오간 몫이 바탕보다 늘지 않는다. 처음 기준(12-07의 14 %, 86번 가운데 12번보다 작다)은 순서의
+   J1 멈춤이 6번뿐이라 한 번만 오가도 17 %가 되어 바탕(1/6)도 넘었다. 그래서 같은 움직임의 바탕과 견준다 (사용자,
+   2026-12-08). 12-07의 몫은 같이 적는다.
 5. 길에서 벗어난 양 (mm): 적기만 한다. 기준은 이 값으로 길 찾기의 계획 여유와 같이 정한다.
 
 움직임 지표는 motion_metrics.py, 넘침과 멈춘 뒤 오감은 run_metrics.py의 셈을 그대로 쓴다.
@@ -33,7 +35,6 @@ JOINTS = [f"j{n}" for n in range(1, 7)]
 LASTING_ERROR_MAX_DEG = 4.0
 LOAD_SHARE = 0.8
 OVERSHOOT_MORE_STEPS = 1.0
-J1_TURN_SHARE = 12 / 86  # 2026-12-07 판
 
 
 def torque_limits(robot_toml: Path) -> dict[str, float]:
@@ -102,8 +103,8 @@ def judge(
     base_share = base["j1_turned"] / base["j1_stops"] if base["j1_stops"] else 0.0
     out.append(
         {
-            "criterion": "4. J1이 멈춘 뒤 1초 안에 오간 몫이 14 % 아래",
-            "passed": share < J1_TURN_SHARE,
+            "criterion": "4. J1이 멈춘 뒤 1초 안에 오간 몫이 바탕보다 늘지 않는다",
+            "passed": share <= base_share,
             "detail": f"시험 {turned}/{stops} ({share:.0%}), 바탕 {base['j1_turned']}/{base['j1_stops']} "
             f"({base_share:.0%}), 12-07 12/86 (14%)",
         }
