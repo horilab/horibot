@@ -211,6 +211,41 @@ def test_each_viewer_gets_at_most_ten_frames_a_second_even_when_it_draws_fast() 
     asyncio.run(scenario())
 
 
+def test_a_viewer_may_choose_up_to_thirty_frames_a_second_in_the_address() -> None:
+    assert preview.viewer_gap("/preview?fps=30", 0.1) == pytest.approx(1 / 30)
+    assert preview.viewer_gap("/preview", 0.1) == 0.1
+    for wrong in ("/preview?fps=31", "/preview?fps=0", "/preview?fps=fast"):
+        assert preview.viewer_gap(wrong, 0.1) == 0.1
+    port = free_port()
+
+    async def scenario() -> None:
+        ready: asyncio.Future[Hub] = asyncio.get_running_loop().create_future()
+        server = asyncio.create_task(
+            preview.run(Counting(), "127.0.0.1", port, started=ready.set_result)
+        )
+        await ready
+        async with connect(f"ws://127.0.0.1:{port}{preview.PATH}?fps=25") as ws:
+            count = 0
+            end = time.monotonic() + 1.5
+            while (left := end - time.monotonic()) > 0:
+                try:
+                    message = await asyncio.wait_for(ws.recv(), left)
+                except TimeoutError:
+                    break
+                if isinstance(message, bytes):
+                    (size,) = struct.unpack(">I", message[:4])
+                    head = api.CameraFrameMsg.model_validate_json(message[4 : 4 + size])
+                    await ws.send(drawn(head.seq))
+                    count += 1
+            # 고른 초당 25장 (1.5초에 37장 남짓). 기본이면 15장 남짓이다
+            assert 30 <= count <= 40, count
+        server.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await server
+
+    asyncio.run(scenario())
+
+
 def test_pages_from_elsewhere_and_other_paths_are_refused() -> None:
     port = free_port()
 

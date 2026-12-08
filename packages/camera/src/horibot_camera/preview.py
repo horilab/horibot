@@ -4,7 +4,8 @@
 - 장은 바이너리 메시지 하나다: [머리 길이 4바이트 (빅 엔디언)][머리 JSON (camera_frame)][JPEG]. 카메라 상태는 텍스트
   메시지(camera_status)로 붙자마자 한 번, 바뀔 때마다 보낸다.
 - 아직 그려지지 않은 장이 IN_FLIGHT보다 적을 때만 그때의 가장 새 장을 보낸다. 그 사이에 온 장은 버린다. 보는 쪽마다
-  초당 MAX_FPS장을 넘지 않는다. JPEG는 보낼 장만 누른다 (D405는 YUYV를 받아 누르고, 스스로 JPEG를 내는 카메라는
+  초당 MAX_FPS장을 넘지 않는다. 보는 쪽이 주소에 장 수를 고르면(`/preview?fps=30`) VIEWER_MAX_FPS까지 그 값이다
+  (PC의 셀 카메라 모듈이 손끝 떨림을 볼 때, docs/decisions/0053-camera-module.md). JPEG는 보낼 장만 누른다 (D405는 YUYV를 받아 누르고, 스스로 JPEG를 내는 카메라는
   그대로 보낸다).
 - 원천(카메라)은 보는 쪽이 있을 때만 켠다: 마지막 쪽이 떠나고 IDLE_OFF_S 뒤에 끈다 (열과 전기). PC로 원본을 받는
   쪽(D405)도 보는 쪽으로 센다 (pi/camera/serve.py).
@@ -35,7 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import simplejpeg
@@ -55,6 +56,8 @@ CERT_CHECK_S = 30.0
 # 처음 값 (0048의 5, 가정): 폰 LTE에서 재서 고친다
 QUALITY = 70
 MAX_FPS = 10.0
+# 보는 쪽이 주소로 고를 수 있는 가장 큰 장 수: 이동 확인 판에서 손끝 떨림을 셀 영상으로 본다 (0053)
+VIEWER_MAX_FPS = 30.0
 
 TO_CAMERA: TypeAdapter[api.CameraDrawnMsg] = TypeAdapter(api.ToCameraEnvelope)
 
@@ -267,8 +270,21 @@ class Hub:
             self.source.stop()
 
 
+def viewer_gap(path: str | None, default_gap: float) -> float:
+    """보는 쪽이 주소에 고른 장 수(`?fps=30`)의 간격 [s]. 없거나 틀리거나 VIEWER_MAX_FPS를 넘으면 기본."""
+    values = parse_qs(urlsplit(path or "").query).get("fps", [])
+    try:
+        fps = float(values[0])
+    except (IndexError, ValueError):
+        return default_gap
+    if not 0 < fps <= VIEWER_MAX_FPS:
+        return default_gap
+    return 1.0 / fps
+
+
 async def handle(hub: Hub, ws: ServerConnection) -> None:
     """보는 쪽 하나: 상태를 알리고, 그렸다는 알림이 온 만큼만 가장 새 장을 보낸다."""
+    gap = viewer_gap(ws.request.path if ws.request is not None else None, hub.min_gap_s)
     wake = asyncio.Event()
     hub.listen(wake)
     hub.acquire()
@@ -304,7 +320,7 @@ async def handle(hub: Hub, ws: ServerConnection) -> None:
                 seq += 1
             picture = hub.latest
             if picture is not None and hub.version != sent_version and len(pending) < IN_FLIGHT:
-                early = sent_at + hub.min_gap_s - loop.time()
+                early = sent_at + gap - loop.time()
                 if early <= 0:
                     sent_version = hub.version
                     sent_at = loop.time()

@@ -37,7 +37,9 @@ from horibot_camera.control import COMMANDS, CONTROL_OFFSET
 from horibot_camera.message import Header, encode, end_message, exposure_middle
 from horibot_camera.preview import Hub, Picture, Sink
 
-RAW_QUEUE = 30  # 원본을 보내는 쪽 큐 (장). 넘으면 버리므로 메모리와 늦음이 끝없이 늘지 않는다
+# 원본을 보내는 쪽 큐 (장): 1280×720 5장/s의 1초치. 넘으면 버리므로 메모리와 늦음이 끝없이 늘지 않는다. 30장이면
+# 큐가 찰 때 472 MiB로 쓸 수 있는 메모리의 10 %(309 MiB)를 넘었다 (재기 ①, 2026-12-08, docs/decisions/0053의 7)
+RAW_QUEUE = 5
 FIRST_FRAME_MS = 5000  # 카메라를 연 뒤 첫 장을 기다리는 시간
 STALL_S = 5.0  # 이만큼 장이 오지 않으면 카메라를 다시 연다
 OPEN_TRIES = 4
@@ -710,7 +712,7 @@ def main() -> None:
         control.start()
         source: preview.Source = d405
     else:
-        source = Uvc(args.device, args.width, args.height)
+        source = Uvc(args.device, args.width, args.height, args.fps)
     print(f"카메라: {source.camera} ({kind}), 온도 {temperature()} °C", flush=True)
     try:
         with contextlib.suppress(asyncio.CancelledError, KeyboardInterrupt):
