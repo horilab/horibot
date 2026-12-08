@@ -58,7 +58,8 @@ pub enum FromCameraModule {
 
 /// 건강을 내는 간격 [ms]
 pub const CAMERA_HEALTH_PERIOD_MS: u64 = 1000;
-/// 카메라 모듈이 들고 있는 최근 장의 길이 [ms]: 가라앉은 창(0.3 s)과 찍힘 → PC 늦음(0.2 s)을 덮고 남는다
+/// 카메라 모듈이 들고 있는 최근 장의 길이 [ms]: 가라앉은 창(0.3 s)과 찍힘 → 카메라 모듈 늦음(손목 0.28 s,
+/// 0053의 새 재기 4)을 덮고 남는다
 pub const CAMERA_BUFFER_MS: u64 = 2000;
 /// 한 번에 묻는 장 수의 상한
 pub const CAMERA_MAX_FRAMES: u32 = 10;

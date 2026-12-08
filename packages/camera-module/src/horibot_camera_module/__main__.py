@@ -13,7 +13,7 @@
 - `--no-pause`는 팔이 꺼졌거나 잠금일 때 기록을 멈추는 규칙을 끈다 (시험과 재기).
 - 셀 카메라(`--source preview`)는 카메라 파이 미리보기에 손님으로 붙는다: 물음이 오거나 영상을 남기는 동안만 붙고,
   카메라가 낸 JPEG를 그대로 낸다. 영상은 `--video-fps 10`으로 남긴다.
-- Ctrl+C나 SIGTERM으로 멈춘다: 남은 무손실 장을 쓰고 meta.json을 쓴 뒤 끝낸다.
+- Ctrl+C나 SIGTERM(윈도에서는 Ctrl+Break도)으로 멈춘다: 남은 무손실 장을 쓰고 meta.json을 쓴 뒤 끝낸다.
 """
 
 from __future__ import annotations
@@ -85,6 +85,10 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
+    if sys.platform == "win32":
+        # 윈도에서 띄운 쪽이 곱게 끄는 길: 새 프로세스 묶음으로 띄우고 Ctrl+Break를 보낸다 (terminate는 바로 죽여
+        # 남은 무손실 장과 meta.json을 쓰지 못한다)
+        signal.signal(signal.SIGBREAK, on_signal)
     source = build_source(args)
     with open_session(args.router, namespace=args.namespace) as session:
         module = CameraModule(

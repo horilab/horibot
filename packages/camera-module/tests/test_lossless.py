@@ -2,6 +2,8 @@
 
 import csv
 import json
+import threading
+import time
 from pathlib import Path
 
 import cv2
@@ -127,3 +129,48 @@ def test_lossless_frames_keep_the_present_format_and_replay_by_tag(tmp_path: Pat
     assert third is not None and np.array_equal(
         third.planes["depth"].array(), frames[2].planes["depth"].array()
     )
+
+
+class StalledDisk(LosslessWriter):
+    """파일 쓰기가 `gate`가 열릴 때까지 멈추는 디스크 (2026-12-08 D: 하드디스크의 0.4 ~ 4 s 멈춤)."""
+
+    gate = threading.Event()
+
+    def _store(self, path: Path, data: np.ndarray) -> None:
+        assert self.gate.wait(10)
+        super()._store(path, data)
+
+
+def write_slowly(writer: LosslessWriter, count: int) -> list[bool]:
+    """장을 5장/s 꼴로 넣는다: 장 사이에 누르기 스레드가 줄을 비울 틈을 둔다."""
+    accepted = []
+    for number in range(count):
+        accepted.append(writer.write(frame(number), number, 1796649828500.0 + number * 200, None))
+        time.sleep(0.05)
+    return accepted
+
+
+def test_a_stalled_disk_keeps_the_pressed_frames_instead_of_dropping(tmp_path: Path) -> None:
+    StalledDisk.gate = threading.Event()
+    writer = StalledDisk(tmp_path, source="가짜", queue_frames=2)
+    assert all(write_slowly(writer, 8)), "디스크가 멈춰도 누르기는 이어 가서 줄이 차지 않는다"
+    assert writer.saved == 0
+    StalledDisk.gate.set()
+    writer.close()
+    assert (writer.saved, writer.dropped) == (8, 0)
+    assert writer.pending_max > 0, "멈춘 동안 누른 장을 들고 있었다"
+    meta = json.loads((tmp_path / "meta.json").read_text(encoding="utf-8"))
+    assert meta["write_max_s"] > 0.1 and "pending_max_mb" in meta
+
+
+def test_frames_beyond_the_pending_limit_are_dropped_and_counted(tmp_path: Path) -> None:
+    StalledDisk.gate = threading.Event()
+    # 누른 장을 하나만 들 수 있다: 하나는 쓰기를 기다리고, 하나는 자리를 기다리고, 둘은 줄에 있다
+    writer = StalledDisk(tmp_path, source="가짜", queue_frames=2, pending_bytes=1)
+    accepted = write_slowly(writer, 8)
+    assert accepted == [True] * 4 + [False] * 4
+    StalledDisk.gate.set()
+    writer.close()
+    assert (writer.saved, writer.dropped) == (4, 4)
+    with (tmp_path / "frames.csv").open(encoding="utf-8", newline="") as f:
+        assert [row["frame"] for row in csv.DictReader(f)] == ["0", "1", "2", "3"]

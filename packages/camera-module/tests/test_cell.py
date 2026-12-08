@@ -15,7 +15,7 @@ from horibot_bus.camera import Camera, unpack
 from horibot_bus.session import config
 
 from horibot_camera import preview
-from horibot_camera_module.module import CameraModule
+from horibot_camera_module.module import VIDEO_RATE_SLACK, CameraModule
 from horibot_camera_module.preview_source import PreviewSource
 
 W, H = 96, 64
@@ -83,6 +83,13 @@ def test_the_cell_module_joins_the_preview_only_while_asked(
         assert head.quality is None, "카메라가 낸 JPEG 그대로다"
         assert simplejpeg.decode_jpeg_header(jpeg)[:2] == (H, W)
         assert hub.users == 1
+        expected = [("color", bus.PixelFormat.jpeg, W, H)]
+        assert wait_until(
+            lambda: (
+                [(s.name, s.format, s.width, s.height) for s in camera.info().streams] == expected
+            ),
+            2.0,
+        ), "모드가 없는 원천도 첫 장이 오면 정보에 흐름을 싣는다"
         frames = camera.frames(2, streams=["color"])
         planes = [f.planes["color"] for f in frames]
         assert [p.head.format for p in planes] == [bus.PixelFormat.jpeg] * 2
@@ -118,8 +125,11 @@ def test_the_cell_module_stays_while_recording_video(
     try:
         assert wait_until(lambda: len(got) >= 8, 5.0), f"영상이 흐른다: {len(got)}장"
         assert hubs[0].users == 1, "영상을 남기는 동안은 붙어 있다"
+        # 파이가 당겨 보내는 장이라 간격이 고르지 않다: 장 수는 격자로 세고, 반 주기보다 붙지 않는다
         gaps = [b.captured_ms - a.captured_ms for a, b in itertools.pairwise(got)]
-        assert min(gaps) >= 1000 / 10.0 - 5, "정한 장 수를 넘지 않는다"
+        period = 1000 / 10.0 * (1 - VIDEO_RATE_SLACK)
+        assert len(gaps) <= sum(gaps) / period + 1, "정한 장 수(여유 1 %)를 넘지 않는다"
+        assert min(gaps) >= period / 2
     finally:
         module.close()
         session.close()

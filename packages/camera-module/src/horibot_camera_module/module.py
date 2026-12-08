@@ -6,7 +6,8 @@
   데까지 내고 `camera_reply`(failed)로 끝낸다. 물은 시각이 버퍼보다 앞이면 버퍼의 가장 이른 장부터 내고 `early`를 단다.
 - 조작(`control`): 원천(카메라 파이 조작 통로)에 넘기고, 새 값이 실린 첫 장을 본 뒤에 답한다.
 - 미리보기(`preview`): 그 장 번호 뒤의 장 하나를 JPEG로.
-- 영상 흘림(`video`): 왼쪽 눈 영상(없으면 컬러)을 JPEG 품질 90으로 정한 장 수까지 흘린다. 카메라가 낸 JPEG는 그대로.
+- 영상 흘림(`video`): 왼쪽 눈 영상(없으면 컬러)을 JPEG 품질 90으로 정한 장 수까지 흘린다 (찍은 때의 격자로
+  고른다, `FrameRate`). 카메라가 낸 JPEG는 그대로.
 - 무손실 기록: `asked`는 물음에 답한 장만, `all`은 받은 장을 다 판 폴더에 쓴다 (`lossless.py`).
 - 기록 멈춤: 팔이 꺼져 있거나(로봇 상태의 흐름이 off) 사람 확인 잠금이 걸린 동안, 로봇 상태를 모르는 동안은 영상과
   무손실 장을 쓰지 않는다 (사람 차례의 영상은 없다, 0046의 3). 물음에는 그동안에도 답한다. 시험과 재기에서는 끈다.
@@ -49,6 +50,9 @@ CONTROL_TIMEOUT_S = (
 STATE_STALE_S = 1.0  # 로봇 상태가 이만큼 오지 않으면 모른다 (상태는 100 Hz)
 CLOCK_STALE_S = 1.0  # 셀 시계가 이만큼 오지 않으면 PC 벽시계를 쓴다
 JPEG_QUALITY = 90  # 손목 영상 (0053: 왼쪽 눈 영상 품질 90이 108 kB, 2.2 ms)
+# 영상 장 수 한도의 여유: 카메라가 이름 값보다 조금 빨리 찍어도 다 흘린다. D405 5장/s가 평균 199.78 ms마다
+# 찍었다 (0.11 % 빠름, 2026-12-08 손목 10분 재기). 1 %는 그것을 아홉 배쯤 덮는 어림이다.
+VIDEO_RATE_SLACK = 0.01
 TICK_S = 0.05  # 기다림 상한과 건강을 보는 간격
 ARMED_PHASES = {bus.Phase.waking, bus.Phase.ready, bus.Phase.resting}
 
@@ -141,6 +145,42 @@ def fits(entry: Entry, condition: Any) -> bool:
     return condition.gain is None or exposure_close(exposure.get("gain"), condition.gain)
 
 
+class FrameRate:
+    """영상 흘림의 장 수 한도: 찍은 때의 격자로 1초에 `fps`장까지 고른다.
+
+    지난 흘린 장에서 한 주기가 지났는지로 고르면, 카메라가 같은 장 수로 찍어도 간격이 1~2 ms 짧은 장을 건너뛴다
+    (2026-12-08 손목 10분 재기에서 3047장 중 115장). 그래서 차례보다 반 주기까지 이른 장도 받고, 다음 차례는
+    이번 차례와 이번 장 중 늦은 쪽에서 한 주기 뒤로 둔다. 빠른 원천은 차례의 격자대로 골라지고, 끊겼다 이어진
+    원천은 몰아서 흘리지 않는다. 찍은 때가 거꾸로 가면(시계를 갈아 탐) 차례를 다시 잡는다.
+    """
+
+    def __init__(self, fps: float) -> None:
+        self.period_ms = 1000 / fps * (1 - VIDEO_RATE_SLACK)
+        self._due: float | None = None
+
+    def due(self, captured_ms: float) -> bool:
+        """이 장을 흘릴 차례인가. 차례는 지난 흘린 장에서 한 주기 반 안이라, 그보다 이르면 찍은 때가 거꾸로 갔다."""
+        if self._due is None:
+            return True
+        early = self._due - captured_ms
+        return early <= self.period_ms / 2 or early > 1.5 * self.period_ms
+
+    def took(self, captured_ms: float) -> None:
+        """흘린 장을 적는다."""
+        due = self._due
+        if due is None or due - captured_ms > 1.5 * self.period_ms:
+            self._due = captured_ms + self.period_ms
+        else:
+            self._due = max(due, captured_ms) + self.period_ms
+
+
+def layout(frame: SourceFrame | None) -> tuple[Any, ...] | None:
+    """정보를 다시 낼 꼴: 모드와 흐름마다의 꼴·크기. 모드가 없는 원천(셀 카메라 미리보기)도 첫 장에서 흐름을 알린다."""
+    if frame is None:
+        return None
+    return (frame.mode, tuple((n, p.format, p.width, p.height) for n, p in frame.planes.items()))
+
+
 def module_label() -> str:
     """프로그램과 커밋 (기록에 남긴다)."""
     label = f"horibot-camera-module {metadata.version('horibot-camera-module')}"
@@ -217,9 +257,9 @@ class CameraModule:
         self._previews: list[PendingPreview] = []
         self._controls: list[ControlWait] = []
         self._info: bus.CameraModuleInfo | None = None
-        self._info_mode: str | None = None
+        self._info_layout: tuple[Any, ...] | None = None
         self._state: tuple[float, Any] | None = None  # (받은 PC 시각, bus.RobotState)
-        self._video_last: float | None = None
+        self._video_rate = FrameRate(video_fps)
         self._video_sent = 0
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -406,7 +446,7 @@ class CameraModule:
                 self._send_frame(item, entry)
         for preview in previews:
             self._send_preview(preview, entry)
-        if frame.mode != self._info_mode:
+        if layout(frame) != self._info_layout:
             self._publish_info()
         if self.video and allowed:
             self._stream_video(entry)
@@ -726,14 +766,12 @@ class CameraModule:
     # 영상 흘림
 
     def _stream_video(self, entry: Entry) -> None:
-        if self._video_last is not None and (
-            entry.captured_ms - self._video_last < 1000 / self.video_fps - 1
-        ):
+        if not self._video_rate.due(entry.captured_ms):
             return
         picture = self._picture(entry)
         if picture is None:
             return
-        self._video_last = entry.captured_ms
+        self._video_rate.took(entry.captured_ms)
         head, data = picture
         key = self.keys["camera_video"]
         self._session.put(key, pack(self._envelope(key, "picture", head), data))
@@ -754,9 +792,9 @@ class CameraModule:
             last = self._last
         frame = None if last is None else last.frame
         mode = None if frame is None else frame.mode
-        if not force and mode == self._info_mode:
+        if not force and layout(frame) == self._info_layout:
             return
-        self._info_mode = mode
+        self._info_layout = layout(frame)
         streams: list[bus.StreamInfo] = []
         extrinsics: list[bus.StreamExtrinsic] = []
         if frame is not None:
