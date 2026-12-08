@@ -186,7 +186,8 @@ type QDegItem = Annotated[list[float], Field(max_length=6, min_length=6)]
 
 class WaypointsMove(BaseModel):
     """
-    경유 자세 묶음: 관절 이동을 차례로 잇는다. 경유 자세마다 선다 (블렌드는 아직 없다, 0050의 15)
+    경유 자세 묶음: 관절 이동을 차례로 잇는다. `blend_mm`이 0이면 경유 자세마다 서고, 0보다 크면 모서리에서 앞뒤
+    이동을 겹쳐 서지 않고 지난다 (끝 자세에서만 선다)
     """
 
     model_config = ConfigDict(
@@ -204,6 +205,11 @@ class WaypointsMove(BaseModel):
     accel_percent: float | None = None
     """
     가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다
+    """
+    blend_mm: float | None = None
+    """
+    모서리에서 겹치는 거리의 상한 [mm] (0 ~ 100, 0033의 블렌드): 로봇 모듈이 이 값, 5, 0의 차례로 계획해 장면과
+    견주고 처음 지나는 값으로 간다. 꺾인 길에서 팔이 벗어나는 양은 쓴 값 안이다. 없으면 0 (경유 자세마다 선다)
     """
 
 
@@ -3874,9 +3880,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.22"
+API_VERSION = "0.23"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "32c16701"
+SCHEMA_HASH = "e8ab7a4c"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

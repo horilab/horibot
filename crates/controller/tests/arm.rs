@@ -117,6 +117,85 @@ fn the_wake_and_rest_routes_fit_each_pose() {
     );
 }
 
+/// 블렌드 (0033): 레포의 로봇 설정과 부딪힘 형상으로 경유 자세 묶음을 블렌드하면 안쪽 경유 자세에서 서지 않고
+/// (서는 자세는 끝 자세뿐), 경유 자세마다 서는 것보다 빨리 끝나며, 검사한 길(꼭짓점)이 가는 길을 덮는다. 정밀하게
+/// 서기를 같이 쓰면 마지막 자세의 다가가는 자리에서 서고 거기서 곧게 다가간다.
+#[test]
+fn blended_waypoints_pass_without_stopping_on_the_real_model() {
+    use horibot_controller::motion::{Goal, Leg};
+    use horibot_controller::plan::Share;
+    let settings = settings();
+    let context = Context::from_settings(&settings, Some(model(&settings)), DT).unwrap();
+    let home = pose(&settings, "home");
+    let goals = [
+        deg([-30.0, 20.0, 110.0, 165.0, 100.0, 0.0]),
+        deg([-30.0, 30.0, 120.0, 150.0, 80.0, 20.0]),
+        deg([0.0, 30.0, 120.0, 150.0, 80.0, 20.0]),
+    ];
+    let share = Share::uniform(1.0);
+    let planned = |legs: Vec<Leg>| {
+        plan(
+            &context,
+            &Job {
+                id: 1,
+                start: home,
+                routes: vec![legs],
+                human: false,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let duration = |planned: &horibot_controller::motion::Planned| -> f64 {
+        planned
+            .legs
+            .iter()
+            .map(|leg| leg.points.last().unwrap().0)
+            .sum()
+    };
+    let stopping = planned(
+        goals
+            .iter()
+            .map(|q| Leg::Joint {
+                goal: Goal::Joints(*q),
+                share,
+            })
+            .collect(),
+    );
+    let blended = planned(vec![Leg::Blend {
+        goals: goals.to_vec(),
+        share,
+        blend: 20.0,
+        precise: false,
+    }]);
+    assert_eq!(blended.stops, vec![goals[2]], "서는 자세는 끝 자세뿐");
+    assert_eq!(blended.end, goals[2]);
+    assert_eq!(blended.path.first(), Some(&home));
+    assert_eq!(blended.path.last(), Some(&goals[2]));
+    assert!(
+        blended.path.len() > goals.len() + 1,
+        "{:?}",
+        blended.path.len()
+    );
+    let (stop_s, blend_s) = (duration(&stopping), duration(&blended));
+    println!("경유 자세마다 서면 {stop_s:.2} s, 블렌드 20 mm {blend_s:.2} s");
+    assert!(blend_s < stop_s - 0.3, "{blend_s} {stop_s}");
+    let precise = planned(vec![Leg::Blend {
+        goals: goals.to_vec(),
+        share,
+        blend: 20.0,
+        precise: true,
+    }]);
+    assert_eq!(
+        precise.stops.len(),
+        2,
+        "다가가는 자리와 끝 자세: {:?}",
+        precise.stops
+    );
+    assert_eq!(precise.stops[1], goals[2]);
+    let mut below = precise.stops[0].iter().zip(&goals[2]).take(5);
+    assert!(below.all(|(at, goal)| (at - (goal - 4f64.to_radians())).abs() < 1e-9));
+}
+
 /// 젠가 날의 준비 자세 (0050의 10): 설계 코드에서 고른 자세가 레포의 부딪힘 형상으로도 길을 낸다. 쉬러 갈 때는
 /// 준비 자세를 거치고(대기 자세에서도), 쉬는 자세 위와 쉬러 가다 선 자리에서는 곧게 간다. 일어날 때는 쉬는 자세 위를
 /// 거쳐 준비 자세로 간다. 선반에서 손목이 돌아간 자리(J4 20°)에서는 준비 자세(J4 329°)까지 손목을 크게 돌리다

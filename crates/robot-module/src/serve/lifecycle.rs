@@ -21,7 +21,7 @@ use horibot_collision::Rules;
 use tokio::sync::{MutexGuard, broadcast};
 
 use super::Core;
-use super::moves::{PathWork, fingers_of};
+use super::moves::{PathWork, ROUTE_BLEND_MM, fingers_of};
 use super::requests::{answer, from_controller, from_error, ok};
 use super::shared::{Link, Waiting};
 
@@ -247,6 +247,7 @@ impl Core {
                 q_deg: waypoints,
                 speed_percent: None,
                 accel_percent: None,
+                blend_mm: Some(ROUTE_BLEND_MM),
             };
             let scene = self.shared.scene();
             match self
@@ -506,6 +507,7 @@ impl Core {
             q_deg: waypoints,
             speed_percent: None,
             accel_percent: None,
+            blend_mm: Some(ROUTE_BLEND_MM),
         };
         let scene = self.shared.scene();
         let queued = self

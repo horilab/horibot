@@ -261,12 +261,51 @@ fn plan_motion(link: &Link, motion: &MoveKind) -> Result<PlanMotion, String> {
             q_deg,
             speed_percent,
             accel_percent,
+            blend_mm,
         } => PlanMotion::Waypoints {
             q_deg: q_deg.clone(),
             speed_percent: *speed_percent,
             accel_percent: *accel_percent,
+            blend_mm: *blend_mm,
         },
     })
+}
+
+/// 블렌드가 막히면 줄여 볼 거리 [mm] (0033의 블렌드: 준 값 → 이 값 → 0)
+pub const FALLBACK_BLEND_MM: f64 = 5.0;
+/// 이 모듈이 찾은 길로 가는 이동(쉬러 가기, 일어난 뒤 갈 곳으로)의 블렌드 [mm]: 찾은 길의 경유 자세에서 서지 않는다
+pub const ROUTE_BLEND_MM: f64 = 20.0;
+
+/// 계획해 볼 차례 (0033의 블렌드): 경유 자세 묶음에 `blend_mm`이 있으면 그 값, [`FALLBACK_BLEND_MM`](준 값보다 작을
+/// 때만), 0(경유 자세마다 선다)의 차례로 계획해 장면과 견주고 처음 지나는 것으로 간다. 같은 물음이면 같은 답이다.
+/// 그 밖의 이동은 하나다.
+fn blend_tries(motion: PlanMotion) -> Vec<PlanMotion> {
+    let PlanMotion::Waypoints {
+        q_deg,
+        speed_percent,
+        accel_percent,
+        blend_mm: Some(asked),
+    } = &motion
+    else {
+        return vec![motion];
+    };
+    if !(asked.is_finite() && *asked > 0.0) {
+        return vec![motion];
+    }
+    let mut blends = vec![*asked];
+    if *asked > FALLBACK_BLEND_MM {
+        blends.push(FALLBACK_BLEND_MM);
+    }
+    blends.push(0.0);
+    blends
+        .into_iter()
+        .map(|blend| PlanMotion::Waypoints {
+            q_deg: q_deg.clone(),
+            speed_percent: *speed_percent,
+            accel_percent: *accel_percent,
+            blend_mm: Some(blend),
+        })
+        .collect()
 }
 
 /// 이동 하나의 짝 규칙 (0050의 5): 닿아도 되는 짝과 바꾼 여유. 장면에 없는 이름은 받지 않는다.
@@ -509,6 +548,22 @@ pub(super) struct Queued {
     pub plan: MovePlan,
 }
 
+/// 장면 검사를 지난 계획 ([`Core::checked_plan`]).
+struct CheckedPlan {
+    /// 컨트롤러의 계획 번호
+    plan: u64,
+    /// 끝 자세 [rad]
+    end: Option<[f64; 6]>,
+    /// 버스에 낼 계획
+    plan_answer: MovePlan,
+}
+
+/// 계획하지 않은 까닭: 버스 답과, 막힌 것(컨트롤러나 장면의 막힘, 방향 조건)이라 블렌드를 줄여 볼 만한지.
+struct NotPlanned {
+    reply: Box<BusReply>,
+    blocked: bool,
+}
+
 /// 길 물음 하나 (무거운 셈: 실행기 밖에서 돈다).
 pub(super) struct PathWork {
     pub link: Arc<Link>,
@@ -705,7 +760,63 @@ impl Core {
         waiting: Option<Waiting>,
         keep: Option<Upright>,
     ) -> Result<Queued, Box<BusReply>> {
-        let refused = |reply: BusReply| Box::new(reply);
+        // 블렌드는 준 값 → 5 mm → 0의 차례로 보고 처음 지나는 것으로 간다 (0033)
+        let tries = blend_tries(motion);
+        let count = tries.len();
+        let mut accepted = None;
+        for (index, motion) in tries.into_iter().enumerate() {
+            match self
+                .checked_plan(link, motion, precise, &scene, &rules, keep.clone())
+                .await
+            {
+                Ok(checked) => {
+                    accepted = Some(checked);
+                    break;
+                }
+                Err(not) if not.blocked && index + 1 < count => {}
+                Err(not) => return Err(not.reply),
+            }
+        }
+        let Some(CheckedPlan {
+            plan: plan_id,
+            end,
+            plan_answer,
+        }) = accepted
+        else {
+            return Err(Box::new(answer(ReplyCode::Failed, "계획할 이동이 없다")));
+        };
+        // 계획 실행: 끝 이벤트의 짝을 보내기 바로 전에 넣는다
+        let tracked = waiting.is_some();
+        let run = ToController::RunPlan(RunPlan { plan: plan_id });
+        match request_tracked(&self.shared, link, run, waiting, None).await {
+            Ok((command, reply)) if reply.code == ReplyCode::Ok => {
+                if tracked && let Some(end) = end {
+                    self.shared.queued_move(end);
+                }
+                Ok(Queued {
+                    command,
+                    plan: plan_answer,
+                })
+            }
+            Ok((_, reply)) => Err(Box::new(from_controller(&reply))),
+            Err(e) => Err(Box::new(from_error(&e))),
+        }
+    }
+
+    /// 계획만 받기 → 장면 견주기(방향 조건이 있으면 그것도). 지나면 계획 번호와 버스에 낼 계획.
+    async fn checked_plan(
+        &self,
+        link: &Arc<Link>,
+        motion: PlanMotion,
+        precise: bool,
+        scene: &BusScene,
+        rules: &Rules,
+        keep: Option<Upright>,
+    ) -> Result<CheckedPlan, NotPlanned> {
+        let refused = |reply: BusReply| NotPlanned {
+            blocked: reply.code == ReplyCode::Blocked,
+            reply: Box::new(reply),
+        };
         let plan = ToController::Plan(Plan {
             motion,
             precise,
@@ -740,6 +851,7 @@ impl Core {
         let fingers = fingers_of(self.shared.line_fingers());
         let checked = {
             let link = Arc::clone(link);
+            let (scene, rules) = (scene.clone(), rules.clone());
             tokio::task::spawn_blocking(move || {
                 scene_check(
                     &link,
@@ -786,28 +898,17 @@ impl Core {
             }
             Ok(report) => nearness(&report.tightest),
         };
-        // 계획 실행: 끝 이벤트의 짝을 보내기 바로 전에 넣는다
-        let tracked = waiting.is_some();
-        let run = ToController::RunPlan(RunPlan { plan: plan_id });
-        match request_tracked(&self.shared, link, run, waiting, None).await {
-            Ok((command, reply)) if reply.code == ReplyCode::Ok => {
-                if tracked && let Some(end) = end {
-                    self.shared.queued_move(end);
-                }
-                Ok(Queued {
-                    command,
-                    plan: MovePlan {
-                        duration_s,
-                        waypoints_deg,
-                        nearest,
-                        bands: plan_bands,
-                        tilt,
-                    },
-                })
-            }
-            Ok((_, reply)) => Err(refused(from_controller(&reply))),
-            Err(e) => Err(refused(from_error(&e))),
-        }
+        Ok(CheckedPlan {
+            plan: plan_id,
+            end,
+            plan_answer: MovePlan {
+                duration_s,
+                waypoints_deg,
+                nearest,
+                bands: plan_bands,
+                tilt,
+            },
+        })
     }
 
     /// 길 찾기와 길 보기 (0050의 4): 조종권 없이, 움직이지 않는다.
@@ -1060,6 +1161,45 @@ impl Core {
             Ok(keep) => keep,
             Err(why) => return refused(why),
         };
+        // 이동과 같이 블렌드는 준 값 → 5 mm → 0의 차례로 본다 (0033)
+        let tries = blend_tries(motion);
+        let count = tries.len();
+        let mut last = None;
+        for (index, motion) in tries.into_iter().enumerate() {
+            let (answer, end, blocked) = self
+                .chain_try(
+                    link,
+                    scene,
+                    at,
+                    fingers,
+                    motion,
+                    &rules,
+                    precise,
+                    keep.clone(),
+                )
+                .await;
+            if !(blocked && index + 1 < count) {
+                return (answer, end);
+            }
+            last = Some((answer, end));
+        }
+        last.unwrap_or_else(|| refused("계획할 이동이 없다".to_owned()))
+    }
+
+    /// 사슬의 이동 걸음 하나를 한 번 계획해 장면과 견준다: (답, 끝 자세, 막혀서 블렌드를 줄여 볼 만한지).
+    #[allow(clippy::too_many_arguments)]
+    async fn chain_try(
+        &self,
+        link: &Arc<Link>,
+        scene: &BusScene,
+        at: &[f64; 6],
+        fingers: Fingers,
+        motion: PlanMotion,
+        rules: &Rules,
+        precise: bool,
+        keep: Option<Upright>,
+    ) -> (ChainStepAnswer, Option<[f64; 6]>, bool) {
+        let refused = |why: String| (step_refused(why), None, false);
         let plan = ToController::Plan(Plan {
             motion,
             precise,
@@ -1078,11 +1218,13 @@ impl Core {
                 }
             }
             Ok((_, reply)) => {
-                return refused(format!(
+                let blocked = reply.code == ReplyCode::Blocked;
+                let why = format!(
                     "컨트롤러가 계획하지 않았다 ({:?}): {}",
                     reply.code,
                     reply.detail.unwrap_or_default()
-                ));
+                );
+                return (step_refused(why), None, blocked);
             }
             Err(e) => return refused(format!("컨트롤러에 묻지 못했다: {e}")),
         };
@@ -1090,7 +1232,7 @@ impl Core {
         let end = path.last().copied();
         let checked = {
             let link = Arc::clone(link);
-            let scene = scene.clone();
+            let (scene, rules) = (scene.clone(), rules.clone());
             tokio::task::spawn_blocking(move || {
                 scene_check(
                     &link,
@@ -1122,6 +1264,7 @@ impl Core {
                             ..planned
                         },
                         end,
+                        false,
                     ),
                     Ok(_) => (
                         ChainStepAnswer {
@@ -1130,6 +1273,7 @@ impl Core {
                             ..planned
                         },
                         None,
+                        true,
                     ),
                     Err(report) => (
                         ChainStepAnswer {
@@ -1139,6 +1283,7 @@ impl Core {
                             ..planned
                         },
                         None,
+                        true,
                     ),
                 }
             }
@@ -1392,5 +1537,58 @@ impl Core {
             },
             _ => RobotEvent::Cancelled { module, request },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waypoints(blend: Option<f64>) -> PlanMotion {
+        PlanMotion::Waypoints {
+            q_deg: vec![[0.0; 6], [10.0; 6]],
+            speed_percent: Some(50.0),
+            accel_percent: None,
+            blend_mm: blend,
+        }
+    }
+
+    fn blends(motion: PlanMotion) -> Vec<Option<f64>> {
+        blend_tries(motion)
+            .into_iter()
+            .map(|motion| match motion {
+                PlanMotion::Waypoints {
+                    q_deg,
+                    speed_percent,
+                    blend_mm,
+                    ..
+                } => {
+                    assert_eq!((q_deg.len(), speed_percent), (2, Some(50.0)));
+                    blend_mm
+                }
+                other => panic!("경유 자세 묶음이어야 한다: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// 블렌드 차례 (0033): 준 값 → 5 mm(준 값보다 작을 때만) → 0. 없거나 0이면 한 번이고, 틀린 값은 컨트롤러가
+    /// 거절하도록 그대로 한 번 보낸다. 그 밖의 이동도 한 번이다.
+    #[test]
+    fn blends_are_tried_from_the_asked_distance_down_to_stopping() {
+        assert_eq!(
+            blends(waypoints(Some(20.0))),
+            [Some(20.0), Some(5.0), Some(0.0)]
+        );
+        assert_eq!(blends(waypoints(Some(5.0))), [Some(5.0), Some(0.0)]);
+        assert_eq!(blends(waypoints(Some(3.0))), [Some(3.0), Some(0.0)]);
+        assert_eq!(blends(waypoints(Some(0.0))), [Some(0.0)]);
+        assert_eq!(blends(waypoints(None)), [None]);
+        assert_eq!(blends(waypoints(Some(-1.0))), [Some(-1.0)]);
+        let joint = PlanMotion::Joint {
+            to: Target::Joints { q_deg: [0.0; 6] },
+            speed_percent: None,
+            accel_percent: None,
+        };
+        assert_eq!(blend_tries(joint.clone()), vec![joint]);
     }
 }

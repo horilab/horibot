@@ -679,6 +679,14 @@
               ],
               "format": "double",
               "description": "가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다"
+            },
+            "blend_mm": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "모서리에서 겹치는 거리의 상한 [mm] (0 ~ 100, 0033의 블렌드): 로봇 모듈이 이 값, 5, 0의 차례로 계획해 장면과\n견주고 처음 지나는 값으로 간다. 꺾인 길에서 팔이 벗어나는 양은 쓴 값 안이다. 없으면 0 (경유 자세마다 선다)"
             }
           },
           "required": [
@@ -686,7 +694,7 @@
             "q_deg"
           ],
           "title": "WaypointsMove",
-          "description": "경유 자세 묶음: 관절 이동을 차례로 잇는다. 경유 자세마다 선다 (블렌드는 아직 없다, 0050의 15)"
+          "description": "경유 자세 묶음: 관절 이동을 차례로 잇는다. `blend_mm`이 0이면 경유 자세마다 서고, 0보다 크면 모서리에서 앞뒤\n이동을 겹쳐 서지 않고 지난다 (끝 자세에서만 선다)"
         }
       ],
       "description": "이동의 종류 (`kind`로 가른다).",
@@ -5042,7 +5050,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.22",
+  "x-api-version": "0.23",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

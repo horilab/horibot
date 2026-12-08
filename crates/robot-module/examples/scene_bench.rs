@@ -5,7 +5,8 @@
 //!     cargo run --release -p horibot-robot-module --example scene_bench -- --model <로봇 모델 파일>
 //!         --scene <장면 파일> --motions <동작 파일> [--collision data/collision] [--speed-deg-s 30]
 //!         [--rate-hz 30] [--out <결과 파일>] [--compare [--poses <자세 파일>]]
-//!         [--search [--seeds 20] [--threads 1] [--only 이름|이름] [--grasp-queries <물음 파일> --grasp-scene <장면 파일>]]
+//!         [--search [--seeds 20] [--threads 1] [--only 이름|이름] [--grasp-queries <물음 파일> --grasp-scene <장면 파일>]
+//!         [--blend]]
 //!
 //! `--compare`는 재지 않고 얼린 옛 셈(horibot-collision-reference)과 답을 견준다 (build/optimization-2026-12-07/plan.md의
 //! C0): 동작마다 길 검사, 같은 걸음의 자세 하나씩, 흐름 목표 사이의 길. `--poses`(부딪힘 검토의 자세 파일,
@@ -16,6 +17,10 @@
 //! 장면 여유로 곧은 길이 막힌 오가기마다, 그리고 잡기 물음마다 씨앗 1 ~ `--seeds`로 `Planner::plan`을 돌려 시간·길의
 //! 꼴을 내고, IK 한 번의 시간도 잰다. `Planner`가 안을 내보이지 않아, 찾기·지름길의 시간과 센 수는 그 알고리즘을
 //! 베낀 것(`Replica`)으로 재고, 베낀 것이 `Planner::plan`과 같은 길을 내는지 물음·씨앗마다 견준다.
+//!
+//! `--blend`(`--search`와 같이)는 찾은 길을 컨트롤러의 셈(레포 `data/`의 로봇 설정과 설치 설정, 한계 100 %, 100 Hz)으로
+//! 경유 자세마다 서는 이동과 블렌드한 이동(0033의 블렌드: 로봇 모듈처럼 20 → 5 → 0 mm의 차례로 이동 검사를 지난 첫
+//! 값)으로 계획해 시간을 견준다.
 //!
 //! 동작 파일은 `{"motions": [{"name": …, "kind": …, "fingers_mm": …, "touch": [물체 이름…], "line": true,
 //! "poses": [{"q_deg": [J1 … J6], "flange_m": 4×4 또는 null}, …]}]}`이다. 설계 코드의 관절 각은 축 기울기 없는
@@ -217,6 +222,8 @@ struct Options {
     threads: usize,
     /// 길 찾기 재기의 오가기를 이 이름들(`|`로 나눈 정확한 이름)로 줄인다. `-`면 오가기는 하지 않는다
     only: Option<Vec<String>>,
+    /// 찾은 길의 시간을 경유 자세마다 서기와 블렌드로 견준다 (`--blend`)
+    blend: bool,
 }
 
 impl Options {
@@ -230,10 +237,15 @@ impl Options {
         let (mut grasp_queries, mut grasp_scene) = (None, None);
         let mut threads = 1usize;
         let mut only = None;
+        let mut blend = false;
         let mut it = args.iter();
         while let Some(key) = it.next() {
             if key == "--compare" {
                 compare = true;
+                continue;
+            }
+            if key == "--blend" {
+                blend = true;
                 continue;
             }
             if key == "--search" {
@@ -277,6 +289,7 @@ impl Options {
             grasp_scene,
             threads,
             only,
+            blend,
         })
     }
 }
@@ -1475,6 +1488,59 @@ struct SearchRow {
     distance_mm: Option<f32>,
     /// 단계마다 (GJK, 부품 자리, 상자 짝) [앞 검사, 찾기, 지름길, 끝]: 기능 counters로 빌드했을 때만 의미가 있다
     counts: [[u64; 3]; 4],
+    /// `--blend`: 찾은 길을 경유 자세마다 서며 가는 시간 [s]
+    stop_s: Option<f64>,
+    /// `--blend`: 이동 검사를 지난 블렌드 [mm] (20 → 5 → 0의 차례, 0이면 경유 자세마다 선다), 그 시간 [s], 그 계획 시간
+    /// [ms]
+    blend_mm: Option<f64>,
+    blend_s: Option<f64>,
+    blend_plan_ms: Option<f64>,
+}
+
+/// 블렌드 재기 (`--blend`, 0033): 컨트롤러의 셈으로 찾은 길을 계획한다.
+struct BlendTiming {
+    motion: horibot_controller::plan::MotionLimits,
+    reach: [f64; 6],
+}
+
+/// 컨트롤러의 박자 [s] (100 Hz)
+const CONTROLLER_PERIOD: f64 = 0.01;
+
+impl BlendTiming {
+    /// (경유 자세마다 서는 시간, 지난 블렌드, 그 시간, 그 계획 시간). 경유 자세가 시작·끝뿐이면 블렌드할 모서리가 없다.
+    fn measure(&self, waypoints: &[[f64; 6]], moving: SceneCheck<'_>) -> (f64, f64, f64, f64) {
+        use horibot_controller::plan::{move_blended, move_joints};
+        let duration = |points: &[(f64, Vec<f64>)]| points.last().map_or(0.0, |(t, _)| *t);
+        let stop: f64 = waypoints
+            .windows(2)
+            .map(|pair| {
+                let leg = move_joints(&pair[0], &pair[1], &self.motion, CONTROLLER_PERIOD)
+                    .expect("관절 이동");
+                duration(&leg.points)
+            })
+            .sum();
+        if waypoints.len() < 3 {
+            return (stop, 0.0, stop, 0.0);
+        }
+        for blend in [20.0, 5.0] {
+            let t = Instant::now();
+            let blended = move_blended(
+                &waypoints[0],
+                &waypoints[1..],
+                blend,
+                &self.reach,
+                &self.motion,
+                CONTROLLER_PERIOD,
+            )
+            .expect("블렌드");
+            let plan_ms = ms(t);
+            let corners = &blended.corners;
+            if moving.polyline(&corners[0], &corners[1..]).is_ok() {
+                return (stop, blend, duration(&blended.trajectory.points), plan_ms);
+            }
+        }
+        (stop, 0.0, stop, 0.0)
+    }
 }
 
 #[derive(Serialize)]
@@ -1509,6 +1575,7 @@ fn run_search(
     check: SceneCheck<'_>,
     limits: [[f64; 2]; 6],
     seeds: u64,
+    timing: Option<(&BlendTiming, SceneCheck<'_>)>,
 ) {
     use horibot_robot_module::path::Planner;
     let begun = Instant::now();
@@ -1572,6 +1639,10 @@ fn run_search(
                 joint_deg[k] += (w[1][k] - w[0][k]).abs().to_degrees();
             }
         }
+        let blended = match timing {
+            Some((timing, moving)) if found => Some(timing.measure(&waypoints, moving)),
+            _ => None,
+        };
         out.push(SearchRow {
             group: case.group.to_owned(),
             name: case.name.clone(),
@@ -1600,6 +1671,10 @@ fn run_search(
             slack_mm: slack,
             distance_mm: distance,
             counts: replayed.counts,
+            stop_s: blended.map(|b| b.0),
+            blend_mm: blended.map(|b| b.1),
+            blend_s: blended.map(|b| b.2),
+            blend_plan_ms: blended.map(|b| b.3),
         });
     }
     let mine = &out[before..];
@@ -1683,6 +1758,19 @@ fn search(
     }
     let blocked_trips = cases.len();
     println!("곧은 길이 막힌 오가기 {blocked_trips}개");
+    let timing = if options.blend {
+        let data = std::path::Path::new("data");
+        let (settings, _) = horibot_controller::settings::Settings::load_installed(
+            &data.join("robot.toml"),
+            &data.join("installation.toml"),
+        )?;
+        Some(BlendTiming {
+            motion: horibot_controller::plan::MotionLimits::arm(&settings, false)?,
+            reach: own.reach().map(f64::from),
+        })
+    } else {
+        None
+    };
     let limits_rad = robot.limits_rad;
     let mut rows = Vec::new();
     // 물음(여러 씨앗)마다 한 일이라 스레드로 나눈다. 시간은 나눈 만큼 같이 도는 일에 흔들린다
@@ -1708,8 +1796,15 @@ fn search(
                         scene,
                         rules: &rules,
                     };
+                    let moving = SceneCheck {
+                        own,
+                        grip,
+                        scene,
+                        rules: &rules,
+                    };
                     let mut mine = Vec::new();
-                    run_search(&mut mine, case, check, limits_rad, options.seeds);
+                    let timed = timing.as_ref().map(|timing| (timing, moving));
+                    run_search(&mut mine, case, check, limits_rad, options.seeds, timed);
                     done.lock().expect("잠금").push((index, mine));
                 }
             });
@@ -1744,7 +1839,7 @@ fn search(
                 from: query.from.map(f64::to_radians),
                 to: query.to.map(f64::to_radians),
             };
-            run_search(&mut rows, &case, check, limits_rad, options.seeds);
+            run_search(&mut rows, &case, check, limits_rad, options.seeds, None);
         }
     }
     // IK 한 번 (해 모두, 보정 기구학): 동작의 플랜지 자세마다 다섯 번

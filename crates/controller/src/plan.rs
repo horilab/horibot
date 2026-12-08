@@ -566,6 +566,305 @@ fn excess(points: &[[f64; 6]], motion: &MotionLimits, period: f64) -> f64 {
     worst
 }
 
+/// 블렌드한 경유 자세 이동을 곧은 토막으로 나눌 때, 박자마다의 점을 이은 길에서 벗어나도 되는 거리 [mm] (팔이
+/// 움직이는 거리)
+pub const BLEND_CHORD_MM: f64 = 0.1;
+/// 모서리에서 겹치는 거리의 상한 [mm]
+pub const MAX_BLEND_MM: f64 = 100.0;
+/// 겹친 자리의 한계를 볼 때 앞뒤로 더 보는 박자 (저크의 차분이 걸치는 점 셋보다 넉넉히)
+const BLEND_PAD: usize = 4;
+
+/// 블렌드한 경유 자세 이동 ([`move_blended`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blended {
+    /// 박자마다 점 하나. 첫 점은 출발 자세, 마지막 점은 끝 자세 그대로다
+    pub trajectory: Trajectory,
+    /// 길을 관절 공간의 곧은 토막으로 나눈 꼭짓점: 출발 자세부터 끝 자세까지. 박자마다의 점을 이은 길(실행 루프가 가는
+    /// 길)이 이 토막들에서 팔이 [`BLEND_CHORD_MM`] 안이다 (부딪힘 검사와 계획만 받기의 길)
+    pub corners: Vec<[f64; 6]>,
+}
+
+/// 관절 공간의 거리 [rad]
+fn joint_distance(a: &[f64; 6], b: &[f64; 6]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// 팔이 움직이는 거리 [mm]: 관절마다 각의 차에 그 관절의 잣대(1 rad에 팔의 점이 움직이는 거리의 상한)를 곱해 더한다
+fn arm_distance(a: &[f64; 6], b: &[f64; 6], reach: &[f64; 6]) -> f64 {
+    (0..6).map(|i| reach[i] * (a[i] - b[i]).abs()).sum()
+}
+
+/// 점 `q`에서 관절 공간의 곧은 토막 `a`–`b`까지 팔이 움직이는 거리 [mm]. 거리가 토막 위 자리의 볼록한 꺾은선 함수라
+/// 꺾이는 자리(관절마다 그 관절 각이 `q`와 같은 자리)와 양 끝 가운데 가장 작은 값이다.
+fn segment_gap(q: &[f64; 6], a: &[f64; 6], b: &[f64; 6], reach: &[f64; 6]) -> f64 {
+    let at = |s: f64| -> f64 {
+        (0..6)
+            .map(|i| reach[i] * (q[i] - (a[i] + (b[i] - a[i]) * s)).abs())
+            .sum()
+    };
+    let mut best = at(0.0).min(at(1.0));
+    for i in 0..6 {
+        let d = b[i] - a[i];
+        if d.abs() > 1e-15 {
+            best = best.min(at(((q[i] - a[i]) / d).clamp(0.0, 1.0)));
+        }
+    }
+    best
+}
+
+/// 경유 자세 이동의 블렌드 (0033의 블렌드): `start`에서 `waypoints`를 차례로 지나 마지막 자세에 선다. 토막마다
+/// [`move_joints`]와 같은 관절 이동(멈춰서 시작해 멈춰서 끝나는 관절 공간의 곧은 길)을 만들고, 안쪽 경유 자세마다 뒤
+/// 토막을 앞 토막이 끝나기 전에 시작해 둘의 움직임을 더한다 (겹쳐 잇기).
+///
+/// - 겹친 동안 지나는 자리는 (앞 토막의 자리) + (뒤 토막이 경유 자세에서 간 만큼)이라, 꺾인 길에서 벗어나는 양은
+///   앞 토막이 경유 자세까지 남은 거리와 뒤 토막이 간 거리 가운데 작은 것 안이다 (팔이 움직이는 거리, `reach`로
+///   잰다, mm/rad). 그것이 겹친 내내 `blend` [mm] 안인 가장 긴 겹침을 쓴다. 그 거리는 이웃한 토막 길이의 절반으로
+///   줄이고(UR 모션 버전 2처럼 겹치지 않게), 겹침은 토막 박자의 절반을 넘지 않는다.
+/// - 관절마다 두 토막의 속도·가속·저크가 더해진다. 모서리마다 그 거리 안의 가장 긴 겹침부터 한 박자씩 줄이며, 겹친
+///   둘레의 관절 각을 차분해 한계 안인 첫 겹침을 쓴다 (없으면 그 경유 자세에서 선다). 맞는 겹침이 이어져 있지 않다:
+///   같은 관절이 같은 쪽으로 잇달아 가면 두 저크 구간이 겹치지 않게 길어야 하고(앞 토막의 마지막 저크와 뒤 토막의 첫
+///   저크가 더해진다), 되돌아가면 가속이 더해져 짧아야 한다. 겹치지 않은 곳은 [`move_joints`] 그대로다.
+/// - 길은 계획할 때의 한계(빠르기 몫)로 정해지고, 실행 루프의 빠르기 바꾸기와 정지는 같은 길을 따른다. 검사하는 길
+///   ([`Blended::corners`])은 박자마다의 점을 이은 길이다.
+pub fn move_blended(
+    start: &[f64; 6],
+    waypoints: &[[f64; 6]],
+    blend: f64,
+    reach: &[f64; 6],
+    motion: &MotionLimits,
+    period: f64,
+) -> Result<Blended, String> {
+    let positive = |values: &[f64]| values.iter().all(|v| v.is_finite() && *v > 0.0);
+    if !positive(reach) {
+        return Err(format!("잣대는 0보다 크다: {reach:?}"));
+    }
+    if !(blend.is_finite() && blend > 0.0 && blend <= MAX_BLEND_MM) {
+        return Err(format!(
+            "모서리에서 겹치는 거리는 0보다 크고 {MAX_BLEND_MM} mm 이하다: {blend}"
+        ));
+    }
+    if waypoints.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("관절 각에 수가 아닌 값이 있다".to_owned());
+    }
+    // 같은 자세가 잇달아 있으면 하나로 본다
+    let mut points = vec![*start];
+    for q in waypoints {
+        if joint_distance(q, &points[points.len() - 1]) > 1e-12 {
+            points.push(*q);
+        }
+    }
+    // 토막마다 관절 이동 (출발 자세와 한계, 박자 길이는 move_joints가 본다)
+    let mut legs: Vec<Vec<[f64; 6]>> = Vec::with_capacity(points.len());
+    for pair in points.windows(2) {
+        let leg = move_joints(&pair[0], &pair[1], motion, period)?;
+        legs.push(
+            leg.points
+                .iter()
+                .map(|(_, q)| std::array::from_fn(|i| q[i]))
+                .collect(),
+        );
+    }
+    if legs.is_empty() {
+        let still = move_joints(start, start, motion, period)?;
+        return Ok(Blended {
+            trajectory: still,
+            corners: vec![*start],
+        });
+    }
+    // 모서리마다 겹치는 박자 (overlaps[k]: 토막 k − 1과 k 사이)
+    let lengths: Vec<f64> = points
+        .windows(2)
+        .map(|pair| arm_distance(&pair[0], &pair[1], reach))
+        .collect();
+    let mut overlaps = vec![0_usize; legs.len()];
+    for k in 1..legs.len() {
+        let corner = &points[k];
+        let cut = blend.min(lengths[k - 1] / 2.0).min(lengths[k] / 2.0);
+        let (before, after) = (&legs[k - 1], &legs[k]);
+        let gap = |q: &[f64; 6]| arm_distance(q, corner, reach);
+        let end = before.len() - 1;
+        // 겹친 박자마다 꺾인 길에서 벗어나는 양은 min(앞 토막이 경유 자세까지 남은 거리, 뒤 토막이 간 거리) 안이다.
+        // 곧은 길이라 앞은 줄기만 하고 뒤는 늘기만 해서, 짧은 겹침이 맞으면 더 짧은 것도 맞는다: 맞는 가장 긴 겹침을
+        // 반 가르기로 찾는다
+        let fits = |overlap: usize| {
+            (0..=overlap).all(|t| gap(&before[end - overlap + t]).min(gap(&after[t])) <= cut)
+        };
+        let (mut low, mut high) = (0, end.min(after.len() - 1) / 2);
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            if fits(middle) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        overlaps[k] = (1..=low)
+            .rev()
+            .find(|&overlap| corner_fits(before, after, corner, overlap, motion, period))
+            .unwrap_or(0);
+    }
+    // 모서리끼리는 겹침이 토막의 절반을 넘지 않아 따로 볼 수 있지만, 길 전체로 다시 보고 넘는 둘레의 모서리는 선다
+    let mut path = compose(&points, &legs, &overlaps);
+    loop {
+        let over = over_limit_ticks(&path, motion, period);
+        if over.is_empty() {
+            break;
+        }
+        let starts = leg_starts(&legs, &overlaps);
+        let mut changed = false;
+        for k in 1..legs.len() {
+            let (from, to) = (
+                starts[k].saturating_sub(BLEND_PAD),
+                starts[k] + overlaps[k] + BLEND_PAD,
+            );
+            if overlaps[k] > 0 && over.iter().any(|&tick| (from..=to).contains(&tick)) {
+                overlaps[k] = 0;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Err("경유 자세 이동이 겹치지 않은 자리에서 관절 한계를 넘는다".to_owned());
+        }
+        path = compose(&points, &legs, &overlaps);
+    }
+    let corners = simplify(&path, reach, BLEND_CHORD_MM);
+    let points = path
+        .iter()
+        .enumerate()
+        .map(|(n, q)| (n as f64 * period, q.to_vec()))
+        .collect();
+    Ok(Blended {
+        trajectory: Trajectory { points },
+        corners,
+    })
+}
+
+/// 모서리 하나를 `overlap` 박자 겹쳤을 때 겹친 둘레(앞뒤 [`BLEND_PAD`] 박자)의 관절 각을 차분해 본 속도, 가속,
+/// 저크가 관절 한계 안인지 (실행 루프의 여유 1e-9). 둘레 밖은 토막 하나라 이미 한계 안이다.
+fn corner_fits(
+    before: &[[f64; 6]],
+    after: &[[f64; 6]],
+    corner: &[f64; 6],
+    overlap: usize,
+    motion: &MotionLimits,
+    period: f64,
+) -> bool {
+    let (end, last) = (before.len() - 1, after.len() - 1);
+    let pad = BLEND_PAD as isize;
+    let window: Vec<[f64; 6]> = (-pad..=overlap as isize + pad)
+        .map(|t| {
+            let one = (end as isize - overlap as isize + t).clamp(0, end as isize) as usize;
+            let two = t.clamp(0, last as isize) as usize;
+            std::array::from_fn(|i| before[one][i] + after[two][i] - corner[i])
+        })
+        .collect();
+    (0..6).all(|i| {
+        let mut values: Vec<f64> = window.iter().map(|q| q[i]).collect();
+        let limits = [motion.velocity[i], motion.acceleration[i], motion.jerk[i]];
+        limits.iter().all(|limit| {
+            values = values
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]) / period)
+                .collect();
+            values.iter().all(|v| v.abs() <= limit * (1.0 + 1e-9))
+        })
+    })
+}
+
+/// 토막마다 시작 박자: 앞 토막이 끝나기 그 모서리의 겹침만큼 전이다.
+fn leg_starts(legs: &[Vec<[f64; 6]>], overlaps: &[usize]) -> Vec<usize> {
+    let mut starts = vec![0; legs.len()];
+    for k in 1..legs.len() {
+        starts[k] = starts[k - 1] + (legs[k - 1].len() - 1) - overlaps[k];
+    }
+    starts
+}
+
+/// 겹쳐 이은 길: 박자마다 출발 자세에 토막마다 그 박자까지 간 만큼을 더한다. 마지막 점은 끝 자세 그대로다.
+fn compose(points: &[[f64; 6]], legs: &[Vec<[f64; 6]>], overlaps: &[usize]) -> Vec<[f64; 6]> {
+    let starts = leg_starts(legs, overlaps);
+    let last = legs.len() - 1;
+    let total = starts[last] + legs[last].len() - 1;
+    let mut path = vec![points[0]; total + 1];
+    for (k, leg) in legs.iter().enumerate() {
+        let (from, to, ticks) = (points[k], points[k + 1], leg.len() - 1);
+        for (tick, slot) in path.iter_mut().enumerate().skip(starts[k] + 1) {
+            let at = tick - starts[k];
+            let q = if at >= ticks { &to } else { &leg[at] };
+            for i in 0..6 {
+                slot[i] += q[i] - from[i];
+            }
+        }
+    }
+    path[total] = points[points.len() - 1];
+    path
+}
+
+/// 박자마다의 관절 각을 차분해 본 속도, 가속, 저크가 관절 한계를 넘는 박자 (앞뒤로는 멈춰 있다고 본다, [`excess`]와
+/// 같은 셈). 차분 값마다 그것이 걸친 점들의 가운데 박자를 낸다.
+fn over_limit_ticks(points: &[[f64; 6]], motion: &MotionLimits, period: f64) -> Vec<usize> {
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let padded: Vec<[f64; 6]> = std::iter::repeat_n(first, 3)
+        .chain(points.iter().copied())
+        .chain(std::iter::repeat_n(last, 3))
+        .collect();
+    let mut ticks = Vec::new();
+    for i in 0..6 {
+        let mut values: Vec<f64> = padded.iter().map(|q| q[i]).collect();
+        let limits = [motion.velocity[i], motion.acceleration[i], motion.jerk[i]];
+        for (order, limit) in (1_usize..).zip(limits) {
+            values = values
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]) / period)
+                .collect();
+            for (m, value) in values.iter().enumerate() {
+                if value.abs() > limit * (1.0 + 1e-9) {
+                    let middle = (m + order / 2).saturating_sub(3);
+                    ticks.push(middle.min(points.len() - 1));
+                }
+            }
+        }
+    }
+    ticks.sort_unstable();
+    ticks.dedup();
+    ticks
+}
+
+/// 박자마다의 점을 이은 길을 곧은 토막으로 줄인다 (더글러스–포이커): 빠진 점은 남은 토막에서 팔이 `tolerance` [mm]
+/// 안이다. 토막에서의 거리가 점에 대해 볼록해서, 빠진 점 사이를 곧게 이은 길도 그 안이다.
+fn simplify(path: &[[f64; 6]], reach: &[f64; 6], tolerance: f64) -> Vec<[f64; 6]> {
+    let last = path.len() - 1;
+    let mut keep = vec![false; path.len()];
+    keep[0] = true;
+    keep[last] = true;
+    let mut spans = vec![(0, last)];
+    while let Some((a, b)) = spans.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let (mut worst, mut at) = (0.0_f64, a);
+        for (m, q) in path.iter().enumerate().take(b).skip(a + 1) {
+            let gap = segment_gap(q, &path[a], &path[b], reach);
+            if gap > worst {
+                (worst, at) = (gap, m);
+            }
+        }
+        if worst > tolerance {
+            keep[at] = true;
+            spans.push((a, at));
+            spans.push((at, b));
+        }
+    }
+    path.iter()
+        .zip(keep)
+        .filter_map(|(q, kept)| kept.then_some(*q))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1031,5 +1330,146 @@ mod tests {
         let zero = MotionLimits::same(2, 0.0, 2.0, 10.0);
         assert!(move_joints(&[0.0, 0.0], &[1.0, 0.0], &zero, PERIOD).is_err());
         assert!(move_joints(&[0.0, f64::NAN], &[1.0, 0.0], &limits, PERIOD).is_err());
+    }
+
+    fn as_poses(trajectory: &Trajectory) -> Vec<[f64; 6]> {
+        trajectory
+            .points
+            .iter()
+            .map(|(_, q)| std::array::from_fn(|i| q[i]))
+            .collect()
+    }
+
+    /// 점에서 꺾인 길까지 팔이 움직이는 거리 [mm]
+    fn polyline_gap(q: &[f64; 6], polyline: &[[f64; 6]], reach: &[f64; 6]) -> f64 {
+        polyline
+            .windows(2)
+            .map(|pair| segment_gap(q, &pair[0], &pair[1], reach))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// 블렌드 (0033): 안쪽 경유 자세에서 서지 않고, 한계 안이며, 경유 자세를 비켜 지나되 꺾인 길에서 쓴 거리 안이다.
+    /// 처음과 끝은 출발 자세와 끝 자세 그대로이고, 경유 자세마다 서는 것보다 빨리 끝난다.
+    #[test]
+    fn blending_passes_the_corners_without_stopping() {
+        let reach = [600.0, 600.0, 400.0, 200.0, 150.0, 100.0];
+        let limits = MotionLimits::same(6, 0.5, 1.0, 5.0);
+        let start = [0.0; 6];
+        let waypoints = [
+            [0.6, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.6, 0.5, 0.0, 0.0, 0.0, 0.0],
+            [0.6, 0.5, 0.0, 0.8, 0.0, 0.0],
+        ];
+        let blend = 20.0;
+        let blended = move_blended(&start, &waypoints, blend, &reach, &limits, PERIOD).unwrap();
+        let path = as_poses(&blended.trajectory);
+        assert_eq!(path[0], start);
+        assert_eq!(path[path.len() - 1], waypoints[2]);
+        // 토막마다의 관절 이동(rsruckig)도 한계에 붙어 끝자리 오차만큼 넘는다 (실행 루프의 여유 1e-9 안)
+        assert!(excess(&path, &limits, PERIOD) <= 1.0 + 1e-9);
+        for corner in &waypoints[..2] {
+            let gaps: Vec<f64> = path
+                .iter()
+                .map(|q| arm_distance(q, corner, &reach))
+                .collect();
+            let nearest = (0..gaps.len())
+                .min_by(|&a, &b| gaps[a].total_cmp(&gaps[b]))
+                .unwrap();
+            // 경유 자세를 비켜 지나되(닿지 않는다), 꺾인 길에서는 쓴 거리 안이다
+            assert!(gaps[nearest] > 0.5, "{}", gaps[nearest]);
+            let polyline = [start, waypoints[0], waypoints[1], waypoints[2]];
+            let off = path
+                .iter()
+                .map(|q| {
+                    polyline
+                        .windows(2)
+                        .map(|pair| segment_gap(q, &pair[0], &pair[1], &reach))
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(0.0_f64, f64::max);
+            assert!(off <= blend + 1e-6 && off > blend / 2.0, "{off}");
+            let speed = joint_distance(&path[nearest + 1], &path[nearest - 1]) / (2.0 * PERIOD);
+            assert!(speed > 0.1, "모서리에서 선다: {speed} rad/s");
+        }
+        let mut stopping = 0.0;
+        let mut from = start;
+        for to in &waypoints {
+            let leg = move_joints(&from, to, &limits, PERIOD).unwrap();
+            stopping += leg.points.last().unwrap().0;
+            from = *to;
+        }
+        let duration = blended.trajectory.points.last().unwrap().0;
+        assert!(
+            duration < stopping,
+            "{duration} s, 경유 자세마다 서면 {stopping} s"
+        );
+    }
+
+    /// 마구 고른 경유 묶음: 늘 한계 안이고, 지나는 길은 꺾인 길에서 쓴 거리 안, 꼭짓점을 곧게 이은 토막에서
+    /// [`BLEND_CHORD_MM`] 안이다.
+    #[test]
+    fn random_blends_stay_within_the_limits_and_near_the_corners() {
+        let reach = [550.0, 550.0, 350.0, 180.0, 160.0, 90.0];
+        let limits = MotionLimits::same(6, 0.5, 1.0, 5.0);
+        let mut seed = 7_u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+        };
+        for case in 0..12 {
+            let start: [f64; 6] = std::array::from_fn(|_| 0.8 * next());
+            let waypoints: Vec<[f64; 6]> = (0..2 + case % 3)
+                .map(|_| std::array::from_fn(|_| 0.8 * next()))
+                .collect();
+            let blend = [5.0, 20.0, 40.0][case % 3];
+            let blended = move_blended(&start, &waypoints, blend, &reach, &limits, PERIOD).unwrap();
+            let path = as_poses(&blended.trajectory);
+            assert!(excess(&path, &limits, PERIOD) <= 1.0 + 1e-9, "{case}");
+            assert_eq!(path.last(), waypoints.last(), "{case}");
+            let mut polyline = vec![start];
+            polyline.extend(&waypoints);
+            for q in &path {
+                let off = polyline_gap(q, &polyline, &reach);
+                assert!(off <= blend + 1e-6, "{case}: {off} mm");
+                let chord = polyline_gap(q, &blended.corners, &reach);
+                assert!(chord <= BLEND_CHORD_MM + 0.01, "{case}: {chord} mm");
+            }
+            let slow = move_blended(
+                &start,
+                &waypoints,
+                blend,
+                &reach,
+                &limits.scaled(Share::uniform(0.3)),
+                PERIOD,
+            )
+            .unwrap();
+            assert!(slow.trajectory.points.len() > blended.trajectory.points.len());
+        }
+    }
+
+    #[test]
+    fn blending_needs_a_distance_and_reads_repeated_poses_once() {
+        let reach = [500.0; 6];
+        let limits = MotionLimits::same(6, 0.5, 1.0, 5.0);
+        let start = [0.0; 6];
+        for bad in [0.0, -1.0, MAX_BLEND_MM + 1.0, f64::NAN] {
+            let result = move_blended(&start, &[[0.1; 6]], bad, &reach, &limits, PERIOD);
+            assert!(result.is_err(), "{bad}");
+        }
+        let (a, b) = (
+            [0.2, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.2, 0.3, 0.0, 0.0, 0.0, 0.0],
+        );
+        let once = move_blended(&start, &[a, b], 10.0, &reach, &limits, PERIOD).unwrap();
+        let twice = move_blended(&start, &[a, a, b], 10.0, &reach, &limits, PERIOD).unwrap();
+        assert_eq!(once, twice);
+        let still = move_blended(&start, &[start], 10.0, &reach, &limits, PERIOD).unwrap();
+        assert_eq!(
+            still.trajectory,
+            move_joints(&start, &start, &limits, PERIOD).unwrap()
+        );
+        assert_eq!(still.corners, vec![start]);
     }
 }

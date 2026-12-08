@@ -56,7 +56,7 @@ use crate::jog::{
 use crate::joints::{Caps, Joints, Servo, Snapshot};
 use crate::kinematics::{Pose, precise, quaternion, rotation};
 use crate::motion::{Goal, Job, Leg, Outcome, Planned, Refused, Worker};
-use crate::plan::{Planner, Share};
+use crate::plan::{MAX_BLEND_MM, Planner, Share};
 use crate::poses::{self, AppPose, AppPoses};
 use crate::record::{self, SERVO_FIELDS};
 use crate::runloop::{
@@ -2373,6 +2373,7 @@ impl<B: ServoBus> Arm<B> {
                 q_deg,
                 speed_percent,
                 accel_percent,
+                blend_mm,
             } => {
                 if q_deg.is_empty() || q_deg.len() > WAYPOINT_LIMIT {
                     return Some(reply(
@@ -2384,12 +2385,30 @@ impl<B: ServoBus> Arm<B> {
                     Ok(share) => share,
                     Err(answer) => return Some(answer),
                 };
-                let last = q_deg.len() - 1;
-                let legs = q_deg
-                    .iter()
-                    .enumerate()
-                    .map(|(k, q)| joint_leg(Goal::Joints(q.map(f64::to_radians)), share, k == last))
-                    .collect();
+                let blend = blend_mm.unwrap_or(0.0);
+                if !(blend.is_finite() && (0.0..=MAX_BLEND_MM).contains(&blend)) {
+                    return Some(reply(
+                        ReplyCode::BadValue,
+                        format!("모서리에서 겹치는 거리는 0 ~ {MAX_BLEND_MM} mm다: {blend}"),
+                    ));
+                }
+                let goals: Vec<[f64; 6]> = q_deg.iter().map(|q| q.map(f64::to_radians)).collect();
+                let legs = if blend > 0.0 && goals.len() > 1 {
+                    // 블렌드 (0033): 모서리에서 앞뒤 이동을 겹쳐 경유 자세에서 서지 않는다
+                    vec![Leg::Blend {
+                        goals,
+                        share,
+                        blend,
+                        precise,
+                    }]
+                } else {
+                    let last = goals.len() - 1;
+                    goals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(k, q)| joint_leg(Goal::Joints(q), share, k == last))
+                        .collect()
+                };
                 (legs, MoveSpeed::Joint(share))
             }
         };
@@ -3492,9 +3511,10 @@ impl<B: ServoBus> Arm<B> {
         let retreat = matches!(&pending.item, PendingItem::Move(_, extra) if extra.after.is_some());
         let (speed, extra) = match pending.item {
             PendingItem::Move(Leg::Line { speed, .. }, extra) => (MoveSpeed::Line(speed), extra),
-            PendingItem::Move(Leg::Joint { share, .. } | Leg::Precise { share, .. }, extra) => {
-                (MoveSpeed::Joint(share), extra)
-            }
+            PendingItem::Move(
+                Leg::Joint { share, .. } | Leg::Precise { share, .. } | Leg::Blend { share, .. },
+                extra,
+            ) => (MoveSpeed::Joint(share), extra),
             // 그리퍼 명령과 계획 실행은 계획하지 않는다 (pump_planning). 계획만 받기는 위에서 답했다
             PendingItem::Grip { .. } | PendingItem::Run { .. } | PendingItem::Plan { .. } => {
                 (MoveSpeed::Joint(Share::uniform(1.0)), MoveExtra::default())
@@ -5659,6 +5679,55 @@ mod tests {
         let answer = rig.reply(1, 8).unwrap();
         assert_eq!(answer.code, ReplyCode::BadState, "{answer:?}");
         assert!(answer.detail.unwrap().contains("출발 자세가 바뀌었다"));
+    }
+
+    /// 경유 자세 계획 (0050의 4, 0033의 블렌드): 모서리에서 겹치는 거리(`blend_mm`)는 0 ~ 100 mm다. 0과 없음은 같다
+    /// (경유 자세마다 선다). 이 시험대는 부딪힘 모델이 없어 잣대가 없으므로 블렌드도 경유 자세마다 선다.
+    #[test]
+    fn waypoint_plans_take_a_blend_distance() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        let route = vec![
+            [20.0, 20.0, 60.0, 100.0, 80.0, 10.0],
+            [10.0, 25.0, 70.0, 110.0, 70.0, 0.0],
+        ];
+        let waypoints = |blend: Option<f64>| {
+            ToController::Plan(Plan {
+                motion: PlanMotion::Waypoints {
+                    q_deg: route.clone(),
+                    speed_percent: None,
+                    accel_percent: None,
+                    blend_mm: blend,
+                },
+                precise: false,
+                from_deg: None,
+            })
+        };
+        for (id, bad) in [(3, -1.0), (4, 101.0), (5, f64::NAN)] {
+            rig.send(&who, id, waypoints(Some(bad)));
+            rig.tick_with(None);
+            assert_eq!(rig.code(1, id), ReplyCode::BadValue, "{bad}");
+        }
+        let mut answers = Vec::new();
+        for (id, blend) in [(6, None), (7, Some(0.0)), (8, Some(20.0))] {
+            rig.send(&who, id, waypoints(blend));
+            rig.tick_with(None);
+            let answer = rig.reply(1, id).unwrap();
+            assert_eq!(answer.code, ReplyCode::Ok, "{answer:?}");
+            match answer.result.map(|answer| *answer) {
+                Some(Answer::Plan {
+                    waypoints_deg,
+                    path_deg,
+                    duration_s,
+                    ..
+                }) => answers.push((waypoints_deg, path_deg, duration_s)),
+                other => panic!("계획이 와야 한다: {other:?}"),
+            }
+        }
+        assert_eq!(answers[0], answers[1], "0과 없음은 같다");
+        assert_eq!(answers[1], answers[2], "잣대가 없으면 블렌드하지 않는다");
+        assert_eq!(answers[0].0.len(), 2, "경유 자세마다 선다");
     }
 
     /// 수동 모드의 한계는 계획할 때의 모드로 정한다 (0032의 관절마다 이동 한계 5): 자동 모드에서 세운 계획은 수동

@@ -302,7 +302,8 @@ pub enum PlanMotion {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         guard: Option<Guard>,
     },
-    /// 경유 자세 묶음: 관절 이동을 차례로 잇는다. 경유 자세마다 선다
+    /// 경유 자세 묶음: 관절 이동을 차례로 잇는다. `blend_mm`이 0이면 경유 자세마다 서고, 0보다 크면 모서리에서 앞뒤
+    /// 이동을 겹쳐 서지 않고 지난다 (끝 자세에서만 선다)
     #[schemars(title = "WaypointsPlan")]
     Waypoints {
         /// 경유 자세와 끝 자세 [°]
@@ -313,6 +314,11 @@ pub enum PlanMotion {
         /// 가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accel_percent: Option<f64>,
+        /// 모서리에서 겹치는 거리 [mm] (0 ~ 100, 0033의 블렌드): 안쪽 경유 자세마다 뒤 관절 이동을 앞 이동이 끝나기
+        /// 전에 시작해 더하고, 꺾인 길에서 팔이 벗어나는 양이 이 값 안인 가장 긴 겹침을 쓴다. 이웃한 토막 길이의 절반으로
+        /// 줄이고, 겹친 자리에서 관절 한계를 넘으면 겹침을 줄이며 맞는 겹침이 없으면 그 경유 자세에서 선다. 없으면 0
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blend_mm: Option<f64>,
     },
 }
 

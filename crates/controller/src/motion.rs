@@ -21,7 +21,9 @@ use std::time::Duration;
 use crate::collision::Model;
 use crate::kinematics::precise;
 use crate::kinematics::{Kinematics, Pose, Vec3};
-use crate::plan::{MotionLimits, Share, ToolLimits, closest_solution, move_joints, move_line};
+use crate::plan::{
+    MotionLimits, Share, ToolLimits, closest_solution, move_blended, move_joints, move_line,
+};
 use crate::runloop::Trajectory;
 use crate::settings::{JOINT_NAMES, Settings};
 
@@ -53,6 +55,16 @@ pub enum Leg {
     /// [`precise::APPROACH_DEG`] 아래인 자리까지 가서 선 뒤, 거기서 곧게 다가간다 (같은 마지막 움직임). `share`는
     /// 관절 이동과 같다
     Precise { goal: Goal, share: Share },
+    /// 블렌드한 경유 자세 묶음 (0033의 블렌드): `goals` [rad]를 차례로 지나 마지막 자세에 선다. 안쪽 경유 자세마다
+    /// 앞뒤 이동을 겹쳐 서지 않는다 (꺾인 길에서 `blend` [mm] 안, [`move_blended`]). `precise`면 마지막 자세의 다가가는 자리에서 서고
+    /// 거기서 곧게 다가간다 (정밀하게 서기와 같은 마지막 움직임). 부딪힘 모델이 없으면(시험대) 잣대가 없어 블렌드하지
+    /// 않고 경유 자세마다 선다
+    Blend {
+        goals: Vec<[f64; 6]>,
+        share: Share,
+        blend: f64,
+        precise: bool,
+    },
 }
 
 /// 맡길 일.
@@ -191,6 +203,14 @@ fn plan_route(
     if legs.is_empty() {
         return Err(Refused::BadValue("다리가 없는 길이다".to_owned()));
     }
+    let expanded;
+    let legs = if context.model.is_none() && legs.iter().any(|leg| matches!(leg, Leg::Blend { .. }))
+    {
+        expanded = without_blend(legs);
+        expanded.as_slice()
+    } else {
+        legs
+    };
     let motion = if human {
         &context.human
     } else {
@@ -243,12 +263,41 @@ fn plan_route(
     })
 }
 
+/// 블렌드한 다리를 경유 자세마다 서는 관절 이동으로 푼다 (잣대가 없는 시험대): `blend_mm`이 0인 경유 자세 묶음과 같다.
+fn without_blend(legs: &[Leg]) -> Vec<Leg> {
+    let mut out = Vec::with_capacity(legs.len());
+    for leg in legs {
+        match leg {
+            Leg::Blend {
+                goals,
+                share,
+                precise,
+                ..
+            } => {
+                let last = goals.len().saturating_sub(1);
+                out.extend(goals.iter().enumerate().map(|(k, q)| {
+                    let (goal, share) = (Goal::Joints(*q), *share);
+                    if *precise && k == last {
+                        Leg::Precise { goal, share }
+                    } else {
+                        Leg::Joint { goal, share }
+                    }
+                }));
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
 /// 다리 하나의 계획: 궤적, 끝 자세, 정밀하게 서기면 다가가는 자리 (거기서 선다).
 struct LegPlan {
     kind: LegKind,
     trajectory: Trajectory,
     end: [f64; 6],
     via: Option<[f64; 6]>,
+    /// 블렌드한 길의 꼭짓점 (출발 자세부터 끝 자세까지, [`crate::plan::Blended::corners`])
+    corners: Vec<[f64; 6]>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -257,6 +306,8 @@ enum LegKind {
     Joint,
     /// 관절 공간에서 휘는 길
     Line,
+    /// 블렌드한 경유 자세 묶음: 꼭짓점을 곧게 이은 토막
+    Blend,
 }
 
 /// 다리 하나의 궤적과 끝 자세. `motion`은 관절마다 이동 한계다 (관절 이동은 빠르기 몫을 곱하고, 직선 이동은 관절
@@ -277,6 +328,7 @@ fn plan_leg(
                 trajectory,
                 end: target,
                 via: None,
+                corners: Vec::new(),
             })
         }
         Leg::Precise { goal, share } => {
@@ -298,6 +350,65 @@ fn plan_leg(
                 trajectory: join(first, last),
                 end: target,
                 via: Some(via),
+                corners: Vec::new(),
+            })
+        }
+        Leg::Blend {
+            goals,
+            share,
+            blend,
+            precise,
+        } => {
+            share
+                .check()
+                .map_err(|why| Refused::BadValue(format!("관절 이동의 {why}")))?;
+            let Some(&target) = goals.last() else {
+                return Err(Refused::BadValue("경유 자세가 없다".to_owned()));
+            };
+            for q in goals {
+                check_joints(context, q)?;
+            }
+            let reach = context
+                .model
+                .as_ref()
+                .map(|model| model.reach().map(f64::from))
+                .ok_or_else(|| {
+                    Refused::BadValue("블렌드에는 부딪힘 모델의 잣대가 있어야 한다".to_owned())
+                })?;
+            let limits = motion.scaled(*share);
+            let mut through = goals.clone();
+            let via = if *precise {
+                let lower = context.limits.map(|(low, _)| low);
+                let via = precise::approach_point(&target, &lower).ok_or_else(|| {
+                    Refused::Blocked(format!(
+                        "다가가는 자리(J1 ~ J5 −{}°)가 관절 한계 밖이다",
+                        precise::APPROACH_DEG
+                    ))
+                })?;
+                let last = through.len() - 1;
+                through[last] = via;
+                Some(via)
+            } else {
+                None
+            };
+            let blended = move_blended(start, &through, *blend, &reach, &limits, context.period)
+                .map_err(Refused::Blocked)?;
+            let (trajectory, mut corners) = (blended.trajectory, blended.corners);
+            let trajectory = match via {
+                Some(via) => {
+                    let last = move_joints(&via, &target, &limits, context.period)
+                        .map_err(Refused::Blocked)?;
+                    corners.push(target);
+                    join(trajectory, last)
+                }
+                None => trajectory,
+            };
+            Ok(LegPlan {
+                kind: LegKind::Blend,
+                trajectory,
+                end: target,
+                via,
+                corners,
             })
         }
         Leg::Line { goal, speed } => {
@@ -335,6 +446,7 @@ fn plan_leg(
                 trajectory,
                 end,
                 via: None,
+                corners: Vec::new(),
             })
         }
     }
@@ -444,15 +556,35 @@ type Piece = ([f64; 6], [f64; 6], f64, f64);
 /// 다리의 길을 관절 공간의 곧은 토막으로 나눈다.
 fn pieces(planned: &LegPlan, start: &[f64; 6]) -> Vec<Piece> {
     let end = planned.end;
+    let far = |a: &[f64; 6], b: &[f64; 6]| {
+        a.iter()
+            .zip(b)
+            .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
+    };
     match (planned.kind, planned.via) {
+        (LegKind::Blend, _) => {
+            // 꼭짓점을 곧게 이은 토막 (몫은 토막마다 가장 많이 간 관절의 각으로 나눈다)
+            let corners = &planned.corners;
+            let steps: Vec<f64> = corners
+                .windows(2)
+                .map(|pair| far(&pair[0], &pair[1]))
+                .collect();
+            let total: f64 = steps.iter().sum();
+            let mut done = 0.0;
+            let mut cuts = Vec::with_capacity(steps.len());
+            for (pair, step) in corners.windows(2).zip(&steps) {
+                let share = |value: f64| if total > 0.0 { value / total } else { 1.0 };
+                cuts.push((pair[0], pair[1], share(done), share(done + step)));
+                done += step;
+            }
+            if cuts.is_empty() {
+                cuts.push((*start, end, 0.0, 1.0));
+            }
+            cuts
+        }
         (LegKind::Joint, None) => vec![(*start, end, 0.0, 1.0)],
         (LegKind::Joint, Some(via)) => {
             // 다가가는 자리까지와 거기서 끝까지 (몫은 가장 많이 간 관절의 각으로 나눈다)
-            let far = |a: &[f64; 6], b: &[f64; 6]| {
-                a.iter()
-                    .zip(b)
-                    .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
-            };
             let (one, two) = (far(start, &via), far(&via, &end));
             let split = if one + two > 0.0 {
                 one / (one + two)
@@ -667,6 +799,53 @@ mod tests {
     }
 
     const START: [f64; 6] = [0.1, 0.3, 1.2, 0.4, 1.2, 0.2];
+
+    /// 부딪힘 모델이 없으면(시험대) 잣대가 없어 블렌드한 다리를 경유 자세마다 서는 관절 이동으로 푼다: `blend_mm`
+    /// 0인 경유 자세 묶음과 같다 (정밀하게 서기도 마지막 자세에 같이 붙는다).
+    #[test]
+    fn without_a_model_a_blend_stops_at_each_waypoint() {
+        let context = context();
+        let goals = [
+            [0.2, 0.4, 1.1, 0.5, 1.1, 0.3],
+            [0.0, 0.5, 1.0, 0.6, 1.0, 0.1],
+        ];
+        let share = Share::uniform(0.5);
+        for precise in [false, true] {
+            let blended = plan(
+                &context,
+                &job(
+                    START,
+                    vec![vec![Leg::Blend {
+                        goals: goals.to_vec(),
+                        share,
+                        blend: 20.0,
+                        precise,
+                    }]],
+                ),
+            )
+            .unwrap();
+            let last = Goal::Joints(goals[1]);
+            let stopping = plan(
+                &context,
+                &job(
+                    START,
+                    vec![vec![
+                        Leg::Joint {
+                            goal: Goal::Joints(goals[0]),
+                            share,
+                        },
+                        if precise {
+                            Leg::Precise { goal: last, share }
+                        } else {
+                            Leg::Joint { goal: last, share }
+                        },
+                    ]],
+                ),
+            )
+            .unwrap();
+            assert_eq!(blended, stopping, "{precise}");
+        }
+    }
 
     #[test]
     fn joint_legs_chain_and_end_where_they_aim() {
