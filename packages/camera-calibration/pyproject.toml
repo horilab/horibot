@@ -1,20 +1,30 @@
 [project]
 name = "horibot-camera-calibration"
 version = "0.1.0"
-description = "카메라 캘리브레이션 모듈: 렌즈 값, 손-눈과 관절 영점의 남은 어긋남, 보드 찾기 (docs/decisions/0023의 1, 0046)"
+description = "카메라 캘리브레이션 모듈: 카메라마다 값 묶음을 갖고 버스로 내며, 보드를 찾고 손-눈과 관절 각 보정을 푼다 (docs/decisions/0049, 0054)"
 # PC에서 돈다. 로봇 모델은 컨트롤러가 쓴 로봇 모델 파일로만 읽는다 (설계 코드를 부르지 않는다, 0007)
 requires-python = ">=3.12,<3.15"
 dependencies = [
+    # 버스 (0046의 7): 모듈 프로세스와 값 묶음의 타입 (0054)
+    "eclipse-zenoh==1.10.2",
+    "horibot-bus",
     "numpy>=1.26",
     # 보드 찾기(ChArUco)와 처음 값(한 장씩 자세, 손-눈)
     "opencv-python>=4.10",
+    "pydantic>=2.14",
     # 사진 전체를 한꺼번에 푸는 최소 제곱
     "scipy>=1.11",
 ]
 
+[project.scripts]
+horibot-camera-calibration = "horibot_camera_calibration.__main__:main"
+
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.sources]
+horibot-bus = { workspace = true }
 
 [tool.ruff]
 extend = "../../pyproject.toml"

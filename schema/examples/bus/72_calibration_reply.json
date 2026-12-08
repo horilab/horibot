@@ -1,0 +1,22 @@
+{
+  "sender": "calibration-module",
+  "id": 7,
+  "seq": 4,
+  "t": 1796723802650,
+  "type": "calibration_reply",
+  "body": {
+    "code": "ok",
+    "target": {
+      "target": "board",
+      "camera": "wrist",
+      "frame": 1210,
+      "captured_ms": 1796723802486.1,
+      "mode": "1280x720@5+ir",
+      "stream": "color",
+      "width": 1280,
+      "height": 720,
+      "ids": [0, 1, 2],
+      "pixels": [[612.4, 300.2], [640.1, 301.0], [667.9, 301.8]]
+    }
+  }
+}

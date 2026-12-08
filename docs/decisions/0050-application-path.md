@@ -103,11 +103,13 @@ PC의 라우터 하나에 모든 모듈이 고정 주소로 붙는다 (0046의 2
 
 셀 몫 키(`cell/…`)는 셀에 하나다. 지금은 로봇 모듈이 맡고, 둘째 로봇이 오면 셀 장면 모듈로 뗀다 (0046의 2의 셀). 셀에 건 정지와 사람 확인은 셀의 모든 로봇 모듈이 받아 제 컨트롤러에 건다.
 
+카메라 모듈의 키(`camera/<카메라>/…`)는 [0053](0053-camera-module.md)의 2, 카메라 캘리브레이션 모듈의 키(`calibration/…`)는 [0054](0054-camera-calibration-in-operation.md)의 4다.
+
 ### 3. 메시지
 
 - 원본은 `crates/api/src/bus.rs`(Rust)이고, 정의 파일 `schema/horibot-bus.json`과 Python 타입 `horibot_bus.bus`를 `uv run tools/api_types.py`가 뽑는다. 예 메시지는 `schema/examples/bus/`이고 Rust와 Python 시험이 둘 다 읽고 다시 써 본다.
 - 봉투는 `{sender, type, id, seq, t, body}`다. `sender`는 보낸 모듈의 이름이고(조종권을 쥔 쪽과 기록의 "누가"), `id`는 보내는 모듈이 매기는 명령 번호다. `from`은 Python의 예약어라 쓰지 않았다.
-- 응용, 백엔드, 누구나 → 로봇 모듈은 `ToRobot`, 로봇 모듈 → 응용은 `FromRobot`이다.
+- 응용, 백엔드, 누구나 → 로봇 모듈은 `ToRobot`, 로봇 모듈 → 응용은 `FromRobot`이다. 카메라 모듈은 `ToCameraModule`·`FromCameraModule`(0053), 카메라 캘리브레이션 모듈은 `ToCalibration`·`FromCalibration`(0054)이다.
 - 명령은 묻고 답이고 답은 하나다: 받았다(`ok`), 막혔다(`blocked`: 무엇과 몇 mm, 길의 어디. 방향 조건이면 가장 기운 각과 길의 어디), 받지 않았다(그 밖의 갈래와 까닭). 시간이 걸리는 명령(이동, 그리퍼, 쉬러 보내기, 일어나기)의 끝은 이벤트(`done`, `failed`, `cancelled`)로 오고, 보낸 모듈과 명령 번호로 짝을 짓는다. 응용은 이벤트를 먼저 구독하고 명령을 보낸다. 끝까지 기다리는 도우미는 `horibot_bus`에 둔다 (만드는 순서 5).
 - 자세와 장면은 셀 좌표계 [mm]다. 컨트롤러 API의 자세는 베이스 좌표계이고 로봇 모듈이 바꾼다 (설치 설정의 `[base]`).
 - 봉투의 `t`는 버스 시각 [ms]다 (11).
@@ -247,6 +249,7 @@ PC의 라우터 하나에 모든 모듈이 고정 주소로 붙는다 (0046의 2
 - API 판 0.23: 경유 자세 묶음(계획만 받기, 버스 이동)에 블렌드(`blend_mm`)를 더했다 (4, [0033](0033-planning-and-simulation.md)의 블렌드). 없으면 0이고 지금처럼 경유 자세마다 선다. 더하기만 했다.
 - API 판 0.24: 로봇 모델 받기의 값(로봇 모델 파일)에 관절마다 이동 한계(`motion`: 빠르기 몫 100 %의 속도·가속·저크)를 더했다. 로봇 모듈의 길 찾기가 찾은 길의 비용을 잰다 ([0055](0055-robot-module-paths.md)의 3). 메시지 정의는 그대로지만 옛 로봇 모듈은 모르는 칸이라 로봇 모델을 읽지 못하므로 판을 올렸다.
 - API 판 0.25: 버스에 카메라 모듈의 키 일곱(`camera/{camera}/info`, `health`, `frames`, `control`, `preview`, `video`, `record`)과 메시지(`bus::camera`)를 더했다 ([0053](0053-camera-module.md)). 장 묻기와 미리보기, 영상의 답은 바이너리다. 더하기만 했다.
+- API 판 0.26: 버스에 카메라 캘리브레이션 모듈의 키 다섯(`calibration/info`, `calibration/{camera}/values`, `calibration/{camera}/observe`, `calibration/request`, `calibration/record`)과 메시지(`bus::calibration`: 값 묶음, 관측, 표적 찾기), 같은 보기 자세와 책상 평면 고침의 한계 값을 더했다 ([0054](0054-camera-calibration-in-operation.md)). 더하기만 했다. 컨트롤러는 그대로지만 앞자리가 0인 동안은 판이 같아야 붙으므로 같이 올린다.
 - 첫 묶음을 내면(만드는 순서 6의 끝) 1.0으로 올리고 horibot에 태그를 단다 (0046의 9). 그 뒤로 더하기만 한 판은 jenga가 고정한 판과 그대로 맞는다.
 - 버스 정의 지문: 로봇 모듈이 `schema/horibot-bus.json`의 글(줄바꿈 LF)로 SHA-256 앞 8자리를 셈해 로봇 정보에 싣는다. 응용은 `horibot_bus.bus.SCHEMA_HASH`와 견준다.
 

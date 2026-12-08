@@ -1,0 +1,25 @@
+{
+  "sender": "jenga-perception",
+  "seq": 22,
+  "t": 1796723803012,
+  "type": "observation",
+  "body": {
+    "camera": "wrist",
+    "frame": 1204,
+    "captured_ms": 1796723802286.4,
+    "q_deg": [-33.9258, -19.5024, 150.585, 297.5624, -118.485, 0.0879],
+    "values": "5f3c2a10",
+    "tag": "s1-pick-10",
+    "span": 1,
+    "seen": {
+      "kind": "landmark",
+      "object": "block",
+      "number": 4,
+      "pose": {
+        "xyz_mm": [12.3, -40.1, 262.0],
+        "quat_xyzw": [0.0, 0.0, 0.3826834, 0.9238795]
+      },
+      "confidence": 0.93
+    }
+  }
+}

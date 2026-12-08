@@ -37,6 +37,9 @@ def test_constants_match_schema() -> None:
     assert bus.LEASE_PERIOD_MS == schema["x-lease-period-ms"]
     assert bus.LEASE_TIMEOUT_MS == schema["x-lease-timeout-ms"]
     assert bus.CLOCK_PERIOD_MS == schema["x-clock-period-ms"]
+    assert bus.SAME_POSE_DEG == schema["x-same-pose-deg"]
+    assert bus.TABLE_FIX_MAX_TILT_DEG == schema["x-table-fix-max-tilt-deg"]
+    assert bus.TABLE_FIX_MAX_DZ_MM == schema["x-table-fix-max-dz-mm"]
     # 로봇 모듈은 정의 파일의 글을 그대로 해시해 로봇 정보에 싣는다: 줄바꿈이 바뀌면 지문이 어긋난다
     assert bus.SCHEMA_HASH == api_types.schema_hash(text)
 

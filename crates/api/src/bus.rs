@@ -13,13 +13,16 @@
 //! - 봉투의 `t`는 버스 시각 [ms]다: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각이다. 셀 시계 키가
 //!   낸다 (0046의 1의 7).
 //! - 카메라 모듈의 메시지는 [`camera`]다 (키 `camera/<카메라>/…`, 0053). 원본 장은 묻고 답하기로만 오간다.
+//! - 카메라 캘리브레이션 모듈의 메시지는 [`calibration`]이다 (키 `calibration/…`, 0054): 값 묶음, 관측, 표적 찾기.
 //! - 정의 파일은 `schema/horibot-bus.json`이다. 컨트롤러 API의 `schema/horibot-api.json`과 따로 둔다: 갈래 이름(이동,
 //!   정지 등)이 겹쳐서, 기록을 읽을 때 섞이지 않게 한다. 판은 같은 [`crate::API_VERSION`]이다.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod calibration;
 pub mod camera;
+pub use calibration::{FromCalibration, ToCalibration};
 pub use camera::{FromCameraModule, ToCameraModule};
 
 use crate::{
@@ -72,9 +75,19 @@ pub mod keys {
     pub const CAMERA_VIDEO: &str = "camera/{camera}/video";
     /// 카메라의 묻고 답한 것 (`camera_record`): 기록기가 구독한다
     pub const CAMERA_RECORD: &str = "camera/{camera}/record";
+    /// 카메라 캘리브레이션 모듈 정보 (`calibration_info`): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다
+    pub const CALIBRATION_INFO: &str = "calibration/info";
+    /// 카메라의 값 묶음 (`camera_values`): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다
+    pub const CALIBRATION_VALUES: &str = "calibration/{camera}/values";
+    /// 관측 (`observation`, 흘림): 응용이 낸다
+    pub const CALIBRATION_OBSERVE: &str = "calibration/{camera}/observe";
+    /// 캘리브레이션 물음 (묻고 답): `find_target` → `calibration_reply`
+    pub const CALIBRATION_REQUEST: &str = "calibration/request";
+    /// 캘리브레이션의 묻고 답한 것 (`calibration_record`): 기록기가 구독한다
+    pub const CALIBRATION_RECORD: &str = "calibration/record";
 
     /// 키 표: (이름, 꼴). 정의 파일의 `x-bus-keys`에 실려 Python 쪽(`horibot_bus.bus.KEYS`)이 같은 값을 쓴다
-    pub const ALL: [(&str, &str); 20] = [
+    pub const ALL: [(&str, &str); 25] = [
         ("info", INFO),
         ("state", STATE),
         ("events", EVENTS),
@@ -95,6 +108,11 @@ pub mod keys {
         ("camera_preview", CAMERA_PREVIEW),
         ("camera_video", CAMERA_VIDEO),
         ("camera_record", CAMERA_RECORD),
+        ("calibration_info", CALIBRATION_INFO),
+        ("calibration_values", CALIBRATION_VALUES),
+        ("calibration_observe", CALIBRATION_OBSERVE),
+        ("calibration_request", CALIBRATION_REQUEST),
+        ("calibration_record", CALIBRATION_RECORD),
     ];
 
     /// 꼴에 로봇 이름을 넣은 키
@@ -148,6 +166,8 @@ pub enum BusMessage {
     FromRobot(Box<BusEnvelope<FromRobot>>),
     ToCameraModule(Box<BusEnvelope<ToCameraModule>>),
     FromCameraModule(Box<BusEnvelope<FromCameraModule>>),
+    ToCalibration(Box<BusEnvelope<ToCalibration>>),
+    FromCalibration(Box<BusEnvelope<FromCalibration>>),
 }
 
 /// 응용, 백엔드, 누구나 → 로봇 모듈. 괄호 안은 받는 키다 ([`keys`]).

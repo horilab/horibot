@@ -1,0 +1,26 @@
+{
+  "sender": "calibration-module",
+  "seq": 2,
+  "t": 1796723802660,
+  "type": "calibration_record",
+  "body": {
+    "key": "calibration/request",
+    "request": {
+      "sender": "jenga-perception",
+      "id": 7,
+      "seq": 3,
+      "t": 1796723802300,
+      "type": "find_target",
+      "body": {
+        "camera": "wrist",
+        "target": "board",
+        "tag": "s1-board"
+      }
+    },
+    "reply": {
+      "code": "failed",
+      "detail": "기다림 상한 안에 장이 오지 않았다"
+    },
+    "reply_t": 1796723805310
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "sender": "jenga-perception",
+  "seq": 21,
+  "t": 1796723803010,
+  "type": "observation",
+  "body": {
+    "camera": "wrist",
+    "frame": 1204,
+    "captured_ms": 1796723802286.4,
+    "q_deg": [-33.9258, -19.5024, 150.585, 297.5624, -118.485, 0.0879],
+    "gripper_mm": 40.2,
+    "values": "5f3c2a10",
+    "tag": "s1-pick-10",
+    "span": 1,
+    "seen": {
+      "kind": "plane",
+      "plane": "table",
+      "normal": [0.1306853, -0.3419001, -0.930605],
+      "distance_mm": 265.16,
+      "points": 41234,
+      "tilt_deg": [0.412, -1.018],
+      "dz_mm": -6.73
+    }
+  }
+}

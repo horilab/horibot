@@ -1,0 +1,33 @@
+{
+  "sender": "calibration-module",
+  "seq": 1,
+  "t": 1796723800000,
+  "type": "calibration_info",
+  "body": {
+    "state": "idle",
+    "cameras": [
+      {
+        "camera": "wrist",
+        "values": "5f3c2a10",
+        "usable": true
+      },
+      {
+        "camera": "cell",
+        "usable": false,
+        "reason": "보관함에 이 카메라의 묶음이 없다"
+      }
+    ],
+    "robot": {
+      "robot": "horibot",
+      "backend": "real",
+      "pair": {
+        "calibration_hash": "72b4e792",
+        "kinematics_hash": "24275a87"
+      }
+    },
+    "store": "C:/horilab/calibration",
+    "api_version": "0.26",
+    "schema_hash": "1378431c",
+    "module": "horibot-camera-calibration 0.1.0 (bed10dd)"
+  }
+}

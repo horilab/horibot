@@ -842,12 +842,14 @@ version = "0.1.0"
 source = { editable = "packages/bus" }
 dependencies = [
     { name = "eclipse-zenoh" },
+    { name = "numpy" },
     { name = "pydantic" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "eclipse-zenoh", specifier = "==1.10.2" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "pydantic", specifier = ">=2.14" },
 ]
 
@@ -879,15 +881,21 @@ name = "horibot-camera-calibration"
 version = "0.1.0"
 source = { editable = "packages/camera-calibration" }
 dependencies = [
+    { name = "eclipse-zenoh" },
+    { name = "horibot-bus" },
     { name = "numpy" },
     { name = "opencv-python" },
+    { name = "pydantic" },
     { name = "scipy" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "eclipse-zenoh", specifier = "==1.10.2" },
+    { name = "horibot-bus", editable = "packages/bus" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python", specifier = ">=4.10" },
+    { name = "pydantic", specifier = ">=2.14" },
     { name = "scipy", specifier = ">=1.11" },
 ]
 

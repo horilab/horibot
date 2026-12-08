@@ -35,7 +35,7 @@ pub use common::*;
 pub use report::*;
 
 /// API 판. 정의 파일의 `x-api-version`과 인사([`Hello`], [`Answer::Welcome`])에 실린다.
-pub const API_VERSION: &str = "0.25";
+pub const API_VERSION: &str = "0.26";
 
 /// 두 판이 같이 쓸 수 있는가: 앞자리가 같아야 한다. 앞자리가 0인 동안은 뒷자리를 올리며 바꾸므로(0046의 9)
 /// 뒷자리까지 같아야 한다. 판의 꼴이 틀리면 쓸 수 없다.
@@ -107,7 +107,8 @@ pub fn schema() -> serde_json::Value {
 }
 
 /// 버스 정의 파일 (JSON Schema 2020-12, 0050): 버스의 두 쪽 봉투와 그 안의 모든 타입. 판(`x-api-version`), 키 표
-/// (`x-bus-keys`), 임대와 셀 시계의 시간 값도 싣는다: Python 쪽(`horibot_bus.bus`)이 같은 값을 쓴다.
+/// (`x-bus-keys`), 임대와 셀 시계의 시간 값, 카메라와 캘리브레이션의 한계 값도 싣는다: Python 쪽(`horibot_bus.bus`)이
+/// 같은 값을 쓴다.
 pub fn bus_schema() -> serde_json::Value {
     let generator = SchemaSettings::draft2020_12()
         .with_transform(ConstDefault)
@@ -133,6 +134,18 @@ pub fn bus_schema() -> serde_json::Value {
     root.insert(
         "x-camera-max-frames".into(),
         bus::camera::CAMERA_MAX_FRAMES.into(),
+    );
+    root.insert(
+        "x-same-pose-deg".into(),
+        bus::calibration::SAME_POSE_DEG.into(),
+    );
+    root.insert(
+        "x-table-fix-max-tilt-deg".into(),
+        bus::calibration::TABLE_FIX_MAX_TILT_DEG.into(),
+    );
+    root.insert(
+        "x-table-fix-max-dz-mm".into(),
+        bus::calibration::TABLE_FIX_MAX_DZ_MM.into(),
     );
     root.to_value()
 }

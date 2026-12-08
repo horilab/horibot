@@ -11,6 +11,12 @@
     },
     {
       "$ref": "#/$defs/FromCameraModuleEnvelope"
+    },
+    {
+      "$ref": "#/$defs/ToCalibrationEnvelope"
+    },
+    {
+      "$ref": "#/$defs/FromCalibrationEnvelope"
     }
   ],
   "title": "BusMessage",
@@ -6304,9 +6310,1196 @@
         "reply_t"
       ],
       "description": "묻고 답한 것 (기록): 물음과 낸 답의 머리."
+    },
+    "ToCalibrationEnvelope": {
+      "type": "object",
+      "properties": {
+        "sender": {
+          "type": "string",
+          "description": "보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을\n쥔 쪽과 기록의 \"누가\"다. (`from`은 Python의 예약어라 쓰지 않는다)"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러\n보내기, 일어나기)은 번호가 있어야 받는다"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다"
+        },
+        "t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각"
+        }
+      },
+      "required": [
+        "sender",
+        "seq",
+        "t"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "find_target",
+              "default": "find_target"
+            },
+            "body": {
+              "$ref": "#/$defs/FindTarget"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "FindTargetMsg",
+          "description": "표적 찾기 (request, 묻고 답): 모듈이 카메라 모듈에 장 하나를 물어 표적의 모서리를 찾는다. 답은\n`calibration_reply`의 `target`이다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "observation",
+              "default": "observation"
+            },
+            "body": {
+              "$ref": "#/$defs/Observation"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "ObservationMsg",
+          "description": "관측 (`calibration/{camera}/observe`, 흘림): 응용이 도우미로 낸다. 기록기와 캘리브레이션 모듈이 받는다"
+        }
+      ],
+      "description": "봉투: 버스 메시지의 겉. 컨트롤러 API의 봉투([`crate::Envelope`])에 보낸 모듈의 이름을 더했다.",
+      "discriminator": {
+        "propertyName": "type"
+      }
+    },
+    "FindTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "description": "카메라 (`wrist`)"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TargetKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "표적 종류. 없으면 `board`다"
+        },
+        "stream": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "볼 흐름. 없으면 `color` (손-눈의 좌표)"
+        },
+        "after_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "이 버스 시각 [ms] 뒤에 찍힌 장. 없으면 묻는 때다"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExposureCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "노출 조건. 없으면 아무 장이다"
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "버티기 이름 (장 묻기에 그대로 싣는다)"
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "기다림 상한 [ms]. 없으면 장 묻기의 기본이다"
+        }
+      },
+      "required": [
+        "camera"
+      ],
+      "description": "표적 찾기."
+    },
+    "TargetKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "board",
+          "description": "가진 ChArUco 보드 (7 × 5칸, 칸 25 mm, 마커 18 mm, DICT_4X4_50): 그때그때 책상에 놓는다",
+          "default": "board"
+        }
+      ],
+      "description": "표적 종류."
+    },
+    "Observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "description": "카메라"
+        },
+        "frame": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "본 장의 번호 (카메라 모듈의 장 번호). 장 여럿을 합쳤으면 첫 장이다"
+        },
+        "captured_ms": {
+          "type": "number",
+          "format": "double",
+          "description": "찍은 때 [ms] (버스 시각)"
+        },
+        "q_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "그때의 관절 각 [°] (로봇 상태의 실제 각). 팔 꼴은 J3과 J5의 부호다"
+        },
+        "gripper_mm": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "그리퍼 열림 폭 [mm]. 그리퍼가 없으면 없다"
+        },
+        "values": {
+          "type": "string",
+          "description": "쓴 값 묶음의 지문"
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "버티기 이름"
+        },
+        "span": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "장면이 그대로인 구간의 번호: 같은 구간의 같은 물체는 같은 번호다"
+        },
+        "seen": {
+          "$ref": "#/$defs/Seen",
+          "description": "잰 것"
+        }
+      },
+      "required": [
+        "camera",
+        "captured_ms",
+        "q_deg",
+        "values",
+        "seen"
+      ],
+      "description": "관측: 카메라 좌표에서 잰 것과 그때의 팔."
+    },
+    "Seen": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "plane",
+              "default": "plane"
+            },
+            "plane": {
+              "type": "string",
+              "description": "평면 이름 (설치 설정, `table`)"
+            },
+            "normal": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "법선 (카메라 좌표의 단위 벡터, 평면에서 카메라 쪽)"
+            },
+            "distance_mm": {
+              "type": "number",
+              "format": "double",
+              "description": "카메라에서 평면까지의 거리 [mm]"
+            },
+            "points": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "맞춘 점의 수"
+            },
+            "tilt_deg": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "이 사진에서 고친 기울기 [°] (셀 x축, y축 성분, [`Baseline::tilt_deg`]와 같은 셈)"
+            },
+            "dz_mm": {
+              "type": "number",
+              "format": "double",
+              "description": "이 사진에서 고친 높이 [mm] ([`Baseline::dz_mm`]와 같은 셈)"
+            }
+          },
+          "required": [
+            "kind",
+            "plane",
+            "normal",
+            "distance_mm",
+            "points",
+            "tilt_deg",
+            "dz_mm"
+          ],
+          "title": "SeenPlane",
+          "description": "설치 설정의 평면(책상)"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "landmark",
+              "default": "landmark"
+            },
+            "object": {
+              "type": "string",
+              "description": "물체 종류 (`block`, `slot`)"
+            },
+            "number": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "구간 안의 물체 번호"
+            },
+            "pose": {
+              "$ref": "#/$defs/Pose",
+              "description": "카메라 좌표에서 본 물체 [mm]"
+            },
+            "confidence": {
+              "type": "number",
+              "format": "double",
+              "description": "믿음 (0 ~ 1)"
+            }
+          },
+          "required": [
+            "kind",
+            "object",
+            "number",
+            "pose",
+            "confidence"
+          ],
+          "description": "물체 하나를 카메라 좌표에서 본 자세",
+          "title": "SeenLandmark"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "motion",
+              "default": "motion"
+            },
+            "before": {
+              "$ref": "#/$defs/Landmark"
+            },
+            "after": {
+              "$ref": "#/$defs/Landmark"
+            },
+            "before_q_deg": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 6,
+              "maxItems": 6,
+              "description": "앞 사진의 관절 각 [°] (뒤 사진의 각은 [`Observation::q_deg`])"
+            },
+            "sent_mm": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "그 사이에 보낸 끝점의 옮김 [mm] (셀 좌표)"
+            }
+          },
+          "required": [
+            "kind",
+            "before",
+            "after",
+            "before_q_deg",
+            "sent_mm"
+          ],
+          "title": "SeenMotion",
+          "description": "앞뒤 사진의 같은 물체와 그 사이에 보낸 이동"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "contact",
+              "default": "contact"
+            },
+            "tip_mm": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "선 자리의 끝점 [mm] (셀 좌표, 로봇 모델)"
+            },
+            "surface": {
+              "type": "string",
+              "description": "닿은 면 (장면 물체의 이름과 면)"
+            }
+          },
+          "required": [
+            "kind",
+            "tip_mm",
+            "surface"
+          ],
+          "title": "SeenContact",
+          "description": "지킴이가 선 자리 (닿은 면)"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "target",
+              "default": "target"
+            },
+            "target": {
+              "$ref": "#/$defs/TargetKind"
+            },
+            "stream": {
+              "type": "string",
+              "description": "흐름"
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "description": "모서리 번호"
+            },
+            "pixels": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "description": "화소 [x, y] (사진 그대로)"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "stream",
+            "ids",
+            "pixels"
+          ],
+          "title": "SeenTarget",
+          "description": "표적의 모서리"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tool",
+              "default": "tool"
+            },
+            "stream": {
+              "type": "string",
+              "description": "흐름"
+            },
+            "fingers": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "description": "손가락 끝의 화소 [x, y] (사진 그대로, 왼쪽 손가락부터)"
+            }
+          },
+          "required": [
+            "kind",
+            "stream",
+            "fingers"
+          ],
+          "title": "SeenTool",
+          "description": "사진 속 손가락"
+        }
+      ],
+      "description": "잰 것 (`kind`로 가른다, 더하기만 한다).",
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "Landmark": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "object": {
+          "type": "string",
+          "description": "물체 종류 (`block`, `slot`)"
+        },
+        "number": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "구간 안의 물체 번호"
+        },
+        "pose": {
+          "$ref": "#/$defs/Pose",
+          "description": "카메라 좌표에서 본 물체 [mm]"
+        },
+        "confidence": {
+          "type": "number",
+          "format": "double",
+          "description": "믿음 (0 ~ 1)"
+        }
+      },
+      "required": [
+        "object",
+        "number",
+        "pose",
+        "confidence"
+      ],
+      "description": "물체 하나를 카메라 좌표에서 본 자세."
+    },
+    "FromCalibrationEnvelope": {
+      "type": "object",
+      "properties": {
+        "sender": {
+          "type": "string",
+          "description": "보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을\n쥔 쪽과 기록의 \"누가\"다. (`from`은 Python의 예약어라 쓰지 않는다)"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러\n보내기, 일어나기)은 번호가 있어야 받는다"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다"
+        },
+        "t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각"
+        }
+      },
+      "required": [
+        "sender",
+        "seq",
+        "t"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "calibration_info",
+              "default": "calibration_info"
+            },
+            "body": {
+              "$ref": "#/$defs/CalibrationInfo"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CalibrationInfoMsg",
+          "description": "모듈 정보 (info): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "camera_values",
+              "default": "camera_values"
+            },
+            "body": {
+              "$ref": "#/$defs/CameraValues"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CameraValuesMsg",
+          "description": "값 묶음 (`calibration/{camera}/values`): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "calibration_reply",
+              "default": "calibration_reply"
+            },
+            "body": {
+              "$ref": "#/$defs/CalibrationReply"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CalibrationReplyMsg",
+          "description": "물음의 답 (request): 봉투의 `id`가 물음의 번호다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "calibration_record",
+              "default": "calibration_record"
+            },
+            "body": {
+              "$ref": "#/$defs/CalibrationRecord"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CalibrationRecordMsg",
+          "description": "묻고 답한 것 (record): 기록기가 구독한다"
+        }
+      ],
+      "description": "봉투: 버스 메시지의 겉. 컨트롤러 API의 봉투([`crate::Envelope`])에 보낸 모듈의 이름을 더했다.",
+      "discriminator": {
+        "propertyName": "type"
+      }
+    },
+    "CalibrationInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/CalibrationState",
+          "description": "모듈이 하는 일"
+        },
+        "cameras": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CameraUse"
+          },
+          "description": "카메라마다 내는 묶음"
+        },
+        "robot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RobotPair"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "짝을 본 로봇 정보. 아직 받지 못했으면 없다"
+        },
+        "store": {
+          "type": "string",
+          "description": "보관함 (PC의 폴더)"
+        },
+        "api_version": {
+          "type": "string",
+          "description": "API 판"
+        },
+        "schema_hash": {
+          "type": "string",
+          "description": "버스 정의 파일의 지문 ([`super::RobotInfo::schema_hash`]와 같다)"
+        },
+        "module": {
+          "type": "string",
+          "description": "캘리브레이션 모듈 프로그램과 커밋"
+        }
+      },
+      "required": [
+        "state",
+        "cameras",
+        "store",
+        "api_version",
+        "schema_hash",
+        "module"
+      ],
+      "description": "모듈 정보."
+    },
+    "CalibrationState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "idle",
+          "description": "쉼: 묶음을 내고 물음에 답한다",
+          "default": "idle"
+        }
+      ],
+      "description": "모듈이 하는 일."
+    },
+    "CameraUse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "description": "셀 안의 자리 이름 (`wrist`, `cell`)"
+        },
+        "values": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "내는 묶음의 지문. 보관함에 그 카메라의 묶음이 없으면 없다"
+        },
+        "usable": {
+          "type": "boolean",
+          "description": "쓸 수 있다 ([`CameraValues::usable`])"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "쓸 수 없는 까닭"
+        }
+      },
+      "required": [
+        "camera",
+        "usable"
+      ],
+      "description": "카메라 하나에 내는 묶음."
+    },
+    "RobotPair": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "robot": {
+          "type": "string",
+          "description": "로봇 이름"
+        },
+        "backend": {
+          "$ref": "#/$defs/Backend",
+          "description": "실물인지 시뮬레이션인지"
+        },
+        "pair": {
+          "$ref": "#/$defs/ValuesPair",
+          "description": "그 컨트롤러의 지문"
+        }
+      },
+      "required": [
+        "robot",
+        "backend",
+        "pair"
+      ],
+      "description": "짝을 본 로봇 정보."
+    },
+    "ValuesPair": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "calibration_hash": {
+          "type": "string",
+          "description": "관절 각 보정의 지문 (보정을 껐으면 `none`)"
+        },
+        "kinematics_hash": {
+          "type": "string",
+          "description": "기구학 지문"
+        }
+      },
+      "required": [
+        "calibration_hash",
+        "kinematics_hash"
+      ],
+      "description": "짝: 컨트롤러 값의 지문 둘 (로봇 정보의 `calibration_hash`, `kinematics_hash`)."
+    },
+    "CameraValues": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "description": "셀 안의 자리 이름 (`wrist`, `cell`)"
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "묶음의 지문: 이 칸과 `usable`, `reason`을 뺀 내용의 JSON(키 차례, 빈칸 없이, UTF-8)의 SHA-256 앞 8자리"
+        },
+        "usable": {
+          "type": "boolean",
+          "description": "쓸 수 있다: 짝이 지금 로봇 정보와 같다"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "쓸 수 없는 까닭 (로봇 정보를 모른다, 짝이 다르다)"
+        },
+        "mount": {
+          "type": "string",
+          "description": "카메라가 붙은 틀: `robot/<로봇>/link5`나 `cell`"
+        },
+        "hand_eye": {
+          "$ref": "#/$defs/Pose",
+          "description": "손-눈: 붙은 틀에서 본 카메라 (컬러 흐름의 좌표, OpenCV 축: x 오른쪽, y 아래, z 앞) [mm]"
+        },
+        "hand_eye_std_mm": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "손-눈 자리의 불확실성 (표준 편차, 축마다) [mm]"
+        },
+        "hand_eye_std_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "손-눈 방향의 불확실성 (표준 편차, 축마다) [°]"
+        },
+        "lenses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModeLens"
+          },
+          "description": "렌즈 값 (모드와 흐름마다). 받는 쪽은 이 값을 쓴다"
+        },
+        "residuals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Residual"
+          },
+          "description": "남은 어긋남 표: 보기 자세마다, 책상 평면으로 고친 뒤 더할 책상 위 옮김과 돌림"
+        },
+        "baseline": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Baseline"
+          },
+          "description": "바탕 값: 이 묶음으로 사진마다 책상 평면으로 고친 양의 평소 값 (판마다 확인이 견준다)"
+        },
+        "pair": {
+          "$ref": "#/$defs/ValuesPair",
+          "description": "짝: 이 묶음을 푼 때 컨트롤러 값의 지문"
+        },
+        "source": {
+          "$ref": "#/$defs/ValuesSource",
+          "description": "출처"
+        }
+      },
+      "required": [
+        "camera",
+        "fingerprint",
+        "usable",
+        "mount",
+        "hand_eye",
+        "hand_eye_std_mm",
+        "hand_eye_std_deg",
+        "lenses",
+        "pair",
+        "source"
+      ],
+      "description": "값 묶음: 카메라 하나의 캘리브레이션 값."
+    },
+    "ModeLens": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "모드 (`1280x720@5+ir`)"
+        },
+        "stream": {
+          "type": "string",
+          "description": "흐름 (`color`, `depth`, `left`)"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "크기 [화소]"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lens": {
+          "$ref": "#/$defs/LensValues"
+        },
+        "factory": {
+          "type": "boolean",
+          "description": "카메라의 공장 값이다 (거짓이면 다시 푼 값)"
+        }
+      },
+      "required": [
+        "mode",
+        "stream",
+        "width",
+        "height",
+        "lens",
+        "factory"
+      ],
+      "description": "한 모드, 한 흐름의 렌즈 값."
+    },
+    "Residual": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pose": {
+          "type": "string",
+          "description": "보기 자세 이름"
+        },
+        "q_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "관절 각 [°]: 관절마다 [`SAME_POSE_DEG`] 안이면 같은 자세다"
+        },
+        "shift_mm": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "책상 위 옮김 [mm] (셀 x, y)"
+        },
+        "turn_deg": {
+          "type": "number",
+          "format": "double",
+          "description": "셀 원점 둘레의 돌림 [°] (셀 z축). 돌린 뒤 옮긴다"
+        }
+      },
+      "required": [
+        "pose",
+        "q_deg",
+        "shift_mm",
+        "turn_deg"
+      ],
+      "description": "남은 어긋남 표의 줄: 한 보기 자세."
+    },
+    "Baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pose": {
+          "type": "string",
+          "description": "보기 자세 이름"
+        },
+        "q_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "관절 각 [°]"
+        },
+        "tilt_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "고친 기울기 [°]: 책상 법선을 셀 +z로 보내는 가장 작은 돌림의 돌림 벡터 (셀 x축, y축 성분)"
+        },
+        "dz_mm": {
+          "type": "number",
+          "format": "double",
+          "description": "고친 높이 [mm]: 책상 평면에서 잰 카메라 높이 − 팔이 셈한 카메라 높이"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "가운데 값을 낸 사진 수"
+        }
+      },
+      "required": [
+        "pose",
+        "q_deg",
+        "tilt_deg",
+        "dz_mm",
+        "count"
+      ],
+      "description": "바탕 값의 줄: 한 보기 자세에서 책상 평면으로 고친 양의 가운데 값."
+    },
+    "ValuesSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "type": "string",
+          "description": "사람이 읽는 글: 어떻게 냈나, 풀이의 남은 오차, 확인 결과"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "낸 기록 (판 폴더 이름)"
+        },
+        "date": {
+          "type": "string",
+          "description": "낸 날 (`2026-12-04`)"
+        }
+      },
+      "required": [
+        "note",
+        "date"
+      ],
+      "description": "묶음의 출처."
+    },
+    "CalibrationReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReplyCode",
+          "description": "했다(`ok`), 값이 틀렸다(`bad_value`: 모르는 카메라, 흐름), 그 밖(`failed`: 장을 받지 못했다)"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "안 된 까닭 (사람이 읽는 글)"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TargetSeen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "표적 찾기: 본 장과 찾은 모서리 (장을 받았으면 모서리가 없어도 있다)"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "description": "물음의 답."
+    },
+    "TargetSeen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/TargetKind"
+        },
+        "camera": {
+          "type": "string",
+          "description": "카메라"
+        },
+        "frame": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "본 장 (카메라 모듈의 장 번호)"
+        },
+        "captured_ms": {
+          "type": "number",
+          "format": "double",
+          "description": "찍은 때 [ms] (버스 시각)"
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "모드 (`1280x720@5+ir`). 모르면 없다"
+        },
+        "stream": {
+          "type": "string",
+          "description": "흐름"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "크기 [화소]"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "description": "찾은 모서리 번호 (보드의 칸 모서리 번호, 0부터)"
+        },
+        "pixels": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "모서리의 화소 [x, y]: 사진 그대로다 (왜곡을 펴지 않았다)"
+        }
+      },
+      "required": [
+        "target",
+        "camera",
+        "frame",
+        "captured_ms",
+        "stream",
+        "width",
+        "height",
+        "ids",
+        "pixels"
+      ],
+      "description": "장 하나에서 찾은 표적."
+    },
+    "CalibrationRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "물은 키"
+        },
+        "request": {
+          "$ref": "#/$defs/ToCalibrationEnvelope",
+          "description": "물은 것"
+        },
+        "reply": {
+          "$ref": "#/$defs/CalibrationReply",
+          "description": "답"
+        },
+        "reply_t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "답한 때 [ms] (버스 시각)"
+        }
+      },
+      "required": [
+        "key",
+        "request",
+        "reply",
+        "reply_t"
+      ],
+      "description": "묻고 답한 것 (기록)."
     }
   },
-  "x-api-version": "0.25",
+  "x-api-version": "0.26",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",
@@ -6327,12 +7520,20 @@
     "camera_control": "camera/{camera}/control",
     "camera_preview": "camera/{camera}/preview",
     "camera_video": "camera/{camera}/video",
-    "camera_record": "camera/{camera}/record"
+    "camera_record": "camera/{camera}/record",
+    "calibration_info": "calibration/info",
+    "calibration_values": "calibration/{camera}/values",
+    "calibration_observe": "calibration/{camera}/observe",
+    "calibration_request": "calibration/request",
+    "calibration_record": "calibration/record"
   },
   "x-lease-period-ms": 200,
   "x-lease-timeout-ms": 1000,
   "x-clock-period-ms": 10,
   "x-camera-health-period-ms": 1000,
   "x-camera-buffer-ms": 2000,
-  "x-camera-max-frames": 10
+  "x-camera-max-frames": 10,
+  "x-same-pose-deg": 1.0,
+  "x-table-fix-max-tilt-deg": 3.5,
+  "x-table-fix-max-dz-mm": 12.0
 }

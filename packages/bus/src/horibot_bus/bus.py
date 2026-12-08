@@ -2230,6 +2230,381 @@ class CameraReply(BaseModel):
     """
 
 
+class TargetKind(StrEnum):
+    """
+    표적 종류.
+    """
+
+    board = "board"
+    """
+    가진 ChArUco 보드 (7 × 5칸, 칸 25 mm, 마커 18 mm, DICT_4X4_50): 그때그때 책상에 놓는다
+    """
+
+
+class SeenPlane(BaseModel):
+    """
+    설치 설정의 평면(책상)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["plane"] = "plane"
+    plane: str
+    """
+    평면 이름 (설치 설정, `table`)
+    """
+    normal: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    법선 (카메라 좌표의 단위 벡터, 평면에서 카메라 쪽)
+    """
+    distance_mm: float
+    """
+    카메라에서 평면까지의 거리 [mm]
+    """
+    points: Annotated[int, Field(ge=0)]
+    """
+    맞춘 점의 수
+    """
+    tilt_deg: Annotated[list[float], Field(max_length=2, min_length=2)]
+    """
+    이 사진에서 고친 기울기 [°] (셀 x축, y축 성분, [`Baseline::tilt_deg`]와 같은 셈)
+    """
+    dz_mm: float
+    """
+    이 사진에서 고친 높이 [mm] ([`Baseline::dz_mm`]와 같은 셈)
+    """
+
+
+class SeenLandmark(BaseModel):
+    """
+    물체 하나를 카메라 좌표에서 본 자세
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["landmark"] = "landmark"
+    object: str
+    """
+    물체 종류 (`block`, `slot`)
+    """
+    number: Annotated[int, Field(ge=0)]
+    """
+    구간 안의 물체 번호
+    """
+    pose: Pose
+    """
+    카메라 좌표에서 본 물체 [mm]
+    """
+    confidence: float
+    """
+    믿음 (0 ~ 1)
+    """
+
+
+class SeenContact(BaseModel):
+    """
+    지킴이가 선 자리 (닿은 면)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["contact"] = "contact"
+    tip_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    선 자리의 끝점 [mm] (셀 좌표, 로봇 모델)
+    """
+    surface: str
+    """
+    닿은 면 (장면 물체의 이름과 면)
+    """
+
+
+type Id = Annotated[int, Field(ge=0)]
+
+
+type Pixel = Annotated[list[float], Field(max_length=2, min_length=2)]
+
+
+class SeenTarget(BaseModel):
+    """
+    표적의 모서리
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["target"] = "target"
+    target: TargetKind
+    stream: str
+    """
+    흐름
+    """
+    ids: list[Id]
+    """
+    모서리 번호
+    """
+    pixels: list[Pixel]
+    """
+    화소 [x, y] (사진 그대로)
+    """
+
+
+type Finger = Annotated[list[float], Field(max_length=2, min_length=2)]
+
+
+class SeenTool(BaseModel):
+    """
+    사진 속 손가락
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["tool"] = "tool"
+    stream: str
+    """
+    흐름
+    """
+    fingers: list[Finger]
+    """
+    손가락 끝의 화소 [x, y] (사진 그대로, 왼쪽 손가락부터)
+    """
+
+
+class Landmark(BaseModel):
+    """
+    물체 하나를 카메라 좌표에서 본 자세.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    object: str
+    """
+    물체 종류 (`block`, `slot`)
+    """
+    number: Annotated[int, Field(ge=0)]
+    """
+    구간 안의 물체 번호
+    """
+    pose: Pose
+    """
+    카메라 좌표에서 본 물체 [mm]
+    """
+    confidence: float
+    """
+    믿음 (0 ~ 1)
+    """
+
+
+class CalibrationState(StrEnum):
+    """
+    모듈이 하는 일.
+    """
+
+    idle = "idle"
+    """
+    쉼: 묶음을 내고 물음에 답한다
+    """
+
+
+class CameraUse(BaseModel):
+    """
+    카메라 하나에 내는 묶음.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    camera: str
+    """
+    셀 안의 자리 이름 (`wrist`, `cell`)
+    """
+    values: str | None = None
+    """
+    내는 묶음의 지문. 보관함에 그 카메라의 묶음이 없으면 없다
+    """
+    usable: bool
+    """
+    쓸 수 있다 ([`CameraValues::usable`])
+    """
+    reason: str | None = None
+    """
+    쓸 수 없는 까닭
+    """
+
+
+class ValuesPair(BaseModel):
+    """
+    짝: 컨트롤러 값의 지문 둘 (로봇 정보의 `calibration_hash`, `kinematics_hash`).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    calibration_hash: str
+    """
+    관절 각 보정의 지문 (보정을 껐으면 `none`)
+    """
+    kinematics_hash: str
+    """
+    기구학 지문
+    """
+
+
+class ModeLens(BaseModel):
+    """
+    한 모드, 한 흐름의 렌즈 값.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mode: str
+    """
+    모드 (`1280x720@5+ir`)
+    """
+    stream: str
+    """
+    흐름 (`color`, `depth`, `left`)
+    """
+    width: Annotated[int, Field(ge=0)]
+    """
+    크기 [화소]
+    """
+    height: Annotated[int, Field(ge=0)]
+    lens: LensValues
+    factory: bool
+    """
+    카메라의 공장 값이다 (거짓이면 다시 푼 값)
+    """
+
+
+class Residual(BaseModel):
+    """
+    남은 어긋남 표의 줄: 한 보기 자세.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    pose: str
+    """
+    보기 자세 이름
+    """
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    관절 각 [°]: 관절마다 [`SAME_POSE_DEG`] 안이면 같은 자세다
+    """
+    shift_mm: Annotated[list[float], Field(max_length=2, min_length=2)]
+    """
+    책상 위 옮김 [mm] (셀 x, y)
+    """
+    turn_deg: float
+    """
+    셀 원점 둘레의 돌림 [°] (셀 z축). 돌린 뒤 옮긴다
+    """
+
+
+class Baseline(BaseModel):
+    """
+    바탕 값의 줄: 한 보기 자세에서 책상 평면으로 고친 양의 가운데 값.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    pose: str
+    """
+    보기 자세 이름
+    """
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    관절 각 [°]
+    """
+    tilt_deg: Annotated[list[float], Field(max_length=2, min_length=2)]
+    """
+    고친 기울기 [°]: 책상 법선을 셀 +z로 보내는 가장 작은 돌림의 돌림 벡터 (셀 x축, y축 성분)
+    """
+    dz_mm: float
+    """
+    고친 높이 [mm]: 책상 평면에서 잰 카메라 높이 − 팔이 셈한 카메라 높이
+    """
+    count: Annotated[int, Field(ge=0)]
+    """
+    가운데 값을 낸 사진 수
+    """
+
+
+class ValuesSource(BaseModel):
+    """
+    묶음의 출처.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    note: str
+    """
+    사람이 읽는 글: 어떻게 냈나, 풀이의 남은 오차, 확인 결과
+    """
+    records: list[str] | None = None
+    """
+    낸 기록 (판 폴더 이름)
+    """
+    date: str
+    """
+    낸 날 (`2026-12-04`)
+    """
+
+
+class TargetSeen(BaseModel):
+    """
+    장 하나에서 찾은 표적.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    target: TargetKind
+    camera: str
+    """
+    카메라
+    """
+    frame: Annotated[int, Field(ge=0)]
+    """
+    본 장 (카메라 모듈의 장 번호)
+    """
+    captured_ms: float
+    """
+    찍은 때 [ms] (버스 시각)
+    """
+    mode: str | None = None
+    """
+    모드 (`1280x720@5+ir`). 모르면 없다
+    """
+    stream: str
+    """
+    흐름
+    """
+    width: Annotated[int, Field(ge=0)]
+    """
+    크기 [화소]
+    """
+    height: Annotated[int, Field(ge=0)]
+    ids: list[Id]
+    """
+    찾은 모서리 번호 (보드의 칸 모서리 번호, 0부터)
+    """
+    pixels: list[Pixel]
+    """
+    모서리의 화소 [x, y]: 사진 그대로다 (왜곡을 펴지 않았다)
+    """
+
+
 class TakeControlMsg(BaseModel):
     """
     조종권 받기 (request): 임대를 연다. 받으면 임대 신호를 보낸다. 사람 쪽이 쥐었거나 다른 모듈이 임대 중이면 받지
@@ -3594,6 +3969,171 @@ class CameraHealth(BaseModel):
     """
 
 
+class FindTarget(BaseModel):
+    """
+    표적 찾기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    camera: str
+    """
+    카메라 (`wrist`)
+    """
+    target: TargetKind | None = None
+    """
+    표적 종류. 없으면 `board`다
+    """
+    stream: str | None = None
+    """
+    볼 흐름. 없으면 `color` (손-눈의 좌표)
+    """
+    after_ms: float | None = None
+    """
+    이 버스 시각 [ms] 뒤에 찍힌 장. 없으면 묻는 때다
+    """
+    exposure: ExposureAny | ExposureSettled | ExposureValue | None = None
+    """
+    노출 조건. 없으면 아무 장이다
+    """
+    tag: str | None = None
+    """
+    버티기 이름 (장 묻기에 그대로 싣는다)
+    """
+    timeout_ms: Annotated[int | None, Field(ge=0)] = None
+    """
+    기다림 상한 [ms]. 없으면 장 묻기의 기본이다
+    """
+
+
+class SeenMotion(BaseModel):
+    """
+    앞뒤 사진의 같은 물체와 그 사이에 보낸 이동
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["motion"] = "motion"
+    before: Landmark
+    after: Landmark
+    before_q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    앞 사진의 관절 각 [°] (뒤 사진의 각은 [`Observation::q_deg`])
+    """
+    sent_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    그 사이에 보낸 끝점의 옮김 [mm] (셀 좌표)
+    """
+
+
+class RobotPair(BaseModel):
+    """
+    짝을 본 로봇 정보.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    robot: str
+    """
+    로봇 이름
+    """
+    backend: Backend
+    """
+    실물인지 시뮬레이션인지
+    """
+    pair: ValuesPair
+    """
+    그 컨트롤러의 지문
+    """
+
+
+class CameraValues(BaseModel):
+    """
+    값 묶음: 카메라 하나의 캘리브레이션 값.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    camera: str
+    """
+    셀 안의 자리 이름 (`wrist`, `cell`)
+    """
+    fingerprint: str
+    """
+    묶음의 지문: 이 칸과 `usable`, `reason`을 뺀 내용의 JSON(키 차례, 빈칸 없이, UTF-8)의 SHA-256 앞 8자리
+    """
+    usable: bool
+    """
+    쓸 수 있다: 짝이 지금 로봇 정보와 같다
+    """
+    reason: str | None = None
+    """
+    쓸 수 없는 까닭 (로봇 정보를 모른다, 짝이 다르다)
+    """
+    mount: str
+    """
+    카메라가 붙은 틀: `robot/<로봇>/link5`나 `cell`
+    """
+    hand_eye: Pose
+    """
+    손-눈: 붙은 틀에서 본 카메라 (컬러 흐름의 좌표, OpenCV 축: x 오른쪽, y 아래, z 앞) [mm]
+    """
+    hand_eye_std_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    손-눈 자리의 불확실성 (표준 편차, 축마다) [mm]
+    """
+    hand_eye_std_deg: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    손-눈 방향의 불확실성 (표준 편차, 축마다) [°]
+    """
+    lenses: list[ModeLens]
+    """
+    렌즈 값 (모드와 흐름마다). 받는 쪽은 이 값을 쓴다
+    """
+    residuals: list[Residual] | None = None
+    """
+    남은 어긋남 표: 보기 자세마다, 책상 평면으로 고친 뒤 더할 책상 위 옮김과 돌림
+    """
+    baseline: list[Baseline] | None = None
+    """
+    바탕 값: 이 묶음으로 사진마다 책상 평면으로 고친 양의 평소 값 (판마다 확인이 견준다)
+    """
+    pair: ValuesPair
+    """
+    짝: 이 묶음을 푼 때 컨트롤러 값의 지문
+    """
+    source: ValuesSource
+    """
+    출처
+    """
+
+
+class CalibrationReply(BaseModel):
+    """
+    물음의 답.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: ReplyCode
+    """
+    했다(`ok`), 값이 틀렸다(`bad_value`: 모르는 카메라, 흐름), 그 밖(`failed`: 장을 받지 못했다)
+    """
+    detail: str | None = None
+    """
+    안 된 까닭 (사람이 읽는 글)
+    """
+    target: TargetSeen | None = None
+    """
+    표적 찾기: 본 장과 찾은 모서리 (장을 받았으면 모서리가 없어도 있다)
+    """
+
+
 class PathMsg(BaseModel):
     """
     길 찾기와 길 보기 (request): 움직이지 않는다. 조종권 없이 묻는다
@@ -4212,6 +4752,175 @@ class CameraRecord(BaseModel):
     """
 
 
+class FindTargetMsg(BaseModel):
+    """
+    표적 찾기 (request, 묻고 답): 모듈이 카메라 모듈에 장 하나를 물어 표적의 모서리를 찾는다. 답은
+    `calibration_reply`의 `target`이다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["find_target"] = "find_target"
+    body: FindTarget
+
+
+class Observation(BaseModel):
+    """
+    관측: 카메라 좌표에서 잰 것과 그때의 팔.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    camera: str
+    """
+    카메라
+    """
+    frame: Annotated[int | None, Field(ge=0)] = None
+    """
+    본 장의 번호 (카메라 모듈의 장 번호). 장 여럿을 합쳤으면 첫 장이다
+    """
+    captured_ms: float
+    """
+    찍은 때 [ms] (버스 시각)
+    """
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    그때의 관절 각 [°] (로봇 상태의 실제 각). 팔 꼴은 J3과 J5의 부호다
+    """
+    gripper_mm: float | None = None
+    """
+    그리퍼 열림 폭 [mm]. 그리퍼가 없으면 없다
+    """
+    values: str
+    """
+    쓴 값 묶음의 지문
+    """
+    tag: str | None = None
+    """
+    버티기 이름
+    """
+    span: Annotated[int | None, Field(ge=0)] = None
+    """
+    장면이 그대로인 구간의 번호: 같은 구간의 같은 물체는 같은 번호다
+    """
+    seen: Annotated[
+        SeenPlane | SeenLandmark | SeenMotion | SeenContact | SeenTarget | SeenTool,
+        Field(discriminator="kind"),
+    ]
+    """
+    잰 것
+    """
+
+
+class CameraValuesMsg(BaseModel):
+    """
+    값 묶음 (`calibration/{camera}/values`): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["camera_values"] = "camera_values"
+    body: CameraValues
+
+
+class CalibrationReplyMsg(BaseModel):
+    """
+    물음의 답 (request): 봉투의 `id`가 물음의 번호다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["calibration_reply"] = "calibration_reply"
+    body: CalibrationReply
+
+
+class CalibrationInfo(BaseModel):
+    """
+    모듈 정보.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    state: CalibrationState
+    """
+    모듈이 하는 일
+    """
+    cameras: list[CameraUse]
+    """
+    카메라마다 내는 묶음
+    """
+    robot: RobotPair | None = None
+    """
+    짝을 본 로봇 정보. 아직 받지 못했으면 없다
+    """
+    store: str
+    """
+    보관함 (PC의 폴더)
+    """
+    api_version: str
+    """
+    API 판
+    """
+    schema_hash: str
+    """
+    버스 정의 파일의 지문 ([`super::RobotInfo::schema_hash`]와 같다)
+    """
+    module: str
+    """
+    캘리브레이션 모듈 프로그램과 커밋
+    """
+
+
 class SceneAddMsg(BaseModel):
     """
     장면에 물체를 넣는다 (cell/scene). 같은 이름이 있으면 바꾼다
@@ -4475,6 +5184,86 @@ class CameraRecordMsg(BaseModel):
     body: CameraRecord
 
 
+class ObservationMsg(BaseModel):
+    """
+    관측 (`calibration/{camera}/observe`, 흘림): 응용이 도우미로 낸다. 기록기와 캘리브레이션 모듈이 받는다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["observation"] = "observation"
+    body: Observation
+
+
+class CalibrationInfoMsg(BaseModel):
+    """
+    모듈 정보 (info): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["calibration_info"] = "calibration_info"
+    body: CalibrationInfo
+
+
+class CalibrationRecord(BaseModel):
+    """
+    묻고 답한 것 (기록).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str
+    """
+    물은 키
+    """
+    request: Annotated[FindTargetMsg | ObservationMsg, Field(discriminator="type")]
+    """
+    물은 것
+    """
+    reply: CalibrationReply
+    """
+    답
+    """
+    reply_t: Annotated[int, Field(ge=0)]
+    """
+    답한 때 [ms] (버스 시각)
+    """
+
+
 class MoveMsg(BaseModel):
     """
     이동 (request): 장면을 본 뒤 컨트롤러 줄에 세운다. 답의 결과는 계획한 길이고, 끝은 이벤트다
@@ -4676,6 +5465,33 @@ class Record(BaseModel):
     """
 
 
+class CalibrationRecordMsg(BaseModel):
+    """
+    묻고 답한 것 (record): 기록기가 구독한다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["calibration_record"] = "calibration_record"
+    body: CalibrationRecord
+
+
 class RecordMsg(BaseModel):
     """
     묻고 답한 것 (record)
@@ -4744,7 +5560,13 @@ type BusMessage = Annotated[
     | PlaneMsg
     | PictureMsg
     | CameraReplyMsg
-    | CameraRecordMsg,
+    | CameraRecordMsg
+    | FindTargetMsg
+    | ObservationMsg
+    | CalibrationInfoMsg
+    | CameraValuesMsg
+    | CalibrationReplyMsg
+    | CalibrationRecordMsg,
     Field(discriminator="type", title="BusMessage"),
 ]
 """
@@ -4752,9 +5574,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.25"
+API_VERSION = "0.26"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "1378431c"
+SCHEMA_HASH = "baf523e7"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",
@@ -4777,6 +5599,11 @@ KEYS: dict[str, str] = {
     "camera_preview": "camera/{camera}/preview",
     "camera_video": "camera/{camera}/video",
     "camera_record": "camera/{camera}/record",
+    "calibration_info": "calibration/info",
+    "calibration_values": "calibration/{camera}/values",
+    "calibration_observe": "calibration/{camera}/observe",
+    "calibration_request": "calibration/request",
+    "calibration_record": "calibration/record",
 }
 """버스 키의 꼴: {robot}에 로봇 이름, {camera}에 카메라 이름을 넣는다 (crates/api의 bus::keys)"""
 LEASE_PERIOD_MS = 200
@@ -4791,3 +5618,9 @@ CAMERA_BUFFER_MS = 2000
 """카메라 모듈이 들고 있는 최근 장의 길이 [ms]"""
 CAMERA_MAX_FRAMES = 10
 """한 번에 묻는 장 수의 상한"""
+SAME_POSE_DEG = 1.0
+"""같은 보기 자세: 관절마다 이 각 [°] 안 (남은 어긋남 표와 바탕 값을 고를 때)"""
+TABLE_FIX_MAX_TILT_DEG = 3.5
+"""사진마다 책상 평면으로 고친 기울기의 한계 [°]"""
+TABLE_FIX_MAX_DZ_MM = 12.0
+"""사진마다 책상 평면으로 고친 높이의 한계 [mm]"""

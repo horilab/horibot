@@ -110,6 +110,12 @@ def _bus_constants(schema_text: str) -> str:
         '"""카메라 모듈이 들고 있는 최근 장의 길이 [ms]"""\n'
         f"CAMERA_MAX_FRAMES = {schema['x-camera-max-frames']}\n"
         '"""한 번에 묻는 장 수의 상한"""\n'
+        f"SAME_POSE_DEG = {schema['x-same-pose-deg']}\n"
+        '"""같은 보기 자세: 관절마다 이 각 [°] 안 (남은 어긋남 표와 바탕 값을 고를 때)"""\n'
+        f"TABLE_FIX_MAX_TILT_DEG = {schema['x-table-fix-max-tilt-deg']}\n"
+        '"""사진마다 책상 평면으로 고친 기울기의 한계 [°]"""\n'
+        f"TABLE_FIX_MAX_DZ_MM = {schema['x-table-fix-max-dz-mm']}\n"
+        '"""사진마다 책상 평면으로 고친 높이의 한계 [mm]"""\n'
     )
 
 

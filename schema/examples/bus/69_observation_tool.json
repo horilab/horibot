@@ -1,0 +1,20 @@
+{
+  "sender": "jenga-skills",
+  "seq": 7,
+  "t": 1796723830500,
+  "type": "observation",
+  "body": {
+    "camera": "wrist",
+    "frame": 1402,
+    "captured_ms": 1796723830286.0,
+    "q_deg": [-25.0, -20.0, 145.0, 300.0, -110.0, 30.0],
+    "gripper_mm": 25.0,
+    "values": "5f3c2a10",
+    "tag": "s5-fingers-30-25",
+    "seen": {
+      "kind": "tool",
+      "stream": "color",
+      "fingers": [[540.2, 690.1], [760.8, 688.4]]
+    }
+  }
+}

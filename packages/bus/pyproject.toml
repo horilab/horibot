@@ -7,6 +7,8 @@ requires-python = ">=3.12,<3.15"
 dependencies = [
     # 버스 (0046의 7): 로봇 모듈(Rust zenoh)과 jenga와 같은 판
     "eclipse-zenoh==1.10.2",
+    # 캘리브레이션 도우미(calibration.py)의 자세 셈
+    "numpy>=1.26",
     "pydantic>=2.14",
 ]
 

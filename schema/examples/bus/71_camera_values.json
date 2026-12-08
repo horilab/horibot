@@ -1,0 +1,61 @@
+{
+  "sender": "calibration-module",
+  "seq": 1,
+  "t": 1796723800001,
+  "type": "camera_values",
+  "body": {
+    "camera": "wrist",
+    "fingerprint": "5f3c2a10",
+    "usable": true,
+    "mount": "robot/horibot/link5",
+    "hand_eye": {
+      "xyz_mm": [67.305, 40.113, 72.037],
+      "quat_xyzw": [-0.5476, -0.4422, -0.5531, 0.4469]
+    },
+    "hand_eye_std_mm": [0.755, 0.681, 0.770],
+    "hand_eye_std_deg": [0.113, 0.402, 0.102],
+    "lenses": [
+      {
+        "mode": "1280x720@5+ir",
+        "stream": "color",
+        "width": 1280,
+        "height": 720,
+        "lens": {
+          "fx": 649.746826171875,
+          "fy": 648.0999755859375,
+          "cx": 632.6710815429688,
+          "cy": 359.59503173828125,
+          "model": "distortion.inverse_brown_conrady",
+          "coeffs": [-0.0525160, 0.0595769, -0.0002461, 0.0005454, -0.0198236]
+        },
+        "factory": true
+      }
+    ],
+    "residuals": [
+      {
+        "pose": "pick-4",
+        "q_deg": [-29.883, 17.032, 116.068, 327.217, -123.643, 0.088],
+        "shift_mm": [-11.45, 1.96],
+        "turn_deg": -0.344
+      }
+    ],
+    "baseline": [
+      {
+        "pose": "pick-4",
+        "q_deg": [-29.883, 17.032, 116.068, 327.217, -123.643, 0.088],
+        "tilt_deg": [0.412, -1.018],
+        "dz_mm": -6.73,
+        "count": 5
+      }
+    ],
+    "pair": {
+      "calibration_hash": "72b4e792",
+      "kinematics_hash": "24275a87"
+    },
+    "source": {
+      "note": "손-눈은 셋째·넷째 판 사진 284장의 풀이 (0049)",
+      "records": ["2026-12-03_222735_run-hori1", "2026-12-04_010149_run-hori1"],
+      "date": "2026-12-04"
+    }
+  }
+}

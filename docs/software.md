@@ -95,7 +95,7 @@
 
 - 컨트롤러는 컨트롤러 파이에서 돈다. 그래서 PC가 꺼져 있어도 폰·게임패드로 로봇을 쓸 수 있고, PC 부하가 실행 루프에 닿지 않는다 ([0025](decisions/0025-controller-on-pi.md)). 파이는 로봇을 쓸 때만 켜고, 안 쓸 때는 멀티탭까지 끈다 ([0026](decisions/0026-pi-runtime-deploy-records.md)). 서보와 카메라는 USB 컨트롤러를 나누려고 다른 파이에 꽂는다. 파이는 라즈베리파이 4B다.
 - 개발할 때는 어댑터를 PC에 꽂고(5 m USB 2) 같은 컨트롤러를 PC에서 돌려도 된다. 맨 서보 확인이 그렇다.
-- 카메라 파이는 D405 영상을 압축 없이 PC로 보내는 일만 하고([0039](decisions/0039-camera-stream.md)), 켜지면 자동으로 실행된다. PC에서는 카메라 모듈이 한 번 받아 최근 2초를 들고, 받는 쪽이 버스(Zenoh)로 장을 묻는다 ([0053](decisions/0053-camera-module.md)). D405는 얇은 선이라 USB 2로 잡힌다 ([0031](decisions/0031-wiring.md#d405-선)).
+- 카메라 파이는 D405 영상을 압축 없이 PC로 보내는 일만 하고([0039](decisions/0039-camera-stream.md)), 켜지면 자동으로 실행된다. PC에서는 카메라 모듈이 한 번 받아 최근 2초를 들고, 받는 쪽이 버스(Zenoh)로 장을 묻는다 ([0053](decisions/0053-camera-module.md)). 손-눈과 렌즈 값은 카메라 캘리브레이션 모듈이 카메라마다 값 묶음으로 갖고 버스로 내며, 찍은 때의 카메라 자리는 받는 쪽이 로봇 상태의 링크 자세와 그 묶음으로 셈한다 ([0054](decisions/0054-camera-calibration-in-operation.md)). D405는 얇은 선이라 USB 2로 잡힌다 ([0031](decisions/0031-wiring.md#d405-선)).
 - 펜던트: 안드로이드 폰과 PC 브라우저가 컨트롤러의 웹 화면에 들어간다 (집 랜에서는 바로, 밖에서는 NAS의 로그인 출입구를 거쳐). 주된 조작 기기이고, 게임패드는 컨트롤러 파이에 꽂는 보조다 ([0023](decisions/0023-robot-controller.md), [0048](decisions/0048-pendant-screen.md)).
 - 경로 계획(IK, 궤적, 조그)은 처음부터 컨트롤러 안에 있다 ([0033](decisions/0033-planning-and-simulation.md)).
 

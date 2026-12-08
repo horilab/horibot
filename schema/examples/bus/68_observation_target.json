@@ -1,0 +1,22 @@
+{
+  "sender": "jenga-perception",
+  "seq": 23,
+  "t": 1796723803020,
+  "type": "observation",
+  "body": {
+    "camera": "wrist",
+    "frame": 1210,
+    "captured_ms": 1796723803486.1,
+    "q_deg": [-20.1, -15.0, 140.2, 300.0, -115.3, 0.1],
+    "values": "5f3c2a10",
+    "tag": "s1-board",
+    "span": 1,
+    "seen": {
+      "kind": "target",
+      "target": "board",
+      "stream": "color",
+      "ids": [0, 1, 2],
+      "pixels": [[612.4, 300.2], [640.1, 301.0], [667.9, 301.8]]
+    }
+  }
+}

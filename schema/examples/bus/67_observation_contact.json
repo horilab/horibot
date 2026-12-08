@@ -1,0 +1,20 @@
+{
+  "sender": "jenga-skills",
+  "seq": 6,
+  "t": 1796723820500,
+  "type": "observation",
+  "body": {
+    "camera": "wrist",
+    "captured_ms": 1796723820480.0,
+    "q_deg": [-40.2, -10.3, 120.4, 300.2, -110.0, 0.1],
+    "gripper_mm": 0.0,
+    "values": "5f3c2a10",
+    "tag": "s2-top-03",
+    "span": 2,
+    "seen": {
+      "kind": "contact",
+      "tip_mm": [180.2, -175.4, 92.6],
+      "surface": "tower/top"
+    }
+  }
+}
