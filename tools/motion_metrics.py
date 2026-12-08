@@ -1,10 +1,12 @@
 """판 하나의 이동 전부에서 느림, 끌려감, 섰다 뛰기, 넘침, 이어진 차와 부하, 길에서 벗어난 양을 낸다
 (docs/decisions/0032-run-loop.md의 이동 한계와 확인 판).
 
-    uv run tools/motion_metrics.py <서비스 기록 폴더나 MCAP 파일> [--limits <JSON>] [--json <파일>]
+    uv run tools/motion_metrics.py <서비스 기록 폴더나 MCAP 파일, 또는 실행 기록 폴더> [--limits <JSON>] [--json <파일>]
 
 컨트롤러 서비스 기록(0047의 6)의 관절 값(목표 `target`, 읽은 위치 `position`, 부하 `load`, 100 Hz)과 이동 구간
-(`/segments`의 `move`. 빠르기 몫이 있으면 관절 이동, 없으면 직선 이동)을 읽는다. run_metrics.py가 관절 하나만
+(`/segments`의 `move`. 빠르기 몫이 있으면 관절 이동, 없으면 직선 이동)을 읽는다. 순서 파일을 실행 명령으로 돌린
+기록(records/run/<기록>/의 samples.csv, 이동 확인 판)도 읽는다: 이동 구간은 단계 이름(`<번호>-move`, `-line`)이 이어진
+박자다. run_metrics.py가 관절 하나만
 움직인 이동의 떨림과 처짐을 보는 것과 달리, 여러 관절이 같이 가는 이동을 모두 본다. numpy를 써서 PC의 uv
 환경에서 돈다. 한 칸은 서보 값 1(0.088°)이다.
 
@@ -30,9 +32,11 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import csv
 import json
 import math
 import sys
+import tomllib
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +45,7 @@ from typing import Any
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from run_metrics import STEP_DEG, mcap_files, read_service_files
+from run_metrics import STEP_DEG, mcap_files, read_service_files, segments
 
 TICK_S = 0.01  # 서비스 기록의 박자
 SPEED_TICKS = 10  # 목표 속도를 재는 폭 (박자)
@@ -87,7 +91,9 @@ class Move:
 def load_log(path: Path) -> Log:
     files = mcap_files(path)
     if not files:
-        raise SystemExit(f"{path}에 서비스 기록(MCAP)이 없다")
+        if (path / "samples.csv").is_file():
+            return load_run_log(path)
+        raise SystemExit(f"{path}에 서비스 기록(MCAP)도 실행 기록(samples.csv)도 없다")
     _, joints, spans = read_service_files(files)
     rows = sorted((j for j in joints if j.get("mode") is not None), key=lambda j: j["t"])
     return Log(
@@ -96,6 +102,49 @@ def load_log(path: Path) -> Log:
         target=np.array([j["target"][:6] for j in rows], dtype=float),
         load=np.abs(np.array([j["load"][:6] for j in rows], dtype=float)) / 10,
         moves=sorted((s for s in spans if s.get("kind") == "move"), key=lambda s: s["start"]),
+    )
+
+
+def load_run_log(folder: Path) -> Log:
+    """실행 명령의 기록 (records/run/<기록>/의 samples.csv와 meta.json, 확인 판처럼 순서 파일로 돈 것): 박자마다 관절
+    값이고, 이동 구간은 단계 이름(`<번호>-move`, `<번호>-line`)이 이어진 박자다. 관절 이동의 빠르기 몫은 순서의 그
+    단계에 있으면 그것, 없으면 순서 전체의 몫이다."""
+    meta: dict[str, Any] = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    script = tomllib.loads(meta.get("script", ""))
+    steps: list[dict[str, Any]] = list(script.get("steps", []))
+    default_speed = float(script.get("speed_percent", 100.0))
+    with (folder / "samples.csv").open(encoding="utf-8", newline="") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        rows = list(reader)
+    column = {name: k for k, name in enumerate(header)}
+
+    def joint_columns(suffix: str) -> np.ndarray:
+        ks = [column[f"j{n}_{suffix}"] for n in range(1, 7)]
+        return np.array([[float(row[k]) for k in ks] for row in rows], dtype=float)
+
+    t = np.array([float(row[column["t_s"]]) for row in rows], dtype=float)
+    labels = [row[column["step"]] for row in rows]
+    moves: list[dict[str, Any]] = []
+    for segment in segments(labels):
+        if segment.number is None or segment.kind not in ("move", "line"):
+            continue
+        step = steps[segment.number - 1] if 0 < segment.number <= len(steps) else {}
+        speed = step.get("speed_percent", default_speed) if segment.kind == "move" else None
+        moves.append(
+            {
+                "kind": "move",
+                "start": float(t[segment.start]),
+                "end": float(t[segment.end - 1]),
+                "speed_percent": None if speed is None else float(speed),
+            }
+        )
+    return Log(
+        t=t,
+        position=joint_columns("position"),
+        target=joint_columns("target"),
+        load=np.abs(joint_columns("load")) / 10,
+        moves=moves,
     )
 
 
