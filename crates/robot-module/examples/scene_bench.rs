@@ -1264,7 +1264,7 @@ impl<'a> Replica<'a> {
 
     fn free(&mut self, a: &[f64; 6], b: &[f64; 6]) -> bool {
         self.free_calls += 1;
-        self.strict().path(a, b).is_ok()
+        self.strict().passes(a, b)
     }
 
     fn within_limits(&self, q: &[f64; 6]) -> bool {

@@ -318,6 +318,12 @@ const START_SLIP_MM: f32 = 0.05;
 /// 여유의 바닥 [mm]: 여유를 0으로 준 짝도 겹치면(거리 0) 남는 거리가 0보다 작아 막힌다
 pub const MIN_MARGIN_MM: f32 = 0.05;
 
+/// 곧은 토막 위의 자세: `a`에서 `b`로 `s`(0 ~ 1)만큼. 길의 걸음과 끝 자세 먼저 보기([`SceneCheck::passes`])가 같은
+/// 셈을 써서 끝 자세가 비트까지 같다.
+fn along(a: &[f64; 6], b: &[f64; 6], s: f64) -> [f64; 6] {
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s)
+}
+
 /// 처음부터 여유 안인 짝의 여유: 시작 거리에서 셈 흔들림 몫을 뺀 것, 시작 거리의 절반 아래로는 두지 않는다 (시작
 /// 거리가 흔들림 몫보다 작아도 겹치면 막힌다).
 fn start_margin(first: f32) -> f32 {
@@ -371,6 +377,17 @@ impl SceneCheck<'_> {
         self.polyline(from, &[*to])
     }
 
+    /// 관절 공간의 곧은 길이 지나가는가: [`SceneCheck::path`]가 `Ok`인가와 같은 답이다. 끝 자세를 먼저 본다. 길의
+    /// 마지막 걸음은 끝 자세 그대로이고 처음부터 여유 안인 짝도 같은 시작에서 정하므로, 끝이 막히면 길도 막힌다. 길
+    /// 찾기에서 나무를 뻗는 걸음의 절반쯤이 막히는데, 끝이 막힌 걸음은 길을 걷지 않고 끝난다.
+    pub fn passes(&self, from: &[f64; 6], to: &[f64; 6]) -> bool {
+        let start = self.start_pairs(from);
+        self.evaluate(&along(from, to, 1.0), WINDOW_MM, &start, None)
+            .slack
+            >= 0.0
+            && self.walk(from, &[*to], &start).is_ok()
+    }
+
     /// `from`에서 `through`의 자세를 차례로 곧게 잇는 길을 검사한다 (남는 거리만큼 건너뛴다,
     /// [`Model::check_move`]와 같은 걸음. 토막의 이음매도 그대로 건너뛴다). 처음부터 여유 안인 짝은 길의
     /// 시작(`from`)에서 한 번만 정한다: 토막마다 정하면 조금씩 다가가는 길이 지난다. 막히면 막힌 자리의 결과를
@@ -381,6 +398,16 @@ impl SceneCheck<'_> {
         through: &[[f64; 6]],
     ) -> Result<PathReport, Box<PathReport>> {
         let start = self.start_pairs(from);
+        self.walk(from, through, &start)
+    }
+
+    /// [`Self::polyline`]의 걸음: 처음부터 여유 안인 짝(`start`)은 받는다.
+    fn walk(
+        &self,
+        from: &[f64; 6],
+        through: &[[f64; 6]],
+        start: &BTreeMap<Pair, f32>,
+    ) -> Result<PathReport, Box<PathReport>> {
         let mut corners = Vec::with_capacity(through.len() + 1);
         corners.push(*from);
         corners.extend_from_slice(through);
@@ -415,11 +442,10 @@ impl SceneCheck<'_> {
                     } else {
                         1.0
                     };
-                    let (a, b) = (&corners[segment], &corners[segment + 1]);
-                    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s)
+                    along(&corners[segment], &corners[segment + 1], s)
                 }
             };
-            let here = self.evaluate(&q, WINDOW_MM, &start, hint);
+            let here = self.evaluate(&q, WINDOW_MM, start, hint);
             hint = here.pair;
             samples += 1;
             if tightest
@@ -1191,6 +1217,72 @@ mod tests {
             scene,
             rules,
         }
+    }
+
+    /// 끝 자세를 먼저 보는 검사([`SceneCheck::passes`])는 길 검사와 늘 같은 답이다: 지나는 길, 끝이 막힌 길, 끝은
+    /// 비었는데 가운데가 막힌 길, 처음부터 여유 안에서 떠나는 길.
+    #[test]
+    fn passing_gives_the_same_answer_as_the_path_check() {
+        let base = gripper_arm();
+        let own = base.with_fingers(Fingers::Swept).unwrap();
+        let grip = base.with_fingers(Fingers::At(0.0)).unwrap();
+        let mut scene = Scene::default();
+        for (name, center) in [
+            ("앞", [70.0, 0.0, 0.0]),
+            ("옆", [0.0, 70.0, 0.0]),
+            ("위", [0.0, 0.0, 70.0]),
+        ] {
+            scene
+                .add_object(name, None, 2.0, &box_at(&base, &Q0, center, 12.0))
+                .unwrap();
+        }
+        let none = Rules::default();
+        let probe = check(&own, &grip, &scene, &none);
+        // 정한 수열 (SplitMix64)
+        let mut state = 7u64;
+        let mut unit = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) as f64 / u64::MAX as f64
+        };
+        let spread = [0.4, 0.3, 0.3, 0.8, 0.8, 0.8];
+        let (mut free, mut end_blocked, mut middle_blocked) = (0, 0, 0);
+        for _ in 0..400 {
+            let from: [f64; 6] = std::array::from_fn(|k| Q0[k] + spread[k] * (unit() - 0.5));
+            let to: [f64; 6] = std::array::from_fn(|k| Q0[k] + spread[k] * 2.0 * (unit() - 0.5));
+            let walked = probe.path(&from, &to).is_ok();
+            assert_eq!(probe.passes(&from, &to), walked, "{from:?} → {to:?}");
+            if walked {
+                free += 1;
+            } else if probe.clearance(&to, WINDOW_MM).slack < 0.0 {
+                end_blocked += 1;
+            } else {
+                middle_blocked += 1;
+            }
+        }
+        assert!(
+            free > 20 && end_blocked > 20 && middle_blocked > 5,
+            "갈래마다 시험이 된다: 지남 {free}, 끝 막힘 {end_blocked}, 가운데만 막힘 {middle_blocked}"
+        );
+        // 처음부터 여유 안인 짝이 있는 시작: 멀어지는 길은 지나고, 다가가는 길은 막힌다
+        let near = (1..400)
+            .map(|k| {
+                let mut q = Q0;
+                q[0] += f64::from(k) * 1e-3;
+                q
+            })
+            .find(|q| {
+                let here = probe.clearance(q, WINDOW_MM);
+                here.slack < 0.0 && here.distance > 0.5
+            });
+        let near = near.expect("여유 안의 시작 자세");
+        let away = [near[0] + 0.5, Q0[1], Q0[2], Q0[3], Q0[4], Q0[5]];
+        let (back, onward) = (probe.passes(&near, &Q0), probe.passes(&near, &away));
+        assert_eq!(back, probe.path(&near, &Q0).is_ok());
+        assert_eq!(onward, probe.path(&near, &away).is_ok());
+        assert_ne!(back, onward, "한쪽은 지나고 한쪽은 막혀야 시험이 된다");
     }
 
     /// 물체와는 그 길의 손가락 폭으로, 로봇 자신은 쓸고 간 손가락으로 본다. 손가락과 닿아도 되는 물체는 보지 않는다.

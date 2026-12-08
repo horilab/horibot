@@ -317,7 +317,7 @@ impl<'a> Planner<'a> {
     /// 곧은 길이 지나가는가 (받침에 앉는 짝도 본다). 방향 조건이 있으면 그것부터 본다 (자세마다 정기구학 한 번이라
     /// 장면 검사보다 훨씬 싸다).
     fn free(&self, a: &[f64; 6], b: &[f64; 6]) -> bool {
-        self.keep.is_none_or(|keep| keep.segment_ok(a, b)) && self.strict().path(a, b).is_ok()
+        self.keep.is_none_or(|keep| keep.segment_ok(a, b)) && self.strict().passes(a, b)
     }
 
     fn within_limits(&self, q: &[f64; 6]) -> bool {
