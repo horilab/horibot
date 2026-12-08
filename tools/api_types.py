@@ -97,13 +97,19 @@ def _bus_constants(schema_text: str) -> str:
         f'SCHEMA_HASH = "{schema_hash(schema_text)}"\n'
         '"""버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""\n'
         f"KEYS: dict[str, str] = {{{keys}}}\n"
-        '"""버스 키의 꼴: {robot}에 로봇 이름을 넣는다 (crates/api의 bus::keys)"""\n'
+        '"""버스 키의 꼴: {robot}에 로봇 이름, {camera}에 카메라 이름을 넣는다 (crates/api의 bus::keys)"""\n'
         f"LEASE_PERIOD_MS = {schema['x-lease-period-ms']}\n"
         '"""임대 신호의 간격 [ms]"""\n'
         f"LEASE_TIMEOUT_MS = {schema['x-lease-timeout-ms']}\n"
         '"""이만큼 [ms] 임대 신호가 오지 않으면 로봇 모듈이 팔을 세우고 조종권을 놓는다"""\n'
         f"CLOCK_PERIOD_MS = {schema['x-clock-period-ms']}\n"
         '"""셀 시계를 내는 간격 [ms]"""\n'
+        f"CAMERA_HEALTH_PERIOD_MS = {schema['x-camera-health-period-ms']}\n"
+        '"""카메라 건강을 내는 간격 [ms]"""\n'
+        f"CAMERA_BUFFER_MS = {schema['x-camera-buffer-ms']}\n"
+        '"""카메라 모듈이 들고 있는 최근 장의 길이 [ms]"""\n'
+        f"CAMERA_MAX_FRAMES = {schema['x-camera-max-frames']}\n"
+        '"""한 번에 묻는 장 수의 상한"""\n'
     )
 
 

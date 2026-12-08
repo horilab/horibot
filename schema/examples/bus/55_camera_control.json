@@ -1,0 +1,14 @@
+{
+  "sender": "jenga-perception",
+  "id": 42,
+  "seq": 13,
+  "t": 1796649828700,
+  "type": "camera_control",
+  "body": {
+    "exposure": {
+      "kind": "fixed",
+      "exposure_us": 20000.0,
+      "gain": 16.0
+    }
+  }
+}

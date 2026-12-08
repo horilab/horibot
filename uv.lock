@@ -12,6 +12,7 @@ members = [
     "horibot-bus",
     "horibot-camera",
     "horibot-camera-calibration",
+    "horibot-camera-module",
     "horibot-design",
     "horibot-servo",
     "horibot-sim",
@@ -790,6 +791,7 @@ dependencies = [
     { name = "horibot-bus" },
     { name = "horibot-camera" },
     { name = "horibot-camera-calibration" },
+    { name = "horibot-camera-module" },
     { name = "horibot-design" },
     { name = "horibot-servo" },
     { name = "horibot-sim" },
@@ -814,6 +816,7 @@ requires-dist = [
     { name = "horibot-bus", editable = "packages/bus" },
     { name = "horibot-camera", editable = "packages/camera" },
     { name = "horibot-camera-calibration", editable = "packages/camera-calibration" },
+    { name = "horibot-camera-module", editable = "packages/camera-module" },
     { name = "horibot-design", editable = "packages/design" },
     { name = "horibot-servo", editable = "packages/servo" },
     { name = "horibot-sim", editable = "packages/sim" },
@@ -886,6 +889,31 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python", specifier = ">=4.10" },
     { name = "scipy", specifier = ">=1.11" },
+]
+
+[[package]]
+name = "horibot-camera-module"
+version = "0.1.0"
+source = { editable = "packages/camera-module" }
+dependencies = [
+    { name = "eclipse-zenoh" },
+    { name = "horibot-bus" },
+    { name = "horibot-camera" },
+    { name = "numpy" },
+    { name = "opencv-python" },
+    { name = "pydantic" },
+    { name = "simplejpeg" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "eclipse-zenoh", specifier = "==1.10.2" },
+    { name = "horibot-bus", editable = "packages/bus" },
+    { name = "horibot-camera", editable = "packages/camera" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "opencv-python", specifier = ">=4.10" },
+    { name = "pydantic", specifier = ">=2.14" },
+    { name = "simplejpeg", specifier = ">=1.8" },
 ]
 
 [[package]]

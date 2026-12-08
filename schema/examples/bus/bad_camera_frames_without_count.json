@@ -1,0 +1,10 @@
+{
+  "sender": "jenga-perception",
+  "id": 43,
+  "seq": 14,
+  "t": 1796649828690,
+  "type": "frames",
+  "body": {
+    "after_ms": 1796649828500.0
+  }
+}

@@ -5,6 +5,12 @@
     },
     {
       "$ref": "#/$defs/FromRobotEnvelope"
+    },
+    {
+      "$ref": "#/$defs/ToCameraModuleEnvelope"
+    },
+    {
+      "$ref": "#/$defs/FromCameraModuleEnvelope"
     }
   ],
   "title": "BusMessage",
@@ -5048,9 +5054,1259 @@
         "reply_t"
       ],
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
+    },
+    "ToCameraModuleEnvelope": {
+      "type": "object",
+      "properties": {
+        "sender": {
+          "type": "string",
+          "description": "보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을\n쥔 쪽과 기록의 \"누가\"다. (`from`은 Python의 예약어라 쓰지 않는다)"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러\n보내기, 일어나기)은 번호가 있어야 받는다"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다"
+        },
+        "t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각"
+        }
+      },
+      "required": [
+        "sender",
+        "seq",
+        "t"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "frames",
+              "default": "frames"
+            },
+            "body": {
+              "$ref": "#/$defs/FramesQuery"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "FramesMsg",
+          "description": "장 묻기 (frames, 묻고 답): 이 버스 시각 뒤에 찍힌 장. 답은 흐름마다 하나씩 오는 대로 온다. 묻는 쪽은 답\n합치기를 끄고 묻는다 (Zenoh의 기본은 답을 물음이 끝난 뒤에 모으고 같은 키의 답은 마지막 하나만 남긴다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "camera_control",
+              "default": "camera_control"
+            },
+            "body": {
+              "$ref": "#/$defs/CameraControl"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CameraControlMsg",
+          "description": "조작 (control, 묻고 답): 노출과 모드. 답은 새 값이 실린 첫 장을 본 뒤에 온다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "preview",
+              "default": "preview"
+            },
+            "body": {
+              "$ref": "#/$defs/PreviewQuery"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "PreviewMsg",
+          "description": "미리보기 (preview, 묻고 답): 이 장 번호 뒤의 장 하나 (JPEG)"
+        }
+      ],
+      "description": "봉투: 버스 메시지의 겉. 컨트롤러 API의 봉투([`crate::Envelope`])에 보낸 모듈의 이름을 더했다.",
+      "discriminator": {
+        "propertyName": "type"
+      }
+    },
+    "FramesQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "after_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "이 버스 시각 [ms] 뒤에 찍힌 장. 없으면 묻는 때다. 버퍼([`CAMERA_BUFFER_MS`])보다 앞이면 버퍼의 가장 이른 장부터\n답하고 머리에 `early`를 단다"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "장 수 (1 ~ [`CAMERA_MAX_FRAMES`])"
+        },
+        "streams": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "받을 흐름의 이름 (`depth`, `left`, `color`). 비면 모두"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExposureCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "노출 조건. 없으면 아무 장이다"
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "기다림 상한 [ms]. 없으면 2000 + 장 수 × 그 모드의 장 간격이다. 넘으면 낸 데까지 내고 `failed`로 끝낸다"
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "버티기 이름: 기록에 남고, 기록 재생 원천이 이것으로 그 판의 같은 이름표 장을 낸다"
+        }
+      },
+      "required": [
+        "count"
+      ],
+      "description": "장 묻기."
+    },
+    "ExposureCondition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "any",
+              "default": "any"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false,
+          "title": "ExposureAny",
+          "description": "아무 장"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "settled",
+              "default": "settled"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false,
+          "title": "ExposureSettled",
+          "description": "자동 노출이 가라앉은 장: 그 장까지 잇단 세 장의 노출 시간과 게인이 5 % 안"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "value",
+              "default": "value"
+            },
+            "exposure_us": {
+              "type": "number",
+              "format": "double"
+            },
+            "gain": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "exposure_us"
+          ],
+          "title": "ExposureValue",
+          "description": "준 노출의 5 % 안 (게인을 주면 게인도)"
+        }
+      ],
+      "description": "노출 조건 (`kind`로 가른다). 노출은 장의 메타데이터로 본다 (노출이 없는 장은 `any`만 지난다).",
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "CameraControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExposureSetting"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "모드 (`1280x720@5+ir`): 카메라를 그 모드로 다시 연다"
+        }
+      },
+      "description": "조작: 준 것만 바꾼다."
+    },
+    "ExposureSetting": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "auto",
+              "default": "auto"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false,
+          "title": "ExposureAuto",
+          "description": "자동 노출과 자동 화이트밸런스"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lock",
+              "default": "lock"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false,
+          "title": "ExposureLock",
+          "description": "마지막 장의 노출·게인·화이트밸런스로 고정"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fixed",
+              "default": "fixed"
+            },
+            "exposure_us": {
+              "type": "number",
+              "format": "double"
+            },
+            "gain": {
+              "type": "number",
+              "format": "double"
+            },
+            "white_balance": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "exposure_us",
+            "gain"
+          ],
+          "title": "ExposureFixed",
+          "description": "준 값으로 고정 (화이트밸런스는 빼도 된다)"
+        }
+      ],
+      "description": "노출 설정 (`kind`로 가른다). D405는 센서가 하나라 깊이, 왼쪽 눈 영상, 컬러에 같이 걸린다.",
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "PreviewQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "이 장 번호 뒤의 장. 없으면 가장 새 장이다"
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "기다림 상한 [ms]. 없으면 2000이다"
+        }
+      },
+      "description": "미리보기 묻기: 장 하나."
+    },
+    "FromCameraModuleEnvelope": {
+      "type": "object",
+      "properties": {
+        "sender": {
+          "type": "string",
+          "description": "보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을\n쥔 쪽과 기록의 \"누가\"다. (`from`은 Python의 예약어라 쓰지 않는다)"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러\n보내기, 일어나기)은 번호가 있어야 받는다"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다"
+        },
+        "t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각"
+        }
+      },
+      "required": [
+        "sender",
+        "seq",
+        "t"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "camera_module_info",
+              "default": "camera_module_info"
+            },
+            "body": {
+              "$ref": "#/$defs/CameraModuleInfo"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CameraModuleInfoMsg",
+          "description": "카메라 모듈 정보 (info): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "camera_health",
+              "default": "camera_health"
+            },
+            "body": {
+              "$ref": "#/$defs/CameraHealth"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CameraHealthMsg",
+          "description": "건강 (health, [`CAMERA_HEALTH_PERIOD_MS`]마다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "plane",
+              "default": "plane"
+            },
+            "body": {
+              "$ref": "#/$defs/PlaneHead"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "PlaneMsg",
+          "description": "장 묻기의 답 하나의 머리 (frames): 흐름 바이트가 뒤에 붙는다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "picture",
+              "default": "picture"
+            },
+            "body": {
+              "$ref": "#/$defs/PictureHead"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "PictureMsg",
+          "description": "JPEG 장의 머리 (preview의 답, video 흘림): JPEG가 뒤에 붙는다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "camera_reply",
+              "default": "camera_reply"
+            },
+            "body": {
+              "$ref": "#/$defs/CameraReply"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CameraReplyMsg",
+          "description": "조작의 답, 장을 다 내지 못한 장 묻기와 미리보기의 끝 (control, frames, preview): 봉투의 `id`가 물음의 번호다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "camera_record",
+              "default": "camera_record"
+            },
+            "body": {
+              "$ref": "#/$defs/CameraRecord"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "CameraRecordMsg",
+          "description": "묻고 답한 것 (record): 기록기가 구독한다. 화소는 없다"
+        }
+      ],
+      "description": "봉투: 버스 메시지의 겉. 컨트롤러 API의 봉투([`crate::Envelope`])에 보낸 모듈의 이름을 더했다.",
+      "discriminator": {
+        "propertyName": "type"
+      }
+    },
+    "CameraModuleInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "camera": {
+          "type": "string",
+          "description": "셀 안의 자리 이름 (`wrist`, `cell`): 키의 `{camera}`"
+        },
+        "model": {
+          "type": "string",
+          "description": "카메라 모델 (\"D405\")"
+        },
+        "source": {
+          "$ref": "#/$defs/CameraSource",
+          "description": "원천"
+        },
+        "source_detail": {
+          "type": "string",
+          "description": "원천의 자세한 것 (파이 주소, 기록 폴더)"
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "모드 (`1280x720@5+ir`). 아직 장을 받지 않았으면 없다"
+        },
+        "streams": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StreamInfo"
+          },
+          "description": "흐름 (받은 장에서). 아직 장을 받지 않았으면 비었다"
+        },
+        "extrinsics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StreamExtrinsic"
+          },
+          "description": "흐름 사이 외부 값 (카메라의 공장 값)"
+        },
+        "depth_scale_m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "깊이 한 칸 [m]. 깊이 흐름이 없으면 없다"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraExposure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "마지막 장의 노출"
+        },
+        "buffer_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "든 장의 길이 [ms] ([`CAMERA_BUFFER_MS`])"
+        },
+        "record": {
+          "$ref": "#/$defs/RecordSetting",
+          "description": "기록 설정"
+        },
+        "api_version": {
+          "type": "string",
+          "description": "API 판"
+        },
+        "schema_hash": {
+          "type": "string",
+          "description": "버스 정의 파일의 지문 ([`super::RobotInfo::schema_hash`]와 같다)"
+        },
+        "module": {
+          "type": "string",
+          "description": "카메라 모듈 프로그램과 커밋"
+        }
+      },
+      "required": [
+        "camera",
+        "model",
+        "source",
+        "source_detail",
+        "streams",
+        "buffer_ms",
+        "record",
+        "api_version",
+        "schema_hash",
+        "module"
+      ],
+      "description": "카메라 모듈 정보."
+    },
+    "CameraSource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "pi",
+          "description": "카메라 파이의 원본 (ZMQ, 0039)",
+          "default": "pi"
+        },
+        {
+          "type": "string",
+          "const": "preview",
+          "description": "카메라 파이의 미리보기 (WSS, 셀 카메라)",
+          "default": "preview"
+        },
+        {
+          "type": "string",
+          "const": "replay",
+          "description": "기록 재생 (리허설): 물음의 이름표로 그 판의 같은 이름표 장을 낸다",
+          "default": "replay"
+        },
+        {
+          "type": "string",
+          "const": "fake",
+          "description": "시험용 가짜 (번호가 든 장)",
+          "default": "fake"
+        },
+        {
+          "type": "string",
+          "const": "simulation",
+          "description": "시뮬레이션의 카메라 그림",
+          "default": "simulation"
+        }
+      ],
+      "description": "원천의 종류."
+    },
+    "StreamInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "이름 (`depth`, `left`, `color`)"
+        },
+        "format": {
+          "$ref": "#/$defs/PixelFormat"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "크기 [화소]"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LensValues"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "렌즈 값 (카메라가 낸 공장 값, 이 모드의 것). 모르면 없다"
+        }
+      },
+      "required": [
+        "name",
+        "format",
+        "width",
+        "height"
+      ],
+      "description": "흐름 하나."
+    },
+    "PixelFormat": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "z16",
+          "description": "깊이: 화소마다 u16 (리틀 엔디언), 한 칸이 `depth_scale_m`",
+          "default": "z16"
+        },
+        {
+          "type": "string",
+          "const": "uyvy",
+          "description": "화소 둘이 4바이트 (U Y V Y): D405의 왼쪽 눈 영상",
+          "default": "uyvy"
+        },
+        {
+          "type": "string",
+          "const": "yuyv",
+          "description": "화소 둘이 4바이트 (Y U Y V): D405의 컬러",
+          "default": "yuyv"
+        },
+        {
+          "type": "string",
+          "const": "bgr8",
+          "description": "화소마다 3바이트 (B G R): 기록 재생이 낸 왼쪽 눈 영상과 컬러 (기록의 PNG를 푼 것이라 카메라 꼴이 아니다)",
+          "default": "bgr8"
+        },
+        {
+          "type": "string",
+          "const": "jpeg",
+          "description": "JPEG 파일 하나",
+          "default": "jpeg"
+        }
+      ],
+      "description": "화소의 꼴 (카메라가 낸 그대로)."
+    },
+    "LensValues": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fx": {
+          "type": "number",
+          "format": "double",
+          "description": "초점 거리와 주점 [화소]"
+        },
+        "fy": {
+          "type": "number",
+          "format": "double"
+        },
+        "cx": {
+          "type": "number",
+          "format": "double"
+        },
+        "cy": {
+          "type": "number",
+          "format": "double"
+        },
+        "model": {
+          "type": "string",
+          "description": "왜곡 모형 이름 (librealsense의 이름, `distortion.brown_conrady` 등)"
+        },
+        "coeffs": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "description": "왜곡 계수"
+        }
+      },
+      "required": [
+        "fx",
+        "fy",
+        "cx",
+        "cy",
+        "model",
+        "coeffs"
+      ],
+      "description": "렌즈 값 (카메라가 낸 공장 캘리브레이션)."
+    },
+    "StreamExtrinsic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "rotation": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 9,
+          "maxItems": 9,
+          "description": "회전 아홉 값 (열 차례, librealsense)"
+        },
+        "translation_m": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "옮김 [m]"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "rotation",
+        "translation_m"
+      ],
+      "description": "흐름 사이 외부 값: `from` 흐름의 점을 `to` 흐름의 좌표로."
+    },
+    "CameraExposure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exposure_us": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "gain": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "auto_exposure": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "white_balance": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "description": "장의 노출 (카메라가 장에 실은 메타데이터). 모르는 값은 없다."
+    },
+    "RecordSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lossless": {
+          "$ref": "#/$defs/LosslessPolicy",
+          "description": "무손실 장을 쓰는 법"
+        },
+        "video": {
+          "type": "boolean",
+          "description": "영상 흘림(video)을 낸다"
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "무손실 장을 쓰는 폴더 (판 폴더의 `camera/<카메라>/`). 쓰지 않으면 없다"
+        },
+        "pause_when_idle": {
+          "type": "boolean",
+          "description": "팔이 꺼졌거나 사람 확인 잠금이 걸린 동안 기록을 멈춘다 (시험과 재기에서는 끈다)"
+        }
+      },
+      "required": [
+        "lossless",
+        "video",
+        "pause_when_idle"
+      ],
+      "description": "기록 설정."
+    },
+    "LosslessPolicy": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "off",
+          "description": "쓰지 않는다",
+          "default": "off"
+        },
+        {
+          "type": "string",
+          "const": "asked",
+          "description": "물음에 답한 장만 (게임의 기본)",
+          "default": "asked"
+        },
+        {
+          "type": "string",
+          "const": "all",
+          "description": "받은 장을 다 (데이터 판)",
+          "default": "all"
+        }
+      ],
+      "description": "무손실 장을 쓰는 법."
+    },
+    "CameraHealth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receiving": {
+          "type": "boolean",
+          "description": "최근 [`CAMERA_BUFFER_MS`] 안에 장이 왔다"
+        },
+        "received": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "받은 장 수"
+        },
+        "missed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "빠진 장 (원천 → 카메라 모듈, 카메라 → 원천)"
+        },
+        "latency_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "마지막 장의 찍힘 → 카메라 모듈 늦음 [ms]"
+        },
+        "clock_bound_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "원천 시계를 버스 시각으로 바꾼 오차 한도 [ms]"
+        },
+        "buffered": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "버퍼의 장 수"
+        },
+        "record": {
+          "$ref": "#/$defs/RecordState",
+          "description": "기록 상태"
+        }
+      },
+      "required": [
+        "receiving",
+        "received",
+        "missed",
+        "buffered",
+        "record"
+      ],
+      "description": "건강."
+    },
+    "RecordState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "writing": {
+          "type": "boolean",
+          "description": "지금 쓴다 (기록 설정이 켜져 있고 멈춤 조건이 아니다)"
+        },
+        "paused": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "멈춘 까닭 (팔이 꺼졌다, 사람 확인 잠금, 로봇 상태를 모른다). 쓰거나 기록이 꺼져 있으면 없다"
+        },
+        "saved": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "쓴 무손실 장"
+        },
+        "dropped": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "쓰기가 못 따라가 버린 무손실 장"
+        },
+        "video": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "흘린 영상 장"
+        }
+      },
+      "required": [
+        "writing",
+        "saved",
+        "dropped",
+        "video"
+      ],
+      "description": "기록 상태 (\"기록 중\"은 화면이 이것으로 보인다)."
+    },
+    "PlaneHead": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frame": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "카메라 모듈이 매긴 장 번호 (뜰 때 0부터)"
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "물음의 몇째 장인가 (0부터)"
+        },
+        "stream": {
+          "type": "string",
+          "description": "흐름 이름"
+        },
+        "format": {
+          "$ref": "#/$defs/PixelFormat"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "크기 [화소]"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "뒤에 붙은 바이트 수"
+        },
+        "captured_ms": {
+          "type": "number",
+          "format": "double",
+          "description": "찍은 때 [ms] (버스 시각): 깊이 장의 노출 가운데. 카메라가 알려 주지 않으면 원천이 장을 받은 때다"
+        },
+        "captured_source_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "찍은 때 [s] (원천의 시계: 카메라 파이의 유닉스 시각). 모르면 없다"
+        },
+        "clock_bound_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "원천 시계를 버스 시각으로 바꾼 오차 한도 [ms]. 모르면 없다"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraExposure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "이 장의 노출"
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "모드 (`1280x720@5+ir`)"
+        },
+        "depth_scale_m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "깊이 한 칸 [m] (깊이 흐름만)"
+        },
+        "early": {
+          "type": "boolean",
+          "description": "물은 시각이 버퍼보다 앞이어서 버퍼의 가장 이른 장부터 답했다"
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "물음의 이름표"
+        }
+      },
+      "required": [
+        "frame",
+        "index",
+        "stream",
+        "format",
+        "width",
+        "height",
+        "bytes",
+        "captured_ms"
+      ],
+      "description": "장 묻기의 답 하나의 머리: 흐름 하나의 바이트가 뒤에 붙는다."
+    },
+    "PictureHead": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frame": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "카메라 모듈이 매긴 장 번호 ([`PlaneHead::frame`]과 같은 번호)"
+        },
+        "stream": {
+          "type": "string",
+          "description": "흐름 이름 (손목 영상은 `left`, 셀은 `color`)"
+        },
+        "captured_ms": {
+          "type": "number",
+          "format": "double",
+          "description": "찍은 때 [ms] (버스 시각)"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "크기 [화소]"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "뒤에 붙은 JPEG 바이트 수"
+        },
+        "quality": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "JPEG 품질: 카메라 모듈이 눌렀으면 그 값, 카메라가 낸 JPEG 그대로면 없다"
+        }
+      },
+      "required": [
+        "frame",
+        "stream",
+        "captured_ms",
+        "width",
+        "height",
+        "bytes"
+      ],
+      "description": "JPEG 장 하나의 머리 (미리보기의 답, 영상 흘림)."
+    },
+    "CameraReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReplyCode",
+          "description": "받았다(`ok`), 지금 받지 않는다(`bad_state`: 장이 오지 않는다), 값이 틀렸다(`bad_value`), 그 밖(`failed`: 기다림\n상한을 넘었다, 원천이 거절했다)"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "안 된 까닭 (사람이 읽는 글)"
+        },
+        "first_frame": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "조작: 새 값이 실린 첫 장의 번호"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraExposure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "조작: 지금 노출 (그 첫 장의 노출)"
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "조작: 지금 모드"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "description": "조작의 답, 장을 다 내지 못한 장 묻기와 미리보기의 끝."
+    },
+    "CameraRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "물은 키"
+        },
+        "request": {
+          "$ref": "#/$defs/ToCameraModuleEnvelope",
+          "description": "물은 것"
+        },
+        "planes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlaneHead"
+          },
+          "description": "낸 장의 머리 (장 묻기, 미리보기)"
+        },
+        "picture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PictureHead"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "낸 JPEG의 머리 (미리보기)"
+        },
+        "reply": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "끝의 답 (조작, 다 내지 못한 물음)"
+        },
+        "reply_t": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "답을 마친 때 [ms] (버스 시각)"
+        }
+      },
+      "required": [
+        "key",
+        "request",
+        "reply_t"
+      ],
+      "description": "묻고 답한 것 (기록): 물음과 낸 답의 머리."
     }
   },
-  "x-api-version": "0.24",
+  "x-api-version": "0.25",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",
@@ -5064,9 +6320,19 @@
     "scene_state": "cell/scene/state",
     "cell_stop": "cell/stop",
     "cell_confirm": "cell/confirm",
-    "clock": "cell/clock"
+    "clock": "cell/clock",
+    "camera_info": "camera/{camera}/info",
+    "camera_health": "camera/{camera}/health",
+    "camera_frames": "camera/{camera}/frames",
+    "camera_control": "camera/{camera}/control",
+    "camera_preview": "camera/{camera}/preview",
+    "camera_video": "camera/{camera}/video",
+    "camera_record": "camera/{camera}/record"
   },
   "x-lease-period-ms": 200,
   "x-lease-timeout-ms": 1000,
-  "x-clock-period-ms": 10
+  "x-clock-period-ms": 10,
+  "x-camera-health-period-ms": 1000,
+  "x-camera-buffer-ms": 2000,
+  "x-camera-max-frames": 10
 }

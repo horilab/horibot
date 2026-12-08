@@ -12,11 +12,15 @@
 //!   `[base]`).
 //! - 봉투의 `t`는 버스 시각 [ms]다: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각이다. 셀 시계 키가
 //!   낸다 (0046의 1의 7).
+//! - 카메라 모듈의 메시지는 [`camera`]다 (키 `camera/<카메라>/…`, 0053). 원본 장은 묻고 답하기로만 오간다.
 //! - 정의 파일은 `schema/horibot-bus.json`이다. 컨트롤러 API의 `schema/horibot-api.json`과 따로 둔다: 갈래 이름(이동,
 //!   정지 등)이 겹쳐서, 기록을 읽을 때 섞이지 않게 한다. 판은 같은 [`crate::API_VERSION`]이다.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+pub mod camera;
+pub use camera::{FromCameraModule, ToCameraModule};
 
 use crate::{
     Backend, Event, Guard, GuardTrip, NamedPose, Pose, PoseList, PoseName, PoseSet, ReplyCode,
@@ -53,9 +57,24 @@ pub mod keys {
     pub const CELL_CONFIRM: &str = "cell/confirm";
     /// 버스 시각 (`clock`): [`super::CLOCK_PERIOD_MS`]마다
     pub const CLOCK: &str = "cell/clock";
+    /// 카메라 모듈 정보 (`camera_module_info`): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다. `{camera}`는 셀 안의
+    /// 자리 이름(`wrist`, `cell`)이다 ([`for_camera`])
+    pub const CAMERA_INFO: &str = "camera/{camera}/info";
+    /// 카메라 건강 (`camera_health`): [`super::camera::CAMERA_HEALTH_PERIOD_MS`]마다
+    pub const CAMERA_HEALTH: &str = "camera/{camera}/health";
+    /// 장 묻기 (묻고 답): `frames` → 흐름마다 `plane`(바이너리), 다 내지 못하면 끝에 `camera_reply`
+    pub const CAMERA_FRAMES: &str = "camera/{camera}/frames";
+    /// 카메라 조작 (묻고 답): `camera_control` → `camera_reply`
+    pub const CAMERA_CONTROL: &str = "camera/{camera}/control";
+    /// 미리보기 (묻고 답): `preview` → `picture`(바이너리)나 `camera_reply`
+    pub const CAMERA_PREVIEW: &str = "camera/{camera}/preview";
+    /// 영상 흘림 (`picture`, 바이너리): 기록이 켜져 있고 팔이 일어나 있고 잠금이 없을 때만
+    pub const CAMERA_VIDEO: &str = "camera/{camera}/video";
+    /// 카메라의 묻고 답한 것 (`camera_record`): 기록기가 구독한다
+    pub const CAMERA_RECORD: &str = "camera/{camera}/record";
 
     /// 키 표: (이름, 꼴). 정의 파일의 `x-bus-keys`에 실려 Python 쪽(`horibot_bus.bus.KEYS`)이 같은 값을 쓴다
-    pub const ALL: [(&str, &str); 13] = [
+    pub const ALL: [(&str, &str); 20] = [
         ("info", INFO),
         ("state", STATE),
         ("events", EVENTS),
@@ -69,11 +88,23 @@ pub mod keys {
         ("cell_stop", CELL_STOP),
         ("cell_confirm", CELL_CONFIRM),
         ("clock", CLOCK),
+        ("camera_info", CAMERA_INFO),
+        ("camera_health", CAMERA_HEALTH),
+        ("camera_frames", CAMERA_FRAMES),
+        ("camera_control", CAMERA_CONTROL),
+        ("camera_preview", CAMERA_PREVIEW),
+        ("camera_video", CAMERA_VIDEO),
+        ("camera_record", CAMERA_RECORD),
     ];
 
     /// 꼴에 로봇 이름을 넣은 키
     pub fn for_robot(pattern: &str, robot: &str) -> String {
         pattern.replace("{robot}", robot)
+    }
+
+    /// 꼴에 카메라 이름을 넣은 키
+    pub fn for_camera(pattern: &str, camera: &str) -> String {
+        pattern.replace("{camera}", camera)
     }
 }
 
@@ -115,6 +146,8 @@ pub enum BusMessage {
     // 상자에 둔다: 두 쪽의 크기가 많이 달라서 (clippy::large_enum_variant, 명령 쪽이 방향 조건으로 커졌다)
     ToRobot(Box<BusEnvelope<ToRobot>>),
     FromRobot(Box<BusEnvelope<FromRobot>>),
+    ToCameraModule(Box<BusEnvelope<ToCameraModule>>),
+    FromCameraModule(Box<BusEnvelope<FromCameraModule>>),
 }
 
 /// 응용, 백엔드, 누구나 → 로봇 모듈. 괄호 안은 받는 키다 ([`keys`]).

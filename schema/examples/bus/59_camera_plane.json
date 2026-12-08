@@ -1,0 +1,27 @@
+{
+  "sender": "camera-module/wrist",
+  "id": 41,
+  "seq": 207,
+  "t": 1796649829101,
+  "type": "plane",
+  "body": {
+    "frame": 1520,
+    "index": 0,
+    "stream": "depth",
+    "format": "z16",
+    "width": 1280,
+    "height": 720,
+    "bytes": 1843200,
+    "captured_ms": 1796649828694.757,
+    "captured_source_s": 1796649828.6947,
+    "clock_bound_ms": 0.31,
+    "exposure": {
+      "exposure_us": 45848.0,
+      "gain": 16.0,
+      "auto_exposure": false
+    },
+    "mode": "1280x720@5+ir",
+    "depth_scale_m": 9.999999747378752e-05,
+    "tag": "s1-push-view-03"
+  }
+}

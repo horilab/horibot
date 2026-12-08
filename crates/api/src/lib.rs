@@ -35,7 +35,7 @@ pub use common::*;
 pub use report::*;
 
 /// API 판. 정의 파일의 `x-api-version`과 인사([`Hello`], [`Answer::Welcome`])에 실린다.
-pub const API_VERSION: &str = "0.24";
+pub const API_VERSION: &str = "0.25";
 
 /// 두 판이 같이 쓸 수 있는가: 앞자리가 같아야 한다. 앞자리가 0인 동안은 뒷자리를 올리며 바꾸므로(0046의 9)
 /// 뒷자리까지 같아야 한다. 판의 꼴이 틀리면 쓸 수 없다.
@@ -122,5 +122,17 @@ pub fn bus_schema() -> serde_json::Value {
     root.insert("x-lease-period-ms".into(), bus::LEASE_PERIOD_MS.into());
     root.insert("x-lease-timeout-ms".into(), bus::LEASE_TIMEOUT_MS.into());
     root.insert("x-clock-period-ms".into(), bus::CLOCK_PERIOD_MS.into());
+    root.insert(
+        "x-camera-health-period-ms".into(),
+        bus::camera::CAMERA_HEALTH_PERIOD_MS.into(),
+    );
+    root.insert(
+        "x-camera-buffer-ms".into(),
+        bus::camera::CAMERA_BUFFER_MS.into(),
+    );
+    root.insert(
+        "x-camera-max-frames".into(),
+        bus::camera::CAMERA_MAX_FRAMES.into(),
+    );
     root.to_value()
 }

@@ -1,0 +1,33 @@
+[project]
+name = "horibot-camera-module"
+version = "0.1.0"
+description = "카메라 모듈: 카메라 하나의 장을 들고 버스로 묻고 답하며, 무손실 장과 영상을 기록한다 (docs/decisions/0053-camera-module.md)"
+# PC에서만 돈다. 카메라 파이도 까는 horibot-camera와 떼어 둔다: 기록 PNG를 지금 도구(tools/d405_view.py)와 같은
+# 셈(opencv)으로 쓰고 읽는데, 그 꾸러미를 파이에 깔지 않으려는 것이다.
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    # 버스 (0046의 7)
+    "eclipse-zenoh==1.10.2",
+    "horibot-bus",
+    "horibot-camera",
+    "numpy>=1.26",
+    # 무손실 장 (지금 기록과 같은 셈과 꼴)
+    "opencv-python>=4.10",
+    "pydantic>=2.14",
+    # 왼쪽 눈 영상(UYVY)을 색을 바꾸지 않고 JPEG로 (휠에 libjpeg-turbo가 들어 있다)
+    "simplejpeg>=1.8",
+]
+
+[project.scripts]
+horibot-camera-module = "horibot_camera_module.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+horibot-bus = { workspace = true }
+horibot-camera = { workspace = true }
+
+[tool.ruff]
+extend = "../../pyproject.toml"

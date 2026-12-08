@@ -7,6 +7,7 @@ dependencies = [
     "horibot-bus",
     "horibot-camera",
     "horibot-camera-calibration",
+    "horibot-camera-module",
     "horibot-design",
     "horibot-servo",
     "horibot-sim",
@@ -26,6 +27,7 @@ horibot-design = { workspace = true }
 horibot-servo = { workspace = true }
 horibot-camera = { workspace = true }
 horibot-camera-calibration = { workspace = true }
+horibot-camera-module = { workspace = true }
 horibot-sim = { workspace = true }
 
 [dependency-groups]
@@ -68,7 +70,7 @@ ignore = ["E501", "RUF001", "RUF002", "RUF003"]
 "packages/servo/**" = ["TID251"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["horibot_design", "horibot_servo", "horibot_camera"]
+known-first-party = ["horibot_design", "horibot_servo", "horibot_camera", "horibot_camera_module"]
 
 [tool.pyright]
 pythonVersion = "3.12"

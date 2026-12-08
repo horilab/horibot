@@ -34,13 +34,21 @@ ALLOWED_INTERNAL: dict[str, set[str]] = {
     "horibot_bus": set(),
     "horibot_sim": {"horibot_camera"},
     "horibot_camera_calibration": {"horibot_bus", "horibot_camera"},
+    # 카메라 모듈 (0053): PC에서만 돈다. 파이에서 받는 원본과 시계는 horibot_camera, 버스는 horibot_bus다
+    "horibot_camera_module": {"horibot_bus", "horibot_camera"},
 }
 
 # 서보에 직접 닿는 모듈. servo 패키지 밖에서 부르면 안전 검사를 건너뛰는 길이 생긴다 (0009).
 SERVO_ACCESS = {"horibot_servo", "serial", "scservo_sdk"}
 
 # 따로 설치되는 패키지(파이, 응용 레포, 별도 환경)와, 그 패키지가 불러오면 안 되는 무거운 라이브러리
-LIGHT_PACKAGES = ("horibot_servo", "horibot_camera", "horibot_bus", "horibot_camera_calibration")
+LIGHT_PACKAGES = (
+    "horibot_servo",
+    "horibot_camera",
+    "horibot_bus",
+    "horibot_camera_calibration",
+    "horibot_camera_module",
+)
 HEAVY_LIBRARIES = {"build123d", "OCP", "bd_warehouse", "ocp_vscode", "mujoco", "mink", "eaik"}
 
 # Rust 크레이트마다 부를 수 있는 다른 horibot 크레이트. 아직 없는 크레이트(0046)도 미리 적어 둔다. 로봇 모듈은

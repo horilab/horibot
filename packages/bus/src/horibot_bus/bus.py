@@ -1849,6 +1849,387 @@ class AttachedObject(BaseModel):
     """
 
 
+class ExposureAny(BaseModel):
+    """
+    아무 장
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["any"] = "any"
+
+
+class ExposureSettled(BaseModel):
+    """
+    자동 노출이 가라앉은 장: 그 장까지 잇단 세 장의 노출 시간과 게인이 5 % 안
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["settled"] = "settled"
+
+
+class ExposureValue(BaseModel):
+    """
+    준 노출의 5 % 안 (게인을 주면 게인도)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["value"] = "value"
+    exposure_us: float
+    gain: float | None = None
+
+
+class ExposureAuto(BaseModel):
+    """
+    자동 노출과 자동 화이트밸런스
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["auto"] = "auto"
+
+
+class ExposureLock(BaseModel):
+    """
+    마지막 장의 노출·게인·화이트밸런스로 고정
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["lock"] = "lock"
+
+
+class ExposureFixed(BaseModel):
+    """
+    준 값으로 고정 (화이트밸런스는 빼도 된다)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["fixed"] = "fixed"
+    exposure_us: float
+    gain: float
+    white_balance: float | None = None
+
+
+class PreviewQuery(BaseModel):
+    """
+    미리보기 묻기: 장 하나.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    after: Annotated[int | None, Field(ge=0)] = None
+    """
+    이 장 번호 뒤의 장. 없으면 가장 새 장이다
+    """
+    timeout_ms: Annotated[int | None, Field(ge=0)] = None
+    """
+    기다림 상한 [ms]. 없으면 2000이다
+    """
+
+
+class CameraSource(StrEnum):
+    """
+    원천의 종류.
+    """
+
+    pi = "pi"
+    """
+    카메라 파이의 원본 (ZMQ, 0039)
+    """
+    preview = "preview"
+    """
+    카메라 파이의 미리보기 (WSS, 셀 카메라)
+    """
+    replay = "replay"
+    """
+    기록 재생 (리허설): 물음의 이름표로 그 판의 같은 이름표 장을 낸다
+    """
+    fake = "fake"
+    """
+    시험용 가짜 (번호가 든 장)
+    """
+    simulation = "simulation"
+    """
+    시뮬레이션의 카메라 그림
+    """
+
+
+class PixelFormat(StrEnum):
+    """
+    화소의 꼴 (카메라가 낸 그대로).
+    """
+
+    z16 = "z16"
+    """
+    깊이: 화소마다 u16 (리틀 엔디언), 한 칸이 `depth_scale_m`
+    """
+    uyvy = "uyvy"
+    """
+    화소 둘이 4바이트 (U Y V Y): D405의 왼쪽 눈 영상
+    """
+    yuyv = "yuyv"
+    """
+    화소 둘이 4바이트 (Y U Y V): D405의 컬러
+    """
+    bgr8 = "bgr8"
+    """
+    화소마다 3바이트 (B G R): 기록 재생이 낸 왼쪽 눈 영상과 컬러 (기록의 PNG를 푼 것이라 카메라 꼴이 아니다)
+    """
+    jpeg = "jpeg"
+    """
+    JPEG 파일 하나
+    """
+
+
+class LensValues(BaseModel):
+    """
+    렌즈 값 (카메라가 낸 공장 캘리브레이션).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    fx: float
+    """
+    초점 거리와 주점 [화소]
+    """
+    fy: float
+    cx: float
+    cy: float
+    model: str
+    """
+    왜곡 모형 이름 (librealsense의 이름, `distortion.brown_conrady` 등)
+    """
+    coeffs: list[float]
+    """
+    왜곡 계수
+    """
+
+
+class StreamExtrinsic(BaseModel):
+    """
+    흐름 사이 외부 값: `from` 흐름의 점을 `to` 흐름의 좌표로.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    from_: Annotated[str, Field(alias="from")]
+    to: str
+    rotation: Annotated[list[float], Field(max_length=9, min_length=9)]
+    """
+    회전 아홉 값 (열 차례, librealsense)
+    """
+    translation_m: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    옮김 [m]
+    """
+
+
+class CameraExposure(BaseModel):
+    """
+    장의 노출 (카메라가 장에 실은 메타데이터). 모르는 값은 없다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    exposure_us: float | None = None
+    gain: float | None = None
+    auto_exposure: bool | None = None
+    white_balance: float | None = None
+
+
+class LosslessPolicy(StrEnum):
+    """
+    무손실 장을 쓰는 법.
+    """
+
+    off = "off"
+    """
+    쓰지 않는다
+    """
+    asked = "asked"
+    """
+    물음에 답한 장만 (게임의 기본)
+    """
+    all = "all"
+    """
+    받은 장을 다 (데이터 판)
+    """
+
+
+class RecordState(BaseModel):
+    """
+    기록 상태 ("기록 중"은 화면이 이것으로 보인다).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    writing: bool
+    """
+    지금 쓴다 (기록 설정이 켜져 있고 멈춤 조건이 아니다)
+    """
+    paused: str | None = None
+    """
+    멈춘 까닭 (팔이 꺼졌다, 사람 확인 잠금, 로봇 상태를 모른다). 쓰거나 기록이 꺼져 있으면 없다
+    """
+    saved: Annotated[int, Field(ge=0)]
+    """
+    쓴 무손실 장
+    """
+    dropped: Annotated[int, Field(ge=0)]
+    """
+    쓰기가 못 따라가 버린 무손실 장
+    """
+    video: Annotated[int, Field(ge=0)]
+    """
+    흘린 영상 장
+    """
+
+
+class PlaneHead(BaseModel):
+    """
+    장 묻기의 답 하나의 머리: 흐름 하나의 바이트가 뒤에 붙는다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    frame: Annotated[int, Field(ge=0)]
+    """
+    카메라 모듈이 매긴 장 번호 (뜰 때 0부터)
+    """
+    index: Annotated[int, Field(ge=0)]
+    """
+    물음의 몇째 장인가 (0부터)
+    """
+    stream: str
+    """
+    흐름 이름
+    """
+    format: PixelFormat
+    width: Annotated[int, Field(ge=0)]
+    """
+    크기 [화소]
+    """
+    height: Annotated[int, Field(ge=0)]
+    bytes: Annotated[int, Field(ge=0)]
+    """
+    뒤에 붙은 바이트 수
+    """
+    captured_ms: float
+    """
+    찍은 때 [ms] (버스 시각): 깊이 장의 노출 가운데. 카메라가 알려 주지 않으면 원천이 장을 받은 때다
+    """
+    captured_source_s: float | None = None
+    """
+    찍은 때 [s] (원천의 시계: 카메라 파이의 유닉스 시각). 모르면 없다
+    """
+    clock_bound_ms: float | None = None
+    """
+    원천 시계를 버스 시각으로 바꾼 오차 한도 [ms]. 모르면 없다
+    """
+    exposure: CameraExposure | None = None
+    """
+    이 장의 노출
+    """
+    mode: str | None = None
+    """
+    모드 (`1280x720@5+ir`)
+    """
+    depth_scale_m: float | None = None
+    """
+    깊이 한 칸 [m] (깊이 흐름만)
+    """
+    early: bool | None = None
+    """
+    물은 시각이 버퍼보다 앞이어서 버퍼의 가장 이른 장부터 답했다
+    """
+    tag: str | None = None
+    """
+    물음의 이름표
+    """
+
+
+class PictureHead(BaseModel):
+    """
+    JPEG 장 하나의 머리 (미리보기의 답, 영상 흘림).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    frame: Annotated[int, Field(ge=0)]
+    """
+    카메라 모듈이 매긴 장 번호 ([`PlaneHead::frame`]과 같은 번호)
+    """
+    stream: str
+    """
+    흐름 이름 (손목 영상은 `left`, 셀은 `color`)
+    """
+    captured_ms: float
+    """
+    찍은 때 [ms] (버스 시각)
+    """
+    width: Annotated[int, Field(ge=0)]
+    """
+    크기 [화소]
+    """
+    height: Annotated[int, Field(ge=0)]
+    bytes: Annotated[int, Field(ge=0)]
+    """
+    뒤에 붙은 JPEG 바이트 수
+    """
+    quality: Annotated[int | None, Field(ge=0, le=255)] = None
+    """
+    JPEG 품질: 카메라 모듈이 눌렀으면 그 값, 카메라가 낸 JPEG 그대로면 없다
+    """
+
+
+class CameraReply(BaseModel):
+    """
+    조작의 답, 장을 다 내지 못한 장 묻기와 미리보기의 끝.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    code: ReplyCode
+    """
+    받았다(`ok`), 지금 받지 않는다(`bad_state`: 장이 오지 않는다), 값이 틀렸다(`bad_value`), 그 밖(`failed`: 기다림
+    상한을 넘었다, 원천이 거절했다)
+    """
+    detail: str | None = None
+    """
+    안 된 까닭 (사람이 읽는 글)
+    """
+    first_frame: Annotated[int | None, Field(ge=0)] = None
+    """
+    조작: 새 값이 실린 첫 장의 번호
+    """
+    exposure: CameraExposure | None = None
+    """
+    조작: 지금 노출 (그 첫 장의 노출)
+    """
+    mode: str | None = None
+    """
+    조작: 지금 모드
+    """
+
+
 class TakeControlMsg(BaseModel):
     """
     조종권 받기 (request): 임대를 연다. 받으면 임대 신호를 보낸다. 사람 쪽이 쥐었거나 다른 모듈이 임대 중이면 받지
@@ -2967,6 +3348,252 @@ class SceneState(BaseModel):
     """
 
 
+class PreviewMsg(BaseModel):
+    """
+    미리보기 (preview, 묻고 답): 이 장 번호 뒤의 장 하나 (JPEG)
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["preview"] = "preview"
+    body: PreviewQuery
+
+
+class FramesQuery(BaseModel):
+    """
+    장 묻기.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    after_ms: float | None = None
+    """
+    이 버스 시각 [ms] 뒤에 찍힌 장. 없으면 묻는 때다. 버퍼([`CAMERA_BUFFER_MS`])보다 앞이면 버퍼의 가장 이른 장부터
+    답하고 머리에 `early`를 단다
+    """
+    count: Annotated[int, Field(ge=0)]
+    """
+    장 수 (1 ~ [`CAMERA_MAX_FRAMES`])
+    """
+    streams: list[str] | None = None
+    """
+    받을 흐름의 이름 (`depth`, `left`, `color`). 비면 모두
+    """
+    exposure: ExposureAny | ExposureSettled | ExposureValue | None = None
+    """
+    노출 조건. 없으면 아무 장이다
+    """
+    timeout_ms: Annotated[int | None, Field(ge=0)] = None
+    """
+    기다림 상한 [ms]. 없으면 2000 + 장 수 × 그 모드의 장 간격이다. 넘으면 낸 데까지 내고 `failed`로 끝낸다
+    """
+    tag: str | None = None
+    """
+    버티기 이름: 기록에 남고, 기록 재생 원천이 이것으로 그 판의 같은 이름표 장을 낸다
+    """
+
+
+class CameraControl(BaseModel):
+    """
+    조작: 준 것만 바꾼다.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    exposure: ExposureAuto | ExposureLock | ExposureFixed | None = None
+    mode: str | None = None
+    """
+    모드 (`1280x720@5+ir`): 카메라를 그 모드로 다시 연다
+    """
+
+
+class PlaneMsg(BaseModel):
+    """
+    장 묻기의 답 하나의 머리 (frames): 흐름 바이트가 뒤에 붙는다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["plane"] = "plane"
+    body: PlaneHead
+
+
+class PictureMsg(BaseModel):
+    """
+    JPEG 장의 머리 (preview의 답, video 흘림): JPEG가 뒤에 붙는다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["picture"] = "picture"
+    body: PictureHead
+
+
+class CameraReplyMsg(BaseModel):
+    """
+    조작의 답, 장을 다 내지 못한 장 묻기와 미리보기의 끝 (control, frames, preview): 봉투의 `id`가 물음의 번호다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["camera_reply"] = "camera_reply"
+    body: CameraReply
+
+
+class StreamInfo(BaseModel):
+    """
+    흐름 하나.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str
+    """
+    이름 (`depth`, `left`, `color`)
+    """
+    format: PixelFormat
+    width: Annotated[int, Field(ge=0)]
+    """
+    크기 [화소]
+    """
+    height: Annotated[int, Field(ge=0)]
+    lens: LensValues | None = None
+    """
+    렌즈 값 (카메라가 낸 공장 값, 이 모드의 것). 모르면 없다
+    """
+
+
+class RecordSetting(BaseModel):
+    """
+    기록 설정.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    lossless: LosslessPolicy
+    """
+    무손실 장을 쓰는 법
+    """
+    video: bool
+    """
+    영상 흘림(video)을 낸다
+    """
+    folder: str | None = None
+    """
+    무손실 장을 쓰는 폴더 (판 폴더의 `camera/<카메라>/`). 쓰지 않으면 없다
+    """
+    pause_when_idle: bool
+    """
+    팔이 꺼졌거나 사람 확인 잠금이 걸린 동안 기록을 멈춘다 (시험과 재기에서는 끈다)
+    """
+
+
+class CameraHealth(BaseModel):
+    """
+    건강.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    receiving: bool
+    """
+    최근 [`CAMERA_BUFFER_MS`] 안에 장이 왔다
+    """
+    received: Annotated[int, Field(ge=0)]
+    """
+    받은 장 수
+    """
+    missed: Annotated[int, Field(ge=0)]
+    """
+    빠진 장 (원천 → 카메라 모듈, 카메라 → 원천)
+    """
+    latency_ms: float | None = None
+    """
+    마지막 장의 찍힘 → 카메라 모듈 늦음 [ms]
+    """
+    clock_bound_ms: float | None = None
+    """
+    원천 시계를 버스 시각으로 바꾼 오차 한도 [ms]
+    """
+    buffered: Annotated[int, Field(ge=0)]
+    """
+    버퍼의 장 수
+    """
+    record: RecordState
+    """
+    기록 상태
+    """
+
+
 class PathMsg(BaseModel):
     """
     길 찾기와 길 보기 (request): 움직이지 않는다. 조종권 없이 묻는다
@@ -3403,6 +4030,188 @@ class RobotInfo(BaseModel):
     """
 
 
+class FramesMsg(BaseModel):
+    """
+    장 묻기 (frames, 묻고 답): 이 버스 시각 뒤에 찍힌 장. 답은 흐름마다 하나씩 오는 대로 온다. 묻는 쪽은 답
+    합치기를 끄고 묻는다 (Zenoh의 기본은 답을 물음이 끝난 뒤에 모으고 같은 키의 답은 마지막 하나만 남긴다)
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["frames"] = "frames"
+    body: FramesQuery
+
+
+class CameraControlMsg(BaseModel):
+    """
+    조작 (control, 묻고 답): 노출과 모드. 답은 새 값이 실린 첫 장을 본 뒤에 온다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["camera_control"] = "camera_control"
+    body: CameraControl
+
+
+class CameraHealthMsg(BaseModel):
+    """
+    건강 (health, [`CAMERA_HEALTH_PERIOD_MS`]마다)
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["camera_health"] = "camera_health"
+    body: CameraHealth
+
+
+class CameraModuleInfo(BaseModel):
+    """
+    카메라 모듈 정보.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    camera: str
+    """
+    셀 안의 자리 이름 (`wrist`, `cell`): 키의 `{camera}`
+    """
+    model: str
+    """
+    카메라 모델 ("D405")
+    """
+    source: CameraSource
+    """
+    원천
+    """
+    source_detail: str
+    """
+    원천의 자세한 것 (파이 주소, 기록 폴더)
+    """
+    mode: str | None = None
+    """
+    모드 (`1280x720@5+ir`). 아직 장을 받지 않았으면 없다
+    """
+    streams: list[StreamInfo]
+    """
+    흐름 (받은 장에서). 아직 장을 받지 않았으면 비었다
+    """
+    extrinsics: list[StreamExtrinsic] | None = None
+    """
+    흐름 사이 외부 값 (카메라의 공장 값)
+    """
+    depth_scale_m: float | None = None
+    """
+    깊이 한 칸 [m]. 깊이 흐름이 없으면 없다
+    """
+    exposure: CameraExposure | None = None
+    """
+    마지막 장의 노출
+    """
+    buffer_ms: Annotated[int, Field(ge=0)]
+    """
+    든 장의 길이 [ms] ([`CAMERA_BUFFER_MS`])
+    """
+    record: RecordSetting
+    """
+    기록 설정
+    """
+    api_version: str
+    """
+    API 판
+    """
+    schema_hash: str
+    """
+    버스 정의 파일의 지문 ([`super::RobotInfo::schema_hash`]와 같다)
+    """
+    module: str
+    """
+    카메라 모듈 프로그램과 커밋
+    """
+
+
+class CameraRecord(BaseModel):
+    """
+    묻고 답한 것 (기록): 물음과 낸 답의 머리.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str
+    """
+    물은 키
+    """
+    request: Annotated[FramesMsg | CameraControlMsg | PreviewMsg, Field(discriminator="type")]
+    """
+    물은 것
+    """
+    planes: list[PlaneHead] | None = None
+    """
+    낸 장의 머리 (장 묻기, 미리보기)
+    """
+    picture: PictureHead | None = None
+    """
+    낸 JPEG의 머리 (미리보기)
+    """
+    reply: CameraReply | None = None
+    """
+    끝의 답 (조작, 다 내지 못한 물음)
+    """
+    reply_t: Annotated[int, Field(ge=0)]
+    """
+    답을 마친 때 [ms] (버스 시각)
+    """
+
+
 class SceneAddMsg(BaseModel):
     """
     장면에 물체를 넣는다 (cell/scene). 같은 이름이 있으면 바꾼다
@@ -3610,6 +4419,60 @@ class ControllerEvent(BaseModel):
     """
     이벤트 (`kind`로 가른다, 0023의 2).
     """
+
+
+class CameraModuleInfoMsg(BaseModel):
+    """
+    카메라 모듈 정보 (info): 바뀔 때 내고, 내용 없이 물으면 같은 것을 답한다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["camera_module_info"] = "camera_module_info"
+    body: CameraModuleInfo
+
+
+class CameraRecordMsg(BaseModel):
+    """
+    묻고 답한 것 (record): 기록기가 구독한다. 화소는 없다
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["camera_record"] = "camera_record"
+    body: CameraRecord
 
 
 class MoveMsg(BaseModel):
@@ -3872,7 +4735,16 @@ type BusMessage = Annotated[
     | RobotInfoMsg
     | SceneMsg
     | ClockMsg
-    | RecordMsg,
+    | RecordMsg
+    | FramesMsg
+    | CameraControlMsg
+    | PreviewMsg
+    | CameraModuleInfoMsg
+    | CameraHealthMsg
+    | PlaneMsg
+    | PictureMsg
+    | CameraReplyMsg
+    | CameraRecordMsg,
     Field(discriminator="type", title="BusMessage"),
 ]
 """
@@ -3880,9 +4752,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.24"
+API_VERSION = "0.25"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "3ae0f7ab"
+SCHEMA_HASH = "1378431c"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",
@@ -3898,11 +4770,24 @@ KEYS: dict[str, str] = {
     "cell_stop": "cell/stop",
     "cell_confirm": "cell/confirm",
     "clock": "cell/clock",
+    "camera_info": "camera/{camera}/info",
+    "camera_health": "camera/{camera}/health",
+    "camera_frames": "camera/{camera}/frames",
+    "camera_control": "camera/{camera}/control",
+    "camera_preview": "camera/{camera}/preview",
+    "camera_video": "camera/{camera}/video",
+    "camera_record": "camera/{camera}/record",
 }
-"""버스 키의 꼴: {robot}에 로봇 이름을 넣는다 (crates/api의 bus::keys)"""
+"""버스 키의 꼴: {robot}에 로봇 이름, {camera}에 카메라 이름을 넣는다 (crates/api의 bus::keys)"""
 LEASE_PERIOD_MS = 200
 """임대 신호의 간격 [ms]"""
 LEASE_TIMEOUT_MS = 1000
 """이만큼 [ms] 임대 신호가 오지 않으면 로봇 모듈이 팔을 세우고 조종권을 놓는다"""
 CLOCK_PERIOD_MS = 10
 """셀 시계를 내는 간격 [ms]"""
+CAMERA_HEALTH_PERIOD_MS = 1000
+"""카메라 건강을 내는 간격 [ms]"""
+CAMERA_BUFFER_MS = 2000
+"""카메라 모듈이 들고 있는 최근 장의 길이 [ms]"""
+CAMERA_MAX_FRAMES = 10
+"""한 번에 묻는 장 수의 상한"""

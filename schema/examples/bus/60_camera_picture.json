@@ -1,0 +1,15 @@
+{
+  "sender": "camera-module/wrist",
+  "seq": 611,
+  "t": 1796649829300,
+  "type": "picture",
+  "body": {
+    "frame": 1521,
+    "stream": "left",
+    "captured_ms": 1796649828894.544,
+    "width": 1280,
+    "height": 720,
+    "bytes": 151832,
+    "quality": 90
+  }
+}

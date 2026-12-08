@@ -1,0 +1,56 @@
+{
+  "sender": "camera-module/wrist",
+  "seq": 55,
+  "t": 1796649829120,
+  "type": "camera_record",
+  "body": {
+    "key": "camera/wrist/frames",
+    "request": {
+      "sender": "jenga-perception",
+      "id": 41,
+      "seq": 12,
+      "t": 1796649828690,
+      "type": "frames",
+      "body": {
+        "after_ms": 1796649828500.0,
+        "count": 3,
+        "streams": [
+          "depth",
+          "left"
+        ],
+        "exposure": {
+          "kind": "settled"
+        },
+        "timeout_ms": 3000,
+        "tag": "s1-push-view-03"
+      }
+    },
+    "planes": [
+      {
+        "frame": 1520,
+        "index": 0,
+        "stream": "depth",
+        "format": "z16",
+        "width": 1280,
+        "height": 720,
+        "bytes": 1843200,
+        "captured_ms": 1796649828694.757,
+        "captured_source_s": 1796649828.6947,
+        "clock_bound_ms": 0.31,
+        "exposure": {
+          "exposure_us": 45848.0,
+          "gain": 16.0,
+          "auto_exposure": false
+        },
+        "mode": "1280x720@5+ir",
+        "depth_scale_m": 9.999999747378752e-05,
+        "tag": "s1-push-view-03"
+      }
+    ],
+    "reply": {
+      "code": "failed",
+      "detail": "기다림 상한 3000 ms 안에 맞는 장이 둘뿐이다"
+    },
+    "reply_t": 1796649831690
+  }
+}

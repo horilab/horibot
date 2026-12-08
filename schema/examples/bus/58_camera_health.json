@@ -1,0 +1,21 @@
+{
+  "sender": "camera-module/wrist",
+  "seq": 31,
+  "t": 1796649851000,
+  "type": "camera_health",
+  "body": {
+    "receiving": true,
+    "received": 152,
+    "missed": 0,
+    "latency_ms": 196.4,
+    "clock_bound_ms": 0.31,
+    "buffered": 10,
+    "record": {
+      "writing": false,
+      "paused": "팔이 꺼져 있다",
+      "saved": 9,
+      "dropped": 0,
+      "video": 120
+    }
+  }
+}

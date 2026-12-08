@@ -1,0 +1,17 @@
+{
+  "sender": "camera-module/wrist",
+  "id": 42,
+  "seq": 208,
+  "t": 1796649829110,
+  "type": "camera_reply",
+  "body": {
+    "code": "ok",
+    "first_frame": 1523,
+    "exposure": {
+      "exposure_us": 45848.0,
+      "gain": 16.0,
+      "auto_exposure": false
+    },
+    "mode": "1280x720@5+ir"
+  }
+}

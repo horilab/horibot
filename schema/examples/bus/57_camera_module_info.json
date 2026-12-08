@@ -1,0 +1,99 @@
+{
+  "sender": "camera-module/wrist",
+  "seq": 0,
+  "t": 1796649820000,
+  "type": "camera_module_info",
+  "body": {
+    "camera": "wrist",
+    "model": "D405",
+    "source": "pi",
+    "source_detail": "hori2.local:5555",
+    "mode": "1280x720@5+ir",
+    "streams": [
+      {
+        "name": "depth",
+        "format": "z16",
+        "width": 1280,
+        "height": 720,
+        "lens": {
+          "fx": 642.9957275390625,
+          "fy": 642.9957275390625,
+          "cx": 635.7635498046875,
+          "cy": 358.7763366699219,
+          "model": "distortion.brown_conrady",
+          "coeffs": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "name": "left",
+        "format": "uyvy",
+        "width": 1280,
+        "height": 720,
+        "lens": {
+          "fx": 642.9957275390625,
+          "fy": 642.9957275390625,
+          "cx": 635.7635498046875,
+          "cy": 358.7763366699219,
+          "model": "distortion.brown_conrady",
+          "coeffs": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "name": "color",
+        "format": "yuyv",
+        "width": 1280,
+        "height": 720
+      }
+    ],
+    "extrinsics": [
+      {
+        "from": "color",
+        "to": "depth",
+        "rotation": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "translation_m": [
+          -9.8e-06,
+          -1e-05,
+          0.0
+        ]
+      }
+    ],
+    "depth_scale_m": 9.999999747378752e-05,
+    "exposure": {
+      "exposure_us": 45848.0,
+      "gain": 16.0,
+      "auto_exposure": false
+    },
+    "buffer_ms": 2000,
+    "record": {
+      "lossless": "asked",
+      "video": true,
+      "folder": "records/games/2026-12-09_201500/camera/wrist",
+      "pause_when_idle": true
+    },
+    "api_version": "0.25",
+    "schema_hash": "0123abcd",
+    "module": "horibot-camera 0.1.0 (a205fbb)"
+  }
+}
