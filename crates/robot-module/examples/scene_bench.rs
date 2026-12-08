@@ -5,11 +5,17 @@
 //!     cargo run --release -p horibot-robot-module --example scene_bench -- --model <로봇 모델 파일>
 //!         --scene <장면 파일> --motions <동작 파일> [--collision data/collision] [--speed-deg-s 30]
 //!         [--rate-hz 30] [--out <결과 파일>] [--compare [--poses <자세 파일>]]
+//!         [--search [--seeds 20] [--threads 1] [--only 이름|이름] [--grasp-queries <물음 파일> --grasp-scene <장면 파일>]]
 //!
 //! `--compare`는 재지 않고 얼린 옛 셈(horibot-collision-reference)과 답을 견준다 (build/optimization-2026-12-07/plan.md의
 //! C0): 동작마다 길 검사, 같은 걸음의 자세 하나씩, 흐름 목표 사이의 길. `--poses`(부딪힘 검토의 자세 파일,
 //! `[{"tag": …, "q_deg": […]}, …]`)를 주면 자세마다 로봇 자신의 두 질문과 이웃한 자세 사이의 관절 이동도 견준다.
 //! 하나라도 다르면 오류로 끝난다.
+//!
+//! `--search`는 길 찾기(RRT-Connect와 지름길, 0046의 5)의 시간과 길의 꼴을 잰다 (고치기 전후를 견주는 자):
+//! 장면 여유로 곧은 길이 막힌 오가기마다, 그리고 잡기 물음마다 씨앗 1 ~ `--seeds`로 `Planner::plan`을 돌려 시간·길의
+//! 꼴을 내고, IK 한 번의 시간도 잰다. `Planner`가 안을 내보이지 않아, 찾기·지름길의 시간과 센 수는 그 알고리즘을
+//! 베낀 것(`Replica`)으로 재고, 베낀 것이 `Planner::plan`과 같은 길을 내는지 물음·씨앗마다 견준다.
 //!
 //! 동작 파일은 `{"motions": [{"name": …, "kind": …, "fingers_mm": …, "touch": [물체 이름…], "line": true,
 //! "poses": [{"q_deg": [J1 … J6], "flange_m": 4×4 또는 null}, …]}]}`이다. 설계 코드의 관절 각은 축 기울기 없는
@@ -200,6 +206,17 @@ struct Options {
     compare: bool,
     /// 견줄 때 로봇 자신의 질문을 볼 자세 파일
     poses: Option<PathBuf>,
+    /// 길 찾기 바닥값을 잰다 (`--search`, 아래 길 찾기 재기)
+    search: bool,
+    /// 길 찾기를 잴 씨앗 수 (1 ~ 이 수)
+    seeds: u64,
+    /// 길 찾기 재기에 더하는 잡기 물음 파일과 장면 파일
+    grasp_queries: Option<PathBuf>,
+    grasp_scene: Option<PathBuf>,
+    /// 길 찾기 재기를 나눠 돌릴 스레드 수
+    threads: usize,
+    /// 길 찾기 재기의 오가기를 이 이름들(`|`로 나눈 정확한 이름)로 줄인다. `-`면 오가기는 하지 않는다
+    only: Option<Vec<String>>,
 }
 
 impl Options {
@@ -209,10 +226,18 @@ impl Options {
         let mut collision = PathBuf::from("data/collision");
         let (mut speed_deg_s, mut rate_hz) = (30.0, 30.0);
         let (mut compare, mut poses) = (false, None);
+        let (mut search, mut seeds) = (false, 20u64);
+        let (mut grasp_queries, mut grasp_scene) = (None, None);
+        let mut threads = 1usize;
+        let mut only = None;
         let mut it = args.iter();
         while let Some(key) = it.next() {
             if key == "--compare" {
                 compare = true;
+                continue;
+            }
+            if key == "--search" {
+                search = true;
                 continue;
             }
             let value = it.next().ok_or_else(|| format!("{key}의 값이 없다"))?;
@@ -228,6 +253,11 @@ impl Options {
                 "--rate-hz" => rate_hz = number()?,
                 "--out" => out = Some(PathBuf::from(value)),
                 "--poses" => poses = Some(PathBuf::from(value)),
+                "--seeds" => seeds = number()? as u64,
+                "--threads" => threads = number()? as usize,
+                "--only" => only = Some(value.split('|').map(str::to_owned).collect()),
+                "--grasp-queries" => grasp_queries = Some(PathBuf::from(value)),
+                "--grasp-scene" => grasp_scene = Some(PathBuf::from(value)),
                 _ => return Err(format!("모르는 인자: {key}")),
             }
         }
@@ -241,6 +271,12 @@ impl Options {
             out,
             compare,
             poses,
+            search,
+            seeds,
+            grasp_queries,
+            grasp_scene,
+            threads,
+            only,
         })
     }
 }
@@ -470,6 +506,9 @@ fn main() -> Result<(), String> {
     }
     if options.compare {
         return compare(&options, &file);
+    }
+    if options.search {
+        return search(&options, &robot, &own, &kin, &limits, &scene, &file);
     }
     // 손가락 폭마다 물체와 견줄 모형 (폭은 몇 가지뿐이다)
     let mut grips: Vec<(f64, Model)> = Vec::new();
@@ -1021,4 +1060,748 @@ fn compare(options: &Options, file: &MotionFile) -> Result<(), String> {
     }
     println!("옛 셈과 모두 같다");
     Ok(())
+}
+
+// ===== 길 찾기 바닥값 (--search) =====
+
+/// 잡기 물음 파일 (로봇 모듈 `path`의 물음 가운데 from·to가 관절 각 [°]인 것).
+#[derive(Deserialize)]
+struct GraspQueryFile {
+    queries: Vec<GraspQuery>,
+}
+
+#[derive(Deserialize)]
+struct GraspQuery {
+    name: String,
+    from: [f64; 6],
+    to: [f64; 6],
+}
+
+/// `path.rs`의 `Rng`와 같은 수열 (SplitMix64).
+struct SplitMix(u64);
+
+impl SplitMix {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.unit() * n as f64) as usize % n.max(1)
+    }
+}
+
+struct SearchTree {
+    nodes: Vec<[f64; 6]>,
+    parent: Vec<usize>,
+}
+
+impl SearchTree {
+    fn new(root: [f64; 6]) -> Self {
+        Self {
+            nodes: vec![root],
+            parent: vec![0],
+        }
+    }
+
+    fn chain(&self, mut index: usize) -> Vec<[f64; 6]> {
+        let mut out = vec![self.nodes[index]];
+        while index != 0 {
+            index = self.parent[index];
+            out.push(self.nodes[index]);
+        }
+        out
+    }
+}
+
+enum Grow {
+    Reached(usize),
+    Advanced(usize),
+    Trapped,
+}
+
+/// `path.rs`의 `Planner`를 베낀 것 (`plan`, `connect`, `extend`, `shortcut`). 단계마다 시간과 센 수를 낸다. 알고리즘은
+/// 바꾸지 않았고, 같은 씨앗이면 `Planner::plan`과 같은 길을 낸다 (물음마다 견준다).
+struct Replica<'a> {
+    check: SceneCheck<'a>,
+    strict: Model,
+    limits: [[f64; 2]; 6],
+    weights: [f64; 6],
+    rng: SplitMix,
+    /// 곧은 토막 검사(`free`) 횟수
+    free_calls: u64,
+}
+
+/// 찾은 길: 경유 자세, 만든 자세 수, 곧은 길인지, 가장 빠듯한 여유와 거리.
+type Found = (Vec<[f64; 6]>, usize, bool, f32, f32);
+
+/// 베낀 길 찾기의 결과.
+struct Replayed {
+    found: Result<Found, String>,
+    /// 지름길 전의 길 (찾지 못했거나 곧은 길이면 없다)
+    raw: Option<Vec<[f64; 6]>>,
+    /// 앞 검사(곧은 길 포함), 찾기, 지름길, 끝 다시 보기 [ms]
+    ms: [f64; 4],
+    /// 찾기와 지름길이 부른 곧은 토막 검사 수
+    free_search: u64,
+    free_shortcut: u64,
+    /// 단계마다 (GJK, 부품 자리, 상자 짝): 기능 counters로 빌드했을 때만 찬다 [앞 검사, 찾기, 지름길, 끝]
+    counts: [[u64; 3]; 4],
+}
+
+fn take_counts() -> [u64; 3] {
+    #[cfg(feature = "counters")]
+    return horibot_collision::counters::take();
+    #[cfg(not(feature = "counters"))]
+    [0; 3]
+}
+
+/// 단계 하나가 끝났다: 걸린 시간과 센 수를 적고 시계를 다시 맞춘다.
+struct Stages {
+    since: Instant,
+    ms: [f64; 4],
+    counts: [[u64; 3]; 4],
+}
+
+impl Stages {
+    fn new() -> Self {
+        take_counts();
+        Self {
+            since: Instant::now(),
+            ms: [0.0; 4],
+            counts: [[0; 3]; 4],
+        }
+    }
+
+    fn done(&mut self, phase: usize) {
+        self.ms[phase] += ms(self.since);
+        let counts = take_counts();
+        for (total, add) in self.counts[phase].iter_mut().zip(counts) {
+            *total += add;
+        }
+        self.since = Instant::now();
+    }
+
+    fn fail(mut self, phase: usize, why: &str) -> Replayed {
+        self.done(phase);
+        Replayed {
+            found: Err(why.to_owned()),
+            raw: None,
+            ms: self.ms,
+            free_search: 0,
+            free_shortcut: 0,
+            counts: self.counts,
+        }
+    }
+}
+
+impl<'a> Replica<'a> {
+    fn new(check: SceneCheck<'a>, limits: [[f64; 2]; 6], seed: u64) -> Self {
+        let reach = check.own.reach();
+        Self {
+            strict: check.own.without_rest_contact(),
+            check,
+            limits,
+            weights: reach.map(f64::from),
+            rng: SplitMix(seed),
+            free_calls: 0,
+        }
+    }
+
+    fn strict(&self) -> SceneCheck<'_> {
+        SceneCheck {
+            own: &self.strict,
+            ..self.check
+        }
+    }
+
+    fn distance(&self, a: &[f64; 6], b: &[f64; 6]) -> f64 {
+        (0..6).map(|k| self.weights[k] * (a[k] - b[k]).abs()).sum()
+    }
+
+    fn free(&mut self, a: &[f64; 6], b: &[f64; 6]) -> bool {
+        self.free_calls += 1;
+        self.strict().path(a, b).is_ok()
+    }
+
+    fn within_limits(&self, q: &[f64; 6]) -> bool {
+        q.iter()
+            .zip(&self.limits)
+            .all(|(v, [lo, hi])| *v >= *lo - 1e-9 && *v <= *hi + 1e-9)
+    }
+
+    fn sample(&mut self) -> [f64; 6] {
+        let limits = self.limits;
+        std::array::from_fn(|k| limits[k][0] + (limits[k][1] - limits[k][0]) * self.rng.unit())
+    }
+
+    fn plan(&mut self, from: [f64; 6], to: [f64; 6]) -> Replayed {
+        let mut stages = Stages::new();
+        for q in [&from, &to] {
+            if !self.within_limits(q) {
+                return stages.fail(0, "한계 밖");
+            }
+        }
+        if self.check.polyline(&from, &[]).is_err() {
+            return stages.fail(0, "시작이 막혔다");
+        }
+        if self.check.clearance(&to, WINDOW_MM).slack < 0.0 {
+            return stages.fail(0, "끝이 막혔다");
+        }
+        let model = self.check.own;
+        let above = model.rest_path().map(|(_, above)| above);
+        let via_above = |q: [f64; 6]| match above {
+            Some(above) if model.on_rest_path(&q) => above,
+            _ => q,
+        };
+        let (start, end) = (via_above(from), via_above(to));
+        let mut raw = None;
+        let (mut free_search, mut free_shortcut) = (0, 0);
+        let (middle, nodes) = if start == end {
+            (vec![start], 0)
+        } else if self.strict().path(&start, &end).is_ok() {
+            (vec![start, end], 0)
+        } else {
+            let strict = self.strict();
+            if strict.polyline(&start, &[]).is_err() {
+                return stages.fail(0, "시작 쪽이 막혔다");
+            }
+            if strict.clearance(&end, WINDOW_MM).slack < 0.0 {
+                return stages.fail(0, "끝 쪽이 막혔다");
+            }
+            stages.done(0);
+            let before = self.free_calls;
+            let connected = self.connect(start, end);
+            free_search = self.free_calls - before;
+            stages.done(1);
+            match connected {
+                Ok((path, nodes)) => {
+                    raw = Some(path.clone());
+                    let before = self.free_calls;
+                    let short = self.shortcut(path);
+                    free_shortcut = self.free_calls - before;
+                    stages.done(2);
+                    (short, nodes)
+                }
+                Err(why) => {
+                    return Replayed {
+                        found: Err(why),
+                        raw: None,
+                        ms: stages.ms,
+                        free_search,
+                        free_shortcut: 0,
+                        counts: stages.counts,
+                    };
+                }
+            }
+        };
+        if raw.is_none() {
+            stages.done(0);
+        }
+        let mut waypoints = Vec::with_capacity(middle.len() + 2);
+        if start != from {
+            waypoints.push(from);
+        }
+        waypoints.extend(middle);
+        if end != to {
+            waypoints.push(to);
+        }
+        let (first, rest) = waypoints.split_first().expect("자세가 있다");
+        let report = self.check.polyline(first, rest);
+        let Ok(report) = report else {
+            return stages.fail(3, "다시 보니 막혔다");
+        };
+        stages.done(3);
+        let direct = waypoints.len() <= 2 && nodes == 0;
+        Replayed {
+            found: Ok((
+                waypoints,
+                nodes,
+                direct,
+                report.tightest.slack,
+                report.tightest.distance,
+            )),
+            raw,
+            ms: stages.ms,
+            free_search,
+            free_shortcut,
+            counts: stages.counts,
+        }
+    }
+
+    fn connect(&mut self, from: [f64; 6], to: [f64; 6]) -> Result<(Vec<[f64; 6]>, usize), String> {
+        let mut trees = [SearchTree::new(from), SearchTree::new(to)];
+        let mut swapped = false;
+        while trees[0].nodes.len() + trees[1].nodes.len() < horibot_robot_module::path::MAX_NODES {
+            let target = if self.rng.unit() < 0.05 {
+                trees[1].nodes[0]
+            } else {
+                self.sample()
+            };
+            if let Grow::Reached(a) | Grow::Advanced(a) = self.extend(&mut trees[0], &target) {
+                let reached = trees[0].nodes[a];
+                let mut result = self.extend(&mut trees[1], &reached);
+                while let Grow::Advanced(_) = result {
+                    result = self.extend(&mut trees[1], &reached);
+                }
+                if let Grow::Reached(b) = result {
+                    let mut first = trees[0].chain(a);
+                    first.reverse();
+                    let second = trees[1].chain(b);
+                    first.extend(second.into_iter().skip(1));
+                    if swapped {
+                        first.reverse();
+                    }
+                    return Ok((first, trees[0].nodes.len() + trees[1].nodes.len()));
+                }
+            }
+            trees.swap(0, 1);
+            swapped = !swapped;
+        }
+        Err("자세를 다 만들어도 못 찾았다".to_owned())
+    }
+
+    fn extend(&mut self, tree: &mut SearchTree, target: &[f64; 6]) -> Grow {
+        let step_mm = horibot_robot_module::path::STEP_MM;
+        let (near, distance) = tree
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, q)| (i, self.distance(q, target)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("나무에는 뿌리가 있다");
+        let start = tree.nodes[near];
+        let (next, reached) = if distance <= step_mm {
+            (*target, true)
+        } else {
+            let u = step_mm / distance;
+            (
+                std::array::from_fn(|k| start[k] + (target[k] - start[k]) * u),
+                false,
+            )
+        };
+        if !self.within_limits(&next) || !self.free(&start, &next) {
+            return Grow::Trapped;
+        }
+        tree.nodes.push(next);
+        tree.parent.push(near);
+        let index = tree.nodes.len() - 1;
+        if reached {
+            Grow::Reached(index)
+        } else {
+            Grow::Advanced(index)
+        }
+    }
+
+    /// `path.rs`의 `shorten`과 같다: 막힌 것으로 본 짝은 다시 검사하지 않는다.
+    fn shortcut(&mut self, mut path: Vec<[f64; 6]>) -> Vec<[f64; 6]> {
+        let mut blocked: Vec<([f64; 6], [f64; 6])> = Vec::new();
+        for _ in 0..horibot_robot_module::path::SHORTCUT_TRIES {
+            if path.len() <= 2 {
+                break;
+            }
+            let i = self.rng.below(path.len() - 2);
+            let j = i + 2 + self.rng.below(path.len() - i - 2);
+            let pair = (path[i], path[j]);
+            if blocked.contains(&pair) {
+                continue;
+            }
+            if self.free(&path[i], &path[j]) {
+                path.drain(i + 1..j);
+            } else {
+                blocked.push(pair);
+            }
+        }
+        let mut out = vec![path[0]];
+        let mut i = 0;
+        while i < path.len() - 1 {
+            let mut j = path.len() - 1;
+            while j > i + 1
+                && (blocked.contains(&(path[i], path[j])) || !self.free(&path[i], &path[j]))
+            {
+                j -= 1;
+            }
+            out.push(path[j]);
+            i = j;
+        }
+        out
+    }
+}
+
+/// 물음 하나·씨앗 하나의 값 (원본).
+#[derive(Serialize)]
+struct SearchRow {
+    group: String,
+    name: String,
+    seed: u64,
+    found: bool,
+    /// 못 찾은 까닭 (찾았으면 없다)
+    error: Option<String>,
+    direct: bool,
+    /// `Planner::plan` 한 번의 시간 [ms] (씨앗 1 ~ VERIFY_SEEDS) 또는 베낀 것의 단계 시간 합
+    plan_ms: f64,
+    /// 베낀 길 찾기의 단계 시간 [ms]: 앞 검사(곧은 길 포함), 찾기, 지름길, 끝 다시 보기
+    pre_ms: f64,
+    search_ms: f64,
+    shortcut_ms: f64,
+    post_ms: f64,
+    /// 베낀 것이 `Planner::plan`과 같은 길과 만든 자세 수를 냈다 (씨앗 1 ~ VERIFY_SEEDS만 견준다)
+    replica_same: Option<bool>,
+    /// 두 나무에 만든 자세 수 (곧은 길이면 0)
+    nodes: usize,
+    /// 지름길 전의 경유 자세 수와 길의 길이 [mm]
+    raw_points: usize,
+    raw_length_mm: f64,
+    /// 찾기·지름길이 부른 곧은 토막 검사 수
+    free_search: u64,
+    free_shortcut: u64,
+    /// 경유 자세 수 (시작·끝 포함)
+    waypoints: usize,
+    /// 길의 길이 (`Planner::distance`의 합) [mm]와 시작에서 끝까지 곧게 잰 값
+    length_mm: f64,
+    straight_mm: f64,
+    /// 관절마다 돈 각의 합 [°]와 시작에서 끝까지 곧게 잰 관절마다의 각 [°]
+    joint_deg: [f64; 6],
+    straight_joint_deg: [f64; 6],
+    /// 길에서 가장 빠듯한 여유 (남는 거리) [mm]와 그 거리
+    slack_mm: Option<f32>,
+    distance_mm: Option<f32>,
+    /// 단계마다 (GJK, 부품 자리, 상자 짝) [앞 검사, 찾기, 지름길, 끝]: 기능 counters로 빌드했을 때만 의미가 있다
+    counts: [[u64; 3]; 4],
+}
+
+#[derive(Serialize)]
+struct SearchOutput {
+    scene: String,
+    objects: usize,
+    margin_mm: f32,
+    planning_margin_mm: f32,
+    counters: bool,
+    seeds: u64,
+    /// 오가기 가운데 장면 여유로 곧은 길이 막힌 수
+    blocked_trips: usize,
+    rows: Vec<SearchRow>,
+    /// IK 한 번(해 모두, 보정 기구학)의 시간 [µs]와 낸 해의 수
+    ik_us: Vec<f64>,
+    ik_solutions: Vec<usize>,
+}
+
+/// `Planner::plan`을 돌려 베낀 것과 견주는 씨앗 수 (찾는 데 씨앗마다 수 초가 걸려 모든 씨앗을 두 번 돌리지 않는다)
+const VERIFY_SEEDS: u64 = 3;
+
+struct SearchCase {
+    group: &'static str,
+    name: String,
+    from: [f64; 6],
+    to: [f64; 6],
+}
+
+fn run_search(
+    out: &mut Vec<SearchRow>,
+    case: &SearchCase,
+    check: SceneCheck<'_>,
+    limits: [[f64; 2]; 6],
+    seeds: u64,
+) {
+    use horibot_robot_module::path::Planner;
+    let begun = Instant::now();
+    let before = out.len();
+    for seed in 1..=seeds {
+        let replayed = Replica::new(check, limits, seed).plan(case.from, case.to);
+        // 베낀 것의 단계 시간 합: `Planner::plan`을 따로 돌리지 않은 씨앗의 한 번 시간
+        let replica_ms: f64 = replayed.ms.iter().sum();
+        // Planner::plan은 씨앗 1 ~ VERIFY_SEEDS에서만 돌려 베낀 것과 견주고 시간을 잰다 (찾는 데 수 초가 걸려서)
+        let verified = seed <= VERIFY_SEEDS;
+        let (real, plan_ms, replica_same) = if verified {
+            let mut planner = Planner::new(check, limits, seed);
+            let t = Instant::now();
+            let real = planner.plan(case.from, case.to);
+            let plan_ms = ms(t);
+            let same = match (&real, &replayed.found) {
+                (Ok(plan), Ok((waypoints, nodes, direct, _, _))) => {
+                    plan.waypoints == *waypoints && plan.nodes == *nodes && plan.direct == *direct
+                }
+                (Err(_), Err(_)) => true,
+                _ => false,
+            };
+            (Some(real), plan_ms, Some(same))
+        } else {
+            (None, replica_ms, None)
+        };
+        // 낸 값은 베낀 것에서 읽는다 (견준 씨앗은 같다고 확인한다)
+        let detail = match (&real, &replayed.found) {
+            (Some(Err(no)), _) => Some(no.detail.clone()),
+            (_, Err(why)) => Some(why.clone()),
+            _ => None,
+        };
+        let weights = check.own.reach().map(f64::from);
+        let dist = |a: &[f64; 6], b: &[f64; 6]| -> f64 {
+            (0..6).map(|k| weights[k] * (a[k] - b[k]).abs()).sum()
+        };
+        let length =
+            |path: &[[f64; 6]]| -> f64 { path.windows(2).map(|w| dist(&w[0], &w[1])).sum() };
+        let (waypoints, slack, distance, found, direct, nodes) = match &replayed.found {
+            Ok((waypoints, nodes, direct, slack, distance)) => (
+                waypoints.clone(),
+                Some(*slack),
+                Some(*distance),
+                true,
+                *direct,
+                *nodes,
+            ),
+            Err(_) => (Vec::new(), None, None, false, false, 0),
+        };
+        eprintln!(
+            "    {} 씨앗 {seed}: {plan_ms:.1} ms, {}",
+            case.name,
+            match &detail {
+                None => format!("찾음 (자세 {nodes}개)"),
+                Some(why) => format!("못 찾음: {why}"),
+            }
+        );
+        let mut joint_deg = [0.0f64; 6];
+        for w in waypoints.windows(2) {
+            for k in 0..6 {
+                joint_deg[k] += (w[1][k] - w[0][k]).abs().to_degrees();
+            }
+        }
+        out.push(SearchRow {
+            group: case.group.to_owned(),
+            name: case.name.clone(),
+            seed,
+            found,
+            error: detail,
+            direct,
+            plan_ms,
+            pre_ms: replayed.ms[0],
+            search_ms: replayed.ms[1],
+            shortcut_ms: replayed.ms[2],
+            post_ms: replayed.ms[3],
+            replica_same,
+            nodes,
+            raw_points: replayed.raw.as_ref().map_or(0, Vec::len),
+            raw_length_mm: replayed.raw.as_ref().map_or(0.0, |p| length(p)),
+            free_search: replayed.free_search,
+            free_shortcut: replayed.free_shortcut,
+            waypoints: waypoints.len(),
+            length_mm: length(&waypoints),
+            straight_mm: dist(&case.from, &case.to),
+            joint_deg,
+            straight_joint_deg: std::array::from_fn(|k| {
+                (case.to[k] - case.from[k]).abs().to_degrees()
+            }),
+            slack_mm: slack,
+            distance_mm: distance,
+            counts: replayed.counts,
+        });
+    }
+    let mine = &out[before..];
+    eprintln!(
+        "  {} / {}: {:.1} s, 못 찾음 {}",
+        case.group,
+        case.name,
+        begun.elapsed().as_secs_f64(),
+        mine.iter().filter(|r| !r.found).count()
+    );
+}
+
+fn touch_rules(motion: &Motion) -> Rules {
+    Rules {
+        touch: motion
+            .touch
+            .iter()
+            .map(|name| (ArmSide::Fingers, OtherSide::Object(name.clone())))
+            .collect(),
+        margins: Vec::new(),
+    }
+}
+
+fn search(
+    options: &Options,
+    robot: &RobotFile,
+    own: &Model,
+    kin: &Kinematics,
+    limits: &[(f64, f64); 6],
+    scene: &Scene,
+    file: &MotionFile,
+) -> Result<(), String> {
+    use horibot_robot_module::path::EXTRA_MARGIN_MM;
+    let nominal = kin.untilted();
+    let planning = own.with_margin(own.margin() + EXTRA_MARGIN_MM);
+    let mut grips: Vec<(f64, Model)> = Vec::new();
+    // (물음, 그 동작)
+    let mut cases: Vec<(SearchCase, &Motion)> = Vec::new();
+    for motion in file.motions.iter().filter(|m| {
+        m.kind == "오가기"
+            && options
+                .only
+                .as_ref()
+                .is_none_or(|names| names.contains(&m.name))
+    }) {
+        let Ok(solved) = solve_path(motion, kin, &nominal, limits) else {
+            continue;
+        };
+        let path = solved.path;
+        if !grips.iter().any(|(w, _)| *w == motion.fingers_mm) {
+            grips.push((
+                motion.fingers_mm,
+                own.with_fingers(Fingers::At(motion.fingers_mm))?,
+            ));
+        }
+        let grip = &grips
+            .iter()
+            .find(|(w, _)| *w == motion.fingers_mm)
+            .expect("폭마다 만들었다")
+            .1;
+        let rules = touch_rules(motion);
+        // 곧은 길이 장면 여유로 막혔는지는 계획 여유 없이 (scene_bench의 판정과 같다)
+        let check = SceneCheck {
+            own,
+            grip,
+            scene,
+            rules: &rules,
+        };
+        if check.polyline(&path[0], &path[1..]).is_ok() {
+            continue;
+        }
+        cases.push((
+            SearchCase {
+                group: "오가기",
+                name: motion.name.clone(),
+                from: path[0],
+                to: *path.last().expect("자세가 있다"),
+            },
+            motion,
+        ));
+    }
+    let blocked_trips = cases.len();
+    println!("곧은 길이 막힌 오가기 {blocked_trips}개");
+    let limits_rad = robot.limits_rad;
+    let mut rows = Vec::new();
+    // 물음(여러 씨앗)마다 한 일이라 스레드로 나눈다. 시간은 나눈 만큼 같이 도는 일에 흔들린다
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: std::sync::Mutex<Vec<(usize, Vec<SearchRow>)>> = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..options.threads.max(1) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some((case, motion)) = cases.get(index) else {
+                        break;
+                    };
+                    let grip = &grips
+                        .iter()
+                        .find(|(w, _)| *w == motion.fingers_mm)
+                        .expect("폭마다 만들었다")
+                        .1;
+                    let rules = touch_rules(motion);
+                    let check = SceneCheck {
+                        own: &planning,
+                        grip,
+                        scene,
+                        rules: &rules,
+                    };
+                    let mut mine = Vec::new();
+                    run_search(&mut mine, case, check, limits_rad, options.seeds);
+                    done.lock().expect("잠금").push((index, mine));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().expect("잠금");
+    done.sort_by_key(|(index, _)| *index);
+    for (_, mine) in done {
+        rows.extend(mine);
+    }
+    if let (Some(queries), Some(grasp_scene)) = (&options.grasp_queries, &options.grasp_scene) {
+        let text =
+            fs::read_to_string(queries).map_err(|e| format!("{}: {e}", queries.display()))?;
+        let queries: GraspQueryFile =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file_name(&text)))?;
+        let scene = Scene::load(grasp_scene)?;
+        // 로봇 모듈 path 명령처럼: 손가락 0 mm 한 모형에 계획 여유를 더해 own과 grip 모두로 본다
+        let model = robot
+            .model(&options.collision, Fingers::At(0.0))?
+            .with_margin(own.margin() + EXTRA_MARGIN_MM);
+        let rules = Rules::default();
+        let check = SceneCheck {
+            own: &model,
+            grip: &model,
+            scene: &scene,
+            rules: &rules,
+        };
+        for query in &queries.queries {
+            let case = SearchCase {
+                group: "잡기",
+                name: query.name.clone(),
+                from: query.from.map(f64::to_radians),
+                to: query.to.map(f64::to_radians),
+            };
+            run_search(&mut rows, &case, check, limits_rad, options.seeds);
+        }
+    }
+    // IK 한 번 (해 모두, 보정 기구학): 동작의 플랜지 자세마다 다섯 번
+    let targets: Vec<Pose> = file
+        .motions
+        .iter()
+        .flat_map(|m| m.poses.iter())
+        .filter_map(|p| p.flange_m.as_ref().map(pose_of))
+        .collect();
+    for target in targets.iter().take(50) {
+        let _ = kin.inverse(target);
+    }
+    let (mut ik_us, mut ik_solutions) = (Vec::new(), Vec::new());
+    for target in &targets {
+        for _ in 0..5 {
+            let t = Instant::now();
+            let solutions = kin.inverse(target);
+            ik_us.push(t.elapsed().as_secs_f64() * 1e6);
+            ik_solutions.push(solutions.len());
+        }
+    }
+    let mismatched = rows
+        .iter()
+        .filter(|r| r.replica_same == Some(false))
+        .count();
+    let found = rows.iter().filter(|r| r.found).count();
+    println!(
+        "길 찾기 {}번 (찾음 {found}, 못 찾음 {}), 베낀 것과 다른 것 {mismatched}개, IK {}번",
+        rows.len(),
+        rows.len() - found,
+        ik_us.len()
+    );
+    if let Some(out) = &options.out {
+        let output = SearchOutput {
+            scene: scene.name.clone(),
+            objects: scene.objects.len(),
+            margin_mm: own.margin(),
+            planning_margin_mm: planning.margin(),
+            counters: cfg!(feature = "counters"),
+            seeds: options.seeds,
+            blocked_trips,
+            rows,
+            ik_us,
+            ik_solutions,
+        };
+        let text = serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?;
+        fs::write(out, text + "\n").map_err(|e| format!("{}: {e}", out.display()))?;
+        println!("썼다: {}", out.display());
+    }
+    if mismatched > 0 {
+        return Err(format!(
+            "베낀 길 찾기가 Planner::plan과 다른 길을 낸 것 {mismatched}개"
+        ));
+    }
+    Ok(())
+}
+
+fn file_name(text: &str) -> String {
+    format!("잡기 물음 파일 ({}자)", text.len())
 }

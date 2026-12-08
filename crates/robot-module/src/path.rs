@@ -371,31 +371,56 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// 지름길: 마구 고른 두 경유 자세 사이가 곧게 지나가면 사이를 뺀다. 끝에 앞에서부터 가장 멀리 곧게 닿는 자세로
-    /// 건너뛰기를 한 번 한다.
-    fn shortcut(&mut self, mut path: Vec<[f64; 6]>) -> Vec<[f64; 6]> {
-        for _ in 0..SHORTCUT_TRIES {
-            if path.len() <= 2 {
-                break;
-            }
-            let i = self.rng.below(path.len() - 2);
-            let j = i + 2 + self.rng.below(path.len() - i - 2);
-            if self.free(&path[i], &path[j]) {
-                path.drain(i + 1..j);
-            }
-        }
-        let mut out = vec![path[0]];
-        let mut i = 0;
-        while i < path.len() - 1 {
-            let mut j = path.len() - 1;
-            while j > i + 1 && !self.free(&path[i], &path[j]) {
-                j -= 1;
-            }
-            out.push(path[j]);
-            i = j;
-        }
+    /// 지름길 ([`shorten`]).
+    fn shortcut(&mut self, path: Vec<[f64; 6]>) -> Vec<[f64; 6]> {
+        let mut rng = std::mem::replace(&mut self.rng, Rng::new(0));
+        let out = shorten(path, &mut rng, |a, b| self.free(a, b));
+        self.rng = rng;
         out
     }
+}
+
+/// 지름길: 마구 고른 두 경유 자세 사이가 곧게 지나가면(`free`) 사이를 뺀다. 끝에 앞에서부터 가장 멀리 곧게 닿는
+/// 자세로 건너뛰기를 한 번 한다.
+///
+/// 막힌 것으로 본 짝은 다시 검사하지 않는다: 같은 두 자세면 답이 같다. 길이 줄어 경유 자세가 셋이 되면 고를 수 있는
+/// 짝이 (시작, 끝) 하나뿐인데, 그 짝은 곧은 길이 막혀서 찾기를 시작한 짝이다. 다시 검사하던 때는 남은 시도가 모두
+/// 그 긴 토막의 검사여서, 막힌 오가기 33개에서 한 번 시간의 79 %가 지름길이었다 (2026-12-08 재기). 마구 고르기는
+/// 그대로 뽑으므로 나오는 길과 그 뒤의 수열은 바꾸기 전과 같다.
+fn shorten(
+    mut path: Vec<[f64; 6]>,
+    rng: &mut Rng,
+    mut free: impl FnMut(&[f64; 6], &[f64; 6]) -> bool,
+) -> Vec<[f64; 6]> {
+    // 많아야 시도 수만큼이라 다 훑어도 검사 한 번(ms)보다 훨씬 싸다
+    let mut blocked: Vec<([f64; 6], [f64; 6])> = Vec::new();
+    for _ in 0..SHORTCUT_TRIES {
+        if path.len() <= 2 {
+            break;
+        }
+        let i = rng.below(path.len() - 2);
+        let j = i + 2 + rng.below(path.len() - i - 2);
+        let pair = (path[i], path[j]);
+        if blocked.contains(&pair) {
+            continue;
+        }
+        if free(&path[i], &path[j]) {
+            path.drain(i + 1..j);
+        } else {
+            blocked.push(pair);
+        }
+    }
+    let mut out = vec![path[0]];
+    let mut i = 0;
+    while i < path.len() - 1 {
+        let mut j = path.len() - 1;
+        while j > i + 1 && (blocked.contains(&(path[i], path[j])) || !free(&path[i], &path[j])) {
+            j -= 1;
+        }
+        out.push(path[j]);
+        i = j;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -414,6 +439,63 @@ mod tests {
         assert_ne!(xs, zs);
         assert!(xs.iter().all(|x| (0.0..1.0).contains(x)));
         assert!((0..100).all(|_| a.below(3) < 3));
+    }
+
+    /// 막힌 짝도 다시 검사하던 바꾸기 전의 지름길.
+    fn shorten_rechecking(
+        mut path: Vec<[f64; 6]>,
+        rng: &mut Rng,
+        mut free: impl FnMut(&[f64; 6], &[f64; 6]) -> bool,
+    ) -> Vec<[f64; 6]> {
+        for _ in 0..SHORTCUT_TRIES {
+            if path.len() <= 2 {
+                break;
+            }
+            let i = rng.below(path.len() - 2);
+            let j = i + 2 + rng.below(path.len() - i - 2);
+            if free(&path[i], &path[j]) {
+                path.drain(i + 1..j);
+            }
+        }
+        let mut out = vec![path[0]];
+        let mut i = 0;
+        while i < path.len() - 1 {
+            let mut j = path.len() - 1;
+            while j > i + 1 && !free(&path[i], &path[j]) {
+                j -= 1;
+            }
+            out.push(path[j]);
+            i = j;
+        }
+        out
+    }
+
+    #[test]
+    fn the_shortcut_gives_the_same_path_without_rechecking_blocked_pairs() {
+        // 경유 자세 60개. 가짜 검사는 두 자세로만 정해진다: 15칸 넘게 건너뛰는 짝(곧 시작 → 끝)은 늘 막히고, 나머지는
+        // 자세 값에 따라 막히거나 지난다
+        let path: Vec<[f64; 6]> = (0..60)
+            .map(|k| [k as f64, (k * 7 % 11) as f64, 0.0, 0.0, 0.0, 0.0])
+            .collect();
+        let free = |a: &[f64; 6], b: &[f64; 6]| {
+            b[0] - a[0] < 15.0 && (a[0] * 13.0 + b[0] * 7.0 + a[1]) as i64 % 3 != 0
+        };
+        let (mut before, mut after) = (0, 0);
+        for seed in 0..20 {
+            let (mut old_rng, mut new_rng) = (Rng::new(seed), Rng::new(seed));
+            let old = shorten_rechecking(path.clone(), &mut old_rng, |a, b| {
+                before += 1;
+                free(a, b)
+            });
+            let new = shorten(path.clone(), &mut new_rng, |a, b| {
+                after += 1;
+                free(a, b)
+            });
+            assert_eq!(old, new, "씨앗 {seed}");
+            assert!(new.len() > 2, "시작 → 끝은 막혔다");
+            assert_eq!(old_rng.next_u64(), new_rng.next_u64(), "뒤의 수열도 같다");
+        }
+        assert!(after * 2 < before, "검사 {before}번 → {after}번");
     }
 
     use std::sync::Arc;
