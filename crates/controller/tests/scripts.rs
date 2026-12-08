@@ -17,7 +17,7 @@ use horibot_controller::installation::Installation;
 use horibot_controller::joints::{Caps, Joints, Servo};
 use horibot_controller::runloop::RunLoop;
 use horibot_controller::runner::{Runner, Script, Status, Step};
-use horibot_controller::settings::{Joint, RAD_PER_STEP, Settings};
+use horibot_controller::settings::{JOINT_NAMES, Joint, RAD_PER_STEP, Settings};
 use horibot_controller::trial::{self, Trials};
 use horibot_servo::sim::{SimBus, SimServo};
 
@@ -161,6 +161,7 @@ fn the_script_folders_hold_the_known_scripts() {
             "breakaway.toml",
             "compare.toml",
             "damping.toml",
+            "limits.toml",
             "sag.toml",
             "slow.toml",
             "wrist.toml"
@@ -516,14 +517,19 @@ impl Console for Operator {
 
 /// 순서를 시뮬레이션에서 실행 명령처럼 돌린다 (버티기는 2초로 줄인다). `heat`는 (서보 ID, 온도, 시뮬레이션 시간
 /// [s]): 그 시간부터 그 서보가 그 온도로 읽힌다. `trials`는 실행 명령의 --trial처럼 토크를 켠 뒤 쓰고 끝나면
-/// 되돌린다 (되돌린 값이 쓰기 전 값과 같은지 본다). 끝난 상태, 끝의 목표 [rad], 말한 줄.
+/// 되돌린다 (되돌린 값이 쓰기 전 값과 같은지 본다). `watch`는 박자마다 실행 루프를 본다. 끝난 상태, 끝의 목표
+/// [rad], 말한 줄.
 fn run_on_simulation(
     address: &str,
     settings: &Settings,
     mut script: Script,
     heat: Option<(u8, i32, f64)>,
     trials: &Trials,
+    watch: &mut dyn FnMut(&RunLoop<SimBus>),
 ) -> (Status, Vec<f64>, Vec<String>) {
+    // 시뮬레이션 서보에 맞춘다: 출발 밀어 주기와 목표 앞당김을 끈다 (실행 명령의 --sim과 같다)
+    let (settings, _) = settings.simulated();
+    let settings = &settings;
     script.cap_holds(2.0);
     let mut joints: Vec<&Joint> = script
         .joints
@@ -604,6 +610,7 @@ fn run_on_simulation(
     let status = loop {
         let now = f64::from(tick) * DT;
         run.tick(DT);
+        watch(&run);
         let status = runner.tick(&mut run, &mut operator, now);
         if status != Status::Running {
             break status;
@@ -629,6 +636,84 @@ fn run_on_simulation(
     (status, run.targets()[..6].to_vec(), operator.said)
 }
 
+/// 이동 확인 판(limits.toml)의 시험 값: 순서 머리의 명령과 같다 (0032의 확인 판, J4 45°/s, J5 34°/s, J6 36°/s, 가속은
+/// 속도 ÷ 0.5 s, 저크는 가속 ÷ 0.2 s, 빠를 때 앞당김 J1 ~ J5 0.2 s, J6 0.08 s, 15°/s 아래는 lead_s).
+fn motion_check_trials() -> Vec<String> {
+    let text = std::fs::read_to_string(data().join("scripts/tuning/limits.toml")).unwrap();
+    // 머리의 명령 줄에서 --trial 값을 읽는다: 순서 파일과 시험이 같은 값을 본다
+    let args: Vec<String> = text
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .flat_map(|line| line.split("--trial ").skip(1))
+        .map(|part| part.split_whitespace().next().unwrap().to_owned())
+        .collect();
+    assert_eq!(args.len(), 12, "{args:?}");
+    args
+}
+
+/// 이동 확인 판을 시뮬레이션에서 제 빠르기로 돌리면, 관절마다 목표 속도가 고른 한계를 넘지 않고 J4 ~ J6이 고른 빠르기에
+/// 닿는다(시험 값이 들었다). 고른 앞당김은 이번 실행의 로봇 설정에 들고, 시뮬레이션은 앞당김을 끈다: 시뮬레이션 서보는
+/// 거의 늦지 않아 앞당긴 만큼 앞서 간다 (0032의 만드는 순서 6.3).
+#[test]
+fn the_motion_check_keeps_each_joint_within_its_chosen_limits_on_the_simulation() {
+    let (_server, address) = start_server();
+    let base = settings();
+    let text = std::fs::read_to_string(data().join("scripts/tuning/limits.toml")).unwrap();
+    let joints = parse("limits.toml", &text, &base).joints;
+    let trials = Trials::parse(&motion_check_trials(), &joints, &base).unwrap();
+    let settings = trials.settings(&base).unwrap();
+    let script = parse("limits.toml", &text, &settings);
+    let limits = script.motion.velocity.clone();
+    let mut previous: Option<Vec<f64>> = None;
+    let mut fastest = [0.0f64; 6];
+    let mut leads = Vec::new();
+    let (status, _, said) =
+        run_on_simulation(&address, &settings, script, None, &trials, &mut |run| {
+            let now = run.targets()[..6].to_vec();
+            if let Some(before) = &previous {
+                for k in 0..6 {
+                    fastest[k] = fastest[k].max((now[k] - before[k]).abs() / DT);
+                }
+            }
+            previous = Some(now);
+            if leads.is_empty() {
+                leads = run.lead().iter().map(|lead| lead.fast).collect();
+            }
+        });
+    assert_eq!(status, Status::Done, "{said:?}");
+    for k in 0..6 {
+        assert!(
+            fastest[k] <= limits[k] * (1.0 + 1e-6),
+            "J{}: {:.3}°/s > {:.3}°/s",
+            k + 1,
+            fastest[k].to_degrees(),
+            limits[k].to_degrees()
+        );
+    }
+    for (k, chosen) in [(3, 45.0f64), (4, 34.0), (5, 36.0)] {
+        assert!((limits[k].to_degrees() - chosen).abs() < 1e-9, "J{}", k + 1);
+        assert!(
+            fastest[k] >= 0.99 * limits[k],
+            "J{}이 고른 빠르기에 닿는다: {:.2}°/s",
+            k + 1,
+            fastest[k].to_degrees()
+        );
+    }
+    // 고른 앞당김은 이번 실행의 로봇 설정에 들었고, 시뮬레이션에서는 끈다 (서보가 거의 늦지 않는다, Settings::simulated)
+    let chosen: Vec<f64> = JOINT_NAMES
+        .iter()
+        .map(|name| {
+            settings
+                .run_loop
+                .motion(&settings.joint(name).unwrap().limits)
+                .lead
+                .fast
+        })
+        .collect();
+    assert_eq!(chosen, [0.2, 0.2, 0.2, 0.2, 0.2, 0.08]);
+    assert!(leads[..6].iter().all(|&fast| fast == 0.0), "{leads:?}");
+}
+
 /// 순서들을 시뮬레이션 서버 하나에서 차례로 끝까지 돌린다. 폴더마다 시험을 나눠 같이 돌게 한다: 한 시험에서 모든
 /// 순서를 차례로 돌리면 280초쯤이었다 (2026-12-02). 순서마다 걸린 시간을 찍는다 (`-- --nocapture`로 본다).
 fn run_to_the_end(scripts: Vec<(String, String)>, fast: bool) {
@@ -640,12 +725,23 @@ fn run_to_the_end(scripts: Vec<(String, String)>, fast: bool) {
         return;
     }
     let (_server, address) = start_server();
-    let settings = settings();
-    let rest = *settings.pose("rest").unwrap();
+    let base = settings();
+    let rest = *base.pose("rest").unwrap();
     let none = Trials::default();
     for (name, text) in scripts {
         let started = std::time::Instant::now();
-        let mut script = parse(&name, &text, &settings);
+        // 이동 확인 판은 고른 한계(--trial)로 읽고 돈다
+        let (settings, mut script) = if name == "limits.toml" {
+            let joints = parse(&name, &text, &base).joints;
+            let changed = Trials::parse(&motion_check_trials(), &joints, &base)
+                .unwrap()
+                .settings(&base)
+                .unwrap();
+            let script = parse(&name, &text, &changed);
+            (changed, script)
+        } else {
+            (base.clone(), parse(&name, &text, &base))
+        };
         // 떨림·처짐 재기, 정밀도 재기, 캘리브레이션은 길어서(느린 움직임 재기는 45분) 움직이기를 10배 빠르게 돌린다:
         // 길과 단계, 시험 값의 쓰고 되돌리기, 끝자리는 그대로 본다
         if fast {
@@ -663,10 +759,13 @@ fn run_to_the_end(scripts: Vec<(String, String)>, fast: bool) {
                 .map(|arg| (*arg).to_owned())
                 .collect();
             Trials::parse(&args, &script.joints, &settings).unwrap()
+        } else if name == "limits.toml" {
+            Trials::parse(&motion_check_trials(), &script.joints, &base).unwrap()
         } else {
             none.clone()
         };
-        let (status, end, said) = run_on_simulation(&address, &settings, script, None, &trials);
+        let (status, end, said) =
+            run_on_simulation(&address, &settings, script, None, &trials, &mut |_| {});
         assert_eq!(status, Status::Done, "{name}: {said:?}");
         assert!(same(&end, &rest), "{name}: 쉬는 자세에서 끝난다");
         let waited = said.iter().filter(|line| line.contains("-pause] ")).count();
@@ -757,6 +856,7 @@ fn the_shoulder_hold_goes_back_home_when_a_servo_gets_warm() {
         script,
         Some((2, warm, 30.0)),
         &Trials::default(),
+        &mut |_| {},
     );
     assert_eq!(status, Status::Done, "{said:?}");
     assert!(same(&end, &rest), "쉬는 자세에서 끝난다");

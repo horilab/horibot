@@ -381,6 +381,10 @@ impl Script {
             }
             if let Some(args) = &step.trial {
                 match Trials::parse(args, &names, settings) {
+                    // 순서는 처음에 한계를 정해 계획한다 (trial.rs의 설명)
+                    Ok(trials) if trials.changes_motion() => problems.push(format!(
+                        "{at}: 이동 한계와 앞당김은 실행 명령의 --trial로만 준다 (순서는 처음에 한계를 정해 계획한다)"
+                    )),
                     Ok(trials) => steps.push(Step::Trial(trials)),
                     Err(e) => problems.push(format!("{at}: {e}")),
                 }
@@ -1936,6 +1940,21 @@ mod tests {
         let error = Script::parse(good, &uncalibrated).unwrap_err();
         assert!(error.contains("영점"), "{error}");
         assert!(Script::parse("name = \"t\"\njoints = [\"j3\"]\nwhat = 1\n", &settings).is_err());
+    }
+
+    /// 이동 한계와 앞당김은 순서의 trial 단계에서 받지 않는다: 순서는 처음에 한계를 정해 계획한다.
+    #[test]
+    fn a_trial_step_may_not_change_the_motion_limits() {
+        let settings = settings();
+        for trial in ["j3:max_speed_deg_s=40", "lead_slow_deg_s=15"] {
+            let text =
+                format!("name = \"t\"\njoints = [\"j3\"]\n[[steps]]\ntrial = [\"{trial}\"]\n");
+            let error = Script::parse(&text, &settings).unwrap_err();
+            assert!(
+                error.contains("실행 명령의 --trial로만"),
+                "{trial}: {error}"
+            );
+        }
     }
 
     /// 한 판에 설정 여럿을 잰다 (0042): trial 단계마다 앞의 시험 값을 되돌리고 새 값을 쓰며, 끝나면 되돌린다.

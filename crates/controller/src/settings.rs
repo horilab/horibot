@@ -714,6 +714,70 @@ impl Settings {
         self.poses.get(name)
     }
 
+    /// 시뮬레이션 서보(horibot_sim)에 맞춘 로봇 설정과 바꾼 것의 알림 (실행 명령과 서비스의 `--sim`): 실물 서보에
+    /// 맞춘 값 가운데 시뮬레이션에서 팔을 흔드는 것을 끈다.
+    /// - 출발 밀어 주기: 시뮬레이션의 서보에는 정지 마찰이 없어, 마찰을 넘는 대신 팔을 그만큼 밀어 출렁이게 한다
+    ///   (2026-11-29 시뮬레이션 조그).
+    /// - 목표 앞당김: 실물 서보의 늦음(0.17 ~ 0.24 s, 0032)을 메우는 값인데 시뮬레이션의 서보는 거의 늦지 않아(감쇠
+    ///   시간 0.02 s), 팔이 앞당긴 만큼 앞서 가 따라가기 기준을 넘는다 (J4 45°/s에 0.2 s면 8.1°, 2026-12-08).
+    pub fn simulated(&self) -> (Self, Vec<&'static str>) {
+        let mut out = self.clone();
+        let mut notes = Vec::new();
+        if out.run_loop.sag_breakaway > 0.0 {
+            out.run_loop.sag_breakaway = 0.0;
+            notes.push("시뮬레이션: 정지 마찰이 없어 출발 밀어 주기를 끈다");
+        }
+        let leads = out.run_loop.lead > 0.0
+            || out.run_loop.lead_fast > 0.0
+            || out
+                .joints
+                .iter()
+                .any(|joint| joint.limits.lead_fast.is_some_and(|s| s > 0.0));
+        if leads {
+            out.run_loop.lead = 0.0;
+            out.run_loop.lead_fast = 0.0;
+            out.run_loop.lead_slow_speed = None;
+            for joint in &mut out.joints {
+                joint.limits.lead_fast = None;
+            }
+            notes.push("시뮬레이션: 서보가 거의 늦지 않아 목표 앞당김을 끈다");
+        }
+        (out, notes)
+    }
+
+    /// 관절마다 이동 한계를 바꾼 로봇 설정 (실행 명령의 시험 값, [`crate::trial`]): 관절마다 적은 값만 그 관절에 넣고,
+    /// `lead_slow`(앞당김이 `lead_s`인 빠르기의 위 끝 [rad/s])가 있으면 실행 루프에 넣는다. 읽을 때와 같은 앞당김
+    /// 검사를 한다 (0032의 관절마다 이동 한계).
+    pub fn with_motion(
+        &self,
+        changes: &[(&str, JointLimits)],
+        lead_slow: Option<f64>,
+    ) -> Result<Self, String> {
+        let mut out = self.clone();
+        for (name, change) in changes {
+            let joint = out
+                .joints
+                .iter_mut()
+                .find(|joint| joint.name == *name)
+                .ok_or_else(|| format!("로봇 설정에 {name}이 없다"))?;
+            let limits = &mut joint.limits;
+            limits.max_speed = change.max_speed.or(limits.max_speed);
+            limits.max_acceleration = change.max_acceleration.or(limits.max_acceleration);
+            limits.max_jerk = change.max_jerk.or(limits.max_jerk);
+            limits.lead_fast = change.lead_fast.or(limits.lead_fast);
+            limits.following_error = change.following_error.or(limits.following_error);
+        }
+        if lead_slow.is_some() {
+            out.run_loop.lead_slow_speed = lead_slow;
+        }
+        let problems = check_leads(&out.run_loop, &out.joints);
+        if problems.is_empty() {
+            Ok(out)
+        } else {
+            Err(problems.join("\n"))
+        }
+    }
+
     /// 쉬는 자세에 앉았다고 보는 폭 [rad]: 앉는 닿음의 `rest_contact.within_deg`, 없으면 [`DEFAULT_SEAT_DEG`].
     /// 쉬러 가기가 토크를 끄기 전에, 식히기 단계가 토크를 끄고 식히기 전에 본다.
     pub fn seat_within(&self) -> f64 {

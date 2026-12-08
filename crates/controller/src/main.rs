@@ -1368,12 +1368,33 @@ fn run_script(options: &Options) -> Result<(), String> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
     let mut script = Script::parse(&text, &settings)?;
+    let mut trials = Trials::parse(&options.trials, &script.joints, &settings)?;
+    // 관절마다 이동 한계의 시험 값 (이동 확인 판, 0032): 이번 실행의 로봇 설정에 넣고 순서와 시험 값을 그 설정으로
+    // 다시 읽는다 (순서는 그 한계로 계획하고, 서보 값의 가속 상한도 새 한계로 본다)
+    let settings = if trials.changes_motion() {
+        let changed = trials.settings(&settings)?;
+        script = Script::parse(&text, &changed)?;
+        trials = Trials::parse(&options.trials, &script.joints, &changed)?;
+        changed
+    } else {
+        settings
+    };
+    // 시뮬레이션 서보에 맞춘다: 출발 밀어 주기와 목표 앞당김을 끈다 (Settings::simulated). 서보와 실행 루프를 이
+    // 설정으로 만든다. 시험 값(--trial의 lead_s, sag_breakaway_deg_s)으로 주면 그 값을 쓴다
+    let settings = if options.sim.is_some() {
+        let (simulated, notes) = settings.simulated();
+        for note in notes {
+            println!("{note}");
+        }
+        simulated
+    } else {
+        settings
+    };
     if let Some(max) = options.hold_max {
         let shortened = script.cap_holds(max);
         println!("버티기 {shortened}개를 {max} s까지로 줄였다 (--hold-max, 시뮬레이션)");
     }
     print!("{}", script.describe());
-    let trials = Trials::parse(&options.trials, &script.joints, &settings)?;
     if !trials.is_empty() {
         println!("{}", trials.describe());
     }
@@ -1439,15 +1460,8 @@ fn run_script(options: &Options) -> Result<(), String> {
         let mut bus =
             SimBus::connect_at(address, LOOP_PERIOD, &sim, &start).map_err(|e| e.to_string())?;
         let collision = check_script(&settings, &script, model.as_ref(), &mut bus, true)?;
-        // 시뮬레이션의 서보에는 정지 마찰이 없어, 출발 밀어 주기는 마찰을 넘는 대신 팔을 그만큼 밀어 출렁이게 한다
-        // (2026-11-29 시뮬레이션 조그). 시험 값으로 주면 그 값을 쓴다
-        let mut sim_settings = settings.clone();
-        if sim_settings.run_loop.sag_breakaway > 0.0 {
-            sim_settings.run_loop.sag_breakaway = 0.0;
-            println!("시뮬레이션: 정지 마찰이 없어 출발 밀어 주기를 끈다");
-        }
         let source = Source {
-            settings: &sim_settings,
+            settings: &settings,
             script_text: &text,
             robot_toml: &robot_toml,
             installation: installation_record,
@@ -1628,10 +1642,11 @@ fn serve(options: &Options) -> Result<(), String> {
     let gamepad = cfg!(target_os = "linux");
     match &options.sim {
         Some(address) => {
-            // 시뮬레이션의 서보에는 정지 마찰이 없어, 출발 밀어 주기는 팔을 그만큼 밀어 출렁이게 한다 (실행 명령과 같다)
-            if settings.run_loop.sag_breakaway > 0.0 {
-                settings.run_loop.sag_breakaway = 0.0;
-                println!("시뮬레이션: 정지 마찰이 없어 출발 밀어 주기를 끈다");
+            // 시뮬레이션 서보에 맞춘다: 출발 밀어 주기와 목표 앞당김을 끈다 (실행 명령과 같다, Settings::simulated)
+            let (simulated, notes) = settings.simulated();
+            settings = simulated;
+            for note in notes {
+                println!("{note}");
             }
             let servos = sim_servos(&settings)?;
             let rest = settings
