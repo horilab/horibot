@@ -85,7 +85,9 @@ macro_rules! count {
 }
 pub(crate) use count;
 
-pub use robot_file::{CorrectionFile, PlaneFile, RestContactFile, RobotFile, TableFile};
+pub use robot_file::{
+    CorrectionFile, MotionFile, PlaneFile, RestContactFile, RobotFile, TableFile,
+};
 pub use scene::{
     ArmSide, Attached, Clearance, Object, OtherSide, PathReport, Rules, Scene, SceneCheck,
 };

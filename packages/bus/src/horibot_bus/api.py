@@ -845,8 +845,8 @@ class RobotModel(BaseModel):
     kind: Literal["robot_model"] = "robot_model"
     model: dict[str, Any]
     """
-    로봇 모델 파일의 값 (`crates/collision`의 `RobotFile`: 기구학과 지문, 관절 한계, 이름 붙은 자세,
-    부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
+    로봇 모델 파일의 값 (`crates/collision`의 `RobotFile`: 기구학과 지문, 관절 한계, 관절마다 이동 한계,
+    이름 붙은 자세, 부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
     기구학 지문(`kinematics_hash`)으로 인사의 값과 견준다
     """
 
@@ -3513,5 +3513,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.23"
+API_VERSION = "0.24"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

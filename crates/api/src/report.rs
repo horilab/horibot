@@ -123,8 +123,8 @@ pub enum Answer {
     /// 로봇 모델 받기의 답
     #[schemars(title = "RobotModel")]
     RobotModel {
-        /// 로봇 모델 파일의 값 (`crates/collision`의 `RobotFile`: 기구학과 지문, 관절 한계, 이름 붙은 자세,
-        /// 부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
+        /// 로봇 모델 파일의 값 (`crates/collision`의 `RobotFile`: 기구학과 지문, 관절 한계, 관절마다 이동 한계,
+        /// 이름 붙은 자세, 부딪힘 검사의 기준, 관절 각 보정). 길이는 m, 각은 rad, 여유와 평면은 mm다. 모양은 그 파일이 정하고
         /// 기구학 지문(`kinematics_hash`)으로 인사의 값과 견준다
         model: serde_json::Map<String, serde_json::Value>,
     },

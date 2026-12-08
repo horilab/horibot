@@ -4,6 +4,8 @@
 //! - 막히면 RRT-Connect로 찾는다: 시작과 끝에서 나무 둘을 키워, 한쪽이 마구 고른 자세 쪽으로 한 걸음 뻗으면 다른
 //!   쪽이 그 자세로 닿을 때까지 뻗는다. 닿으면 잇는다.
 //! - 찾은 길은 지름길로 줄인다: 두 경유 자세 사이가 곧게 지나가면 그 사이를 뺀다.
+//! - 곧은 길이 막히면 씨앗 여럿으로 따로 찾아 비용(관절마다의 한계로 잰 시간)이 가장 작은 길을 쓴다 ([`plan_best`],
+//!   0055의 3).
 //! - 마구 고르기는 씨앗을 정한 수열이라, 같은 장면·같은 씨앗이면 늘 같은 길이 나온다. 정밀도 재기처럼 늘 같은 길로
 //!   와야 하는 순서는 찾은 길을 순서 파일에 박아 되풀이한다.
 //!
@@ -32,7 +34,7 @@
 
 #[cfg(doc)]
 use horibot_collision::Scene;
-use horibot_collision::{Clearance, Model, PathReport, SceneCheck, WINDOW_MM};
+use horibot_collision::{Clearance, Model, MotionFile, PathReport, SceneCheck, WINDOW_MM};
 
 use crate::keep::{Family, Leaning, Upright};
 
@@ -51,6 +53,100 @@ pub const MAX_EXTENDS: usize = 4 * MAX_NODES;
 pub const SHORTCUT_TRIES: usize = 200;
 /// 마구 고를 때 다른 나무의 뿌리를 고르는 몫 (그쪽으로 끌린다)
 const GOAL_BIAS: f64 = 0.05;
+
+/// 찾기의 씨앗 수 (0055의 3): 곧은 길이 막히면 씨앗 1 ~ 이 수로 따로 찾아(코어마다 나눠) 비용이 가장 작은 길을
+/// 쓴다. 씨앗 이만큼을 마구 고르면 가장 싼 길(씨앗 14개 가운데)의 1.05배 안을 열에 아홉 얻는 물음이 33개 가운데
+/// 31개(94 %)다. 기다림은 가장 늦은 씨앗을 따라 늘어 더 두지 않는다 (2026-12-08 재기)
+pub const SEEDS: u64 = 5;
+
+/// 길의 비용 [s] (0055의 3): 관절마다의 한계로 잰 시간. 토막마다 max(관절이 간 각 ÷ 그 관절의 속도 한계)를
+/// 더하고, 안쪽 경유 자세마다 멈춤 하나(관절마다 속도 ÷ 가속 + 가속 ÷ 저크 가운데 가장 큰 값)를 더한다. 블렌드는
+/// 모서리에서 서지 않게 하지만 겹침이 맞지 않는 모서리는 서므로 멈춤 하나로 센다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathCost {
+    speed: [f64; 6],
+    stop: f64,
+}
+
+impl PathCost {
+    /// 관절마다 속도 [rad/s], 가속 [rad/s²], 저크 [rad/s³] 한계.
+    pub fn new(speed: [f64; 6], acceleration: [f64; 6], jerk: [f64; 6]) -> Self {
+        let stop = (0..6)
+            .map(|k| speed[k] / acceleration[k] + acceleration[k] / jerk[k])
+            .fold(0.0, f64::max);
+        Self { speed, stop }
+    }
+
+    /// 로봇 모델 파일의 이동 한계로 (컨트롤러가 관절 이동을 계획하는 한계).
+    pub fn of_motion(motion: &MotionFile) -> Self {
+        Self::new(
+            motion.speed_rad_s,
+            motion.acceleration_rad_s2,
+            motion.jerk_rad_s3,
+        )
+    }
+
+    /// 경유 자세(시작과 끝 포함)를 곧게 이은 길의 비용 [s].
+    pub fn of(&self, waypoints: &[[f64; 6]]) -> f64 {
+        let moving: f64 = waypoints
+            .windows(2)
+            .map(|pair| {
+                (0..6)
+                    .map(|k| (pair[1][k] - pair[0][k]).abs() / self.speed[k])
+                    .fold(0.0, f64::max)
+            })
+            .sum();
+        moving + self.stop * waypoints.len().saturating_sub(2) as f64
+    }
+}
+
+/// 씨앗마다 따로 찾아 비용이 가장 작은 길 (같으면 앞 씨앗). 씨앗 1 ~ [`SEEDS`]를 스레드마다 나눠 돌린다. 곧은 길이
+/// 지나거나 찾기 전에 막히면 모든 씨앗의 답이 같다. 모두 못 찾으면 씨앗 1의 까닭이다.
+pub fn plan_best(
+    check: SceneCheck<'_>,
+    limits: [[f64; 2]; 6],
+    keep: Option<&Upright>,
+    cost: &PathCost,
+    from: [f64; 6],
+    to: [f64; 6],
+) -> Result<Plan, NoPath> {
+    let mut results: Vec<Result<Plan, NoPath>> = std::thread::scope(|scope| {
+        let others: Vec<_> = (2..=SEEDS)
+            .map(|seed| {
+                scope.spawn(move || {
+                    Planner::new(check, limits, seed)
+                        .with_keep(keep)
+                        .plan(from, to)
+                })
+            })
+            .collect();
+        let first = Planner::new(check, limits, 1)
+            .with_keep(keep)
+            .plan(from, to);
+        let mut all = vec![first];
+        all.extend(
+            others
+                .into_iter()
+                .map(|handle| handle.join().expect("길 찾기 스레드가 멈췄다")),
+        );
+        all
+    });
+    let best = results
+        .iter()
+        .enumerate()
+        .filter_map(|(index, result)| {
+            result
+                .as_ref()
+                .ok()
+                .map(|plan| (index, cost.of(&plan.waypoints)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index);
+    match best {
+        Some(index) => results.swap_remove(index),
+        None => results.swap_remove(0),
+    }
+}
 
 /// 찾은 길.
 #[derive(Debug, Clone, PartialEq)]
@@ -607,6 +703,25 @@ mod tests {
         assert!(after * 2 < before, "검사 {before}번 → {after}번");
     }
 
+    /// 비용: 토막마다 가장 오래 걸리는 관절(제 속도 한계로), 안쪽 경유 자세마다 멈춤 하나.
+    #[test]
+    fn the_cost_times_each_joint_at_its_own_speed_and_stops_at_each_corner() {
+        let cost = PathCost::new(
+            [1.0, 2.0, 1.0, 1.0, 1.0, 1.0],
+            [2.0; 6],
+            [10.0, 10.0, 10.0, 10.0, 10.0, 4.0],
+        );
+        // 멈춤: J2는 2/2 + 2/10 = 1.2 s, J6은 1/2 + 2/4 = 1.0 s
+        assert!((cost.stop - 1.2).abs() < 1e-12);
+        let a = [0.0; 6];
+        let b = [0.5, 1.6, 0.0, 0.0, 0.0, 0.0];
+        // J1 0.5 s, J2는 1.6 rad를 2 rad/s로 0.8 s
+        assert!((cost.of(&[a, b]) - 0.8).abs() < 1e-12);
+        let c = [0.5, 1.6, 0.3, 0.0, 0.0, 0.0];
+        assert!((cost.of(&[a, b, c]) - (0.8 + 0.3 + 1.2)).abs() < 1e-12);
+        assert_eq!(cost.of(&[a]), 0.0);
+    }
+
     use std::sync::Arc;
 
     use horibot_collision::{CollisionSettings, PartSpec, RestContact, Rules, Scene};
@@ -736,6 +851,38 @@ mod tests {
             .plan(from, to)
             .expect("길");
         assert_eq!(first.waypoints, second.waypoints);
+    }
+
+    /// 씨앗마다 따로 찾은 길 가운데 비용이 가장 작은 것(같으면 앞 씨앗)이고, 다시 물어도 같다.
+    #[test]
+    fn the_best_of_the_seeds_is_the_cheapest_and_always_the_same() {
+        let (model, scene, from, to) = blocked_scene();
+        let check = checker(&model, &scene);
+        // J1이 가장 느리다: J1을 덜 돌리는 길이 싸다
+        let cost = PathCost::new([0.3, 1.0, 1.0, 1.0, 1.0, 1.0], [1.0; 6], [5.0; 6]);
+        let each: Vec<Plan> = (1..=SEEDS)
+            .map(|seed| {
+                Planner::new(check, limits(), seed)
+                    .plan(from, to)
+                    .expect("길")
+            })
+            .collect();
+        let costs: Vec<f64> = each.iter().map(|plan| cost.of(&plan.waypoints)).collect();
+        assert!(
+            costs.iter().any(|&c| c != costs[0]),
+            "씨앗마다 길이 달라야 시험이 된다: {costs:?}"
+        );
+        let cheapest = costs
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(index, _)| index)
+            .unwrap();
+        let best = plan_best(check, limits(), None, &cost, from, to).expect("길");
+        assert_eq!(best.waypoints, each[cheapest].waypoints);
+        assert!(costs.iter().all(|&c| cost.of(&best.waypoints) <= c));
+        let again = plan_best(check, limits(), None, &cost, from, to).expect("길");
+        assert_eq!(again.waypoints, best.waypoints);
     }
 
     /// 시작 자세가 물체의 여유 안이면(겹치지는 않는다) 빠져나가는 길은 찾고, 끝 자세가 여유 안이면 찾지 않고 그

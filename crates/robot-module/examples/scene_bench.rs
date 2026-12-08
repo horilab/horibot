@@ -6,7 +6,7 @@
 //!         --scene <장면 파일> --motions <동작 파일> [--collision data/collision] [--speed-deg-s 30]
 //!         [--rate-hz 30] [--out <결과 파일>] [--compare [--poses <자세 파일>]]
 //!         [--search [--seeds 20] [--threads 1] [--only 이름|이름] [--grasp-queries <물음 파일> --grasp-scene <장면 파일>]
-//!         [--blend]]
+//!         [--blend] [--best]]
 //!
 //! `--compare`는 재지 않고 얼린 옛 셈(horibot-collision-reference)과 답을 견준다 (build/optimization-2026-12-07/plan.md의
 //! C0): 동작마다 길 검사, 같은 걸음의 자세 하나씩, 흐름 목표 사이의 길. `--poses`(부딪힘 검토의 자세 파일,
@@ -20,7 +20,10 @@
 //!
 //! `--blend`(`--search`와 같이)는 찾은 길을 컨트롤러의 셈(레포 `data/`의 로봇 설정과 설치 설정, 한계 100 %, 100 Hz)으로
 //! 경유 자세마다 서는 이동과 블렌드한 이동(0033의 블렌드: 로봇 모듈처럼 20 → 5 → 0 mm의 차례로 이동 검사를 지난 첫
-//! 값)으로 계획해 시간을 견준다.
+//! 값)으로 계획해 시간을 견준다. 길마다 비용(`path::PathCost`, 관절마다의 한계로 잰 시간)도 적는다.
+//! `--best`는 오가기마다 로봇 모듈과 같은 찾기
+//! (`path::plan_best`: 씨앗 1 ~ `path::SEEDS`를 스레드로 나눠 비용이 가장 작은 길)를 하나씩 차례로 한 번 더 돌려 그
+//! 시간(사용자가 기다리는 시간)과 고른 길을 적는다. 비용의 한계는 로봇 모델 파일의 이동 한계다.
 //!
 //! 동작 파일은 `{"motions": [{"name": …, "kind": …, "fingers_mm": …, "touch": [물체 이름…], "line": true,
 //! "poses": [{"q_deg": [J1 … J6], "flange_m": 4×4 또는 null}, …]}]}`이다. 설계 코드의 관절 각은 축 기울기 없는
@@ -224,6 +227,8 @@ struct Options {
     only: Option<Vec<String>>,
     /// 찾은 길의 시간을 경유 자세마다 서기와 블렌드로 견준다 (`--blend`)
     blend: bool,
+    /// 오가기마다 로봇 모듈과 같은 찾기(`path::plan_best`)의 시간과 고른 길을 잰다 (`--best`)
+    best: bool,
 }
 
 impl Options {
@@ -238,6 +243,7 @@ impl Options {
         let mut threads = 1usize;
         let mut only = None;
         let mut blend = false;
+        let mut best = false;
         let mut it = args.iter();
         while let Some(key) = it.next() {
             if key == "--compare" {
@@ -246,6 +252,10 @@ impl Options {
             }
             if key == "--blend" {
                 blend = true;
+                continue;
+            }
+            if key == "--best" {
+                best = true;
                 continue;
             }
             if key == "--search" {
@@ -290,6 +300,7 @@ impl Options {
             threads,
             only,
             blend,
+            best,
         })
     }
 }
@@ -874,13 +885,25 @@ struct TaggedPose {
     q_deg: [f64; 6],
 }
 
+/// 옛 셈의 로봇 모델: 얼린 뒤에 더한 칸(관절마다 이동 한계)을 빼고 읽는다 (부딪힘 판정과 상관없다).
+fn old_robot_file(path: &std::path::Path) -> Result<old::RobotFile, String> {
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("motion");
+    }
+    old::RobotFile::from_value(value).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// 옛 셈과 견준다: 동작마다 길 검사(polyline), 같은 걸음의 자세 하나씩(clearance), 흐름 목표 사이의 길(path).
 /// 자세 파일(`--poses`)이 있으면 자세마다 로봇 자신의 두 질문(nearest, first_within)과 이웃한 자세 사이의 관절
 /// 이동(check_move). 하나라도 다르면 오류로 끝난다.
 fn compare(options: &Options, file: &MotionFile) -> Result<(), String> {
     let robot = RobotFile::load(&options.model)?;
     let own = robot.model(&options.collision, Fingers::Swept)?;
-    let robot_old = old::RobotFile::load(&options.model)?;
+    let robot_old = old_robot_file(&options.model)?;
     let own_old = robot_old.model(&options.collision, old::Fingers::Swept)?;
     let kin = robot.kinematics()?;
     let nominal = kin.untilted();
@@ -1495,6 +1518,8 @@ struct SearchRow {
     blend_mm: Option<f64>,
     blend_s: Option<f64>,
     blend_plan_ms: Option<f64>,
+    /// 길의 비용 [s] (`path::PathCost`: 관절마다의 한계로 잰 시간, 로봇 모델 파일의 이동 한계). 찾았을 때만
+    cost_s: Option<f64>,
 }
 
 /// 블렌드 재기 (`--blend`, 0033): 컨트롤러의 셈으로 찾은 길을 계획한다.
@@ -1543,6 +1568,23 @@ impl BlendTiming {
     }
 }
 
+/// 오가기 하나의 로봇 모듈과 같은 찾기 (`--best`).
+#[derive(Serialize)]
+struct BestRow {
+    name: String,
+    /// `path::plan_best` 한 번의 시간 [ms] (씨앗을 스레드로 나눠 돈다)
+    best_ms: f64,
+    found: bool,
+    error: Option<String>,
+    /// 고른 길의 경유 자세 수 (시작과 끝 포함)
+    waypoints: usize,
+    cost_s: Option<f64>,
+    /// `--blend`: 경유 자세마다 서는 이동과 블렌드한 이동의 시간 [s]
+    stop_s: Option<f64>,
+    blend_s: Option<f64>,
+    waypoints_deg: Vec<[f64; 6]>,
+}
+
 #[derive(Serialize)]
 struct SearchOutput {
     scene: String,
@@ -1554,6 +1596,8 @@ struct SearchOutput {
     /// 오가기 가운데 장면 여유로 곧은 길이 막힌 수
     blocked_trips: usize,
     rows: Vec<SearchRow>,
+    /// `--best`: 오가기마다 로봇 모듈과 같은 찾기
+    best: Vec<BestRow>,
     /// IK 한 번(해 모두, 보정 기구학)의 시간 [µs]와 낸 해의 수
     ik_us: Vec<f64>,
     ik_solutions: Vec<usize>,
@@ -1575,6 +1619,7 @@ fn run_search(
     check: SceneCheck<'_>,
     limits: [[f64; 2]; 6],
     seeds: u64,
+    cost: &horibot_robot_module::path::PathCost,
     timing: Option<(&BlendTiming, SceneCheck<'_>)>,
 ) {
     use horibot_robot_module::path::Planner;
@@ -1643,6 +1688,7 @@ fn run_search(
             Some((timing, moving)) if found => Some(timing.measure(&waypoints, moving)),
             _ => None,
         };
+        let cost_s = found.then(|| cost.of(&waypoints));
         out.push(SearchRow {
             group: case.group.to_owned(),
             name: case.name.clone(),
@@ -1675,6 +1721,7 @@ fn run_search(
             blend_mm: blended.map(|b| b.1),
             blend_s: blended.map(|b| b.2),
             blend_plan_ms: blended.map(|b| b.3),
+            cost_s,
         });
     }
     let mine = &out[before..];
@@ -1772,6 +1819,7 @@ fn search(
         None
     };
     let limits_rad = robot.limits_rad;
+    let cost = horibot_robot_module::path::PathCost::of_motion(&robot.motion);
     let mut rows = Vec::new();
     // 물음(여러 씨앗)마다 한 일이라 스레드로 나눈다. 시간은 나눈 만큼 같이 도는 일에 흔들린다
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -1804,7 +1852,15 @@ fn search(
                     };
                     let mut mine = Vec::new();
                     let timed = timing.as_ref().map(|timing| (timing, moving));
-                    run_search(&mut mine, case, check, limits_rad, options.seeds, timed);
+                    run_search(
+                        &mut mine,
+                        case,
+                        check,
+                        limits_rad,
+                        options.seeds,
+                        &cost,
+                        timed,
+                    );
                     done.lock().expect("잠금").push((index, mine));
                 }
             });
@@ -1814,6 +1870,77 @@ fn search(
     done.sort_by_key(|(index, _)| *index);
     for (_, mine) in done {
         rows.extend(mine);
+    }
+    // 로봇 모듈과 같은 찾기: 물음 하나가 씨앗 수만큼의 스레드를 쓰므로 물음은 하나씩 차례로
+    let mut best = Vec::new();
+    if options.best {
+        for (case, motion) in &cases {
+            let grip = &grips
+                .iter()
+                .find(|(w, _)| *w == motion.fingers_mm)
+                .expect("폭마다 만들었다")
+                .1;
+            let rules = touch_rules(motion);
+            let check = SceneCheck {
+                own: &planning,
+                grip,
+                scene,
+                rules: &rules,
+            };
+            let t = Instant::now();
+            let found = horibot_robot_module::path::plan_best(
+                check, limits_rad, None, &cost, case.from, case.to,
+            );
+            let best_ms = ms(t);
+            let moving = SceneCheck {
+                own,
+                grip,
+                scene,
+                rules: &rules,
+            };
+            let row = match &found {
+                Ok(plan) => {
+                    let blended = timing
+                        .as_ref()
+                        .map(|timing| timing.measure(&plan.waypoints, moving));
+                    BestRow {
+                        name: case.name.clone(),
+                        best_ms,
+                        found: true,
+                        error: None,
+                        waypoints: plan.waypoints.len(),
+                        cost_s: Some(cost.of(&plan.waypoints)),
+                        stop_s: blended.map(|b| b.0),
+                        blend_s: blended.map(|b| b.2),
+                        waypoints_deg: plan
+                            .waypoints
+                            .iter()
+                            .map(|q| q.map(f64::to_degrees))
+                            .collect(),
+                    }
+                }
+                Err(no) => BestRow {
+                    name: case.name.clone(),
+                    best_ms,
+                    found: false,
+                    error: Some(no.detail.clone()),
+                    waypoints: 0,
+                    cost_s: None,
+                    stop_s: None,
+                    blend_s: None,
+                    waypoints_deg: Vec::new(),
+                },
+            };
+            eprintln!(
+                "  가장 싼 길 {}: {best_ms:.0} ms, {}",
+                row.name,
+                match &row.cost_s {
+                    Some(c) => format!("비용 {c:.2} s"),
+                    None => "못 찾음".to_owned(),
+                }
+            );
+            best.push(row);
+        }
     }
     if let (Some(queries), Some(grasp_scene)) = (&options.grasp_queries, &options.grasp_scene) {
         let text =
@@ -1839,7 +1966,15 @@ fn search(
                 from: query.from.map(f64::to_radians),
                 to: query.to.map(f64::to_radians),
             };
-            run_search(&mut rows, &case, check, limits_rad, options.seeds, None);
+            run_search(
+                &mut rows,
+                &case,
+                check,
+                limits_rad,
+                options.seeds,
+                &cost,
+                None,
+            );
         }
     }
     // IK 한 번 (해 모두, 보정 기구학): 동작의 플랜지 자세마다 다섯 번
@@ -1882,6 +2017,7 @@ fn search(
             seeds: options.seeds,
             blocked_trips,
             rows,
+            best,
             ik_us,
             ik_solutions,
         };

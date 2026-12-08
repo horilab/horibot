@@ -5,7 +5,7 @@
 //! horibot-robot-module serve [--robot horibot] [--router tcp/127.0.0.1:7447] [--namespace <이름 공간>]
 //!                            [--controller ws://127.0.0.1:5700/api] [--collision data/collision]
 //! horibot-robot-module path  --model <로봇 모델 파일> --queries <물음 파일> [--scene <장면 파일>]
-//!                            [--collision data/collision] [--fingers swept|<열림 폭 mm>] [--seed 1]
+//!                            [--collision data/collision] [--fingers swept|<열림 폭 mm>]
 //!                            [--extra-margin 2] [--out <답 파일>]
 //! horibot-robot-module check (같은 인자, 길을 찾지 않고 곧은 길만 본다)
 //! ```
@@ -42,7 +42,7 @@ use horibot_collision::{Fingers, RobotFile, Rules, Scene, SceneCheck};
 use horibot_kinematics::precise::{self, APPROACH_DEG};
 use horibot_kinematics::statics::Masses;
 use horibot_kinematics::{Kinematics, Pose};
-use horibot_robot_module::path::{EXTRA_MARGIN_MM, Planner};
+use horibot_robot_module::path::{EXTRA_MARGIN_MM, PathCost, SEEDS, plan_best};
 use horibot_robot_module::serve;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -135,7 +135,6 @@ struct Options {
     queries: PathBuf,
     out: Option<PathBuf>,
     fingers: Fingers,
-    seed: u64,
     /// 계획 여유 [mm]: 로봇 자신·책상·벽 짝의 여유에 더한다
     extra_margin: f32,
 }
@@ -154,7 +153,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut queries = None;
     let mut out = None;
     let mut fingers = Fingers::Swept;
-    let mut seed = 1u64;
     let mut extra_margin = EXTRA_MARGIN_MM;
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
@@ -178,11 +176,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     )
                 }
             }
-            "--seed" => {
-                seed = value
-                    .parse()
-                    .map_err(|_| format!("--seed는 수다: {value}"))?
-            }
             "--extra-margin" => {
                 extra_margin = value
                     .parse()
@@ -201,7 +194,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
         queries: queries.ok_or("--queries가 없다")?,
         out,
         fingers,
-        seed,
         extra_margin,
     })
 }
@@ -390,7 +382,6 @@ fn answer(
             notes,
         );
     }
-    let seed = options.seed ^ name_hash(&query.name);
     // 명령 줄은 한 모형으로 본다: 장면의 물체와도 로봇 자신과 같은 손가락(--fingers)이다
     let rules = Rules::default();
     let check = SceneCheck {
@@ -399,7 +390,9 @@ fn answer(
         scene,
         rules: &rules,
     };
-    match Planner::new(check, robot.limits_rad, seed).plan(from, goal) {
+    // 로봇 모듈의 길 물음과 같은 찾기: 씨앗마다 따로 찾아 가장 싼 길 (0055의 3)
+    let cost = PathCost::of_motion(&robot.motion);
+    match plan_best(check, robot.limits_rad, None, &cost, from, goal) {
         Ok(plan) => {
             let mut waypoints: Vec<[f64; 6]> = plan.waypoints.iter().map(degrees).collect();
             let (mut slack, mut distance, mut what) = (
@@ -448,13 +441,6 @@ fn unresolved(query: &Query, error: &str) -> Answer {
     }
 }
 
-/// 물음 이름의 해시 (FNV-1a 64): 판이 바뀌어도 같은 값이라 씨앗에 쓴다.
-fn name_hash(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 fn print_answer(answer: &Answer) {
     let state = match (&answer.error, answer.ok, answer.direct) {
         (Some(error), _, _) => format!("못 찾음: {error}"),
@@ -492,7 +478,8 @@ fn write_answers(
     let body = json!({
         "command": options.command,
         "scene": scene.name,
-        "seed": options.seed,
+        // 길 찾기의 씨앗 수 (씨앗 1 ~ 이 수 가운데 가장 싼 길)
+        "seeds": SEEDS,
         // 로봇 자신·책상·벽 짝을 본 여유 (컨트롤러의 여유 + 계획 여유) [mm]
         "margin_mm": margin_mm,
         "extra_margin_mm": options.extra_margin,

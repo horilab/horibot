@@ -55,7 +55,9 @@ fn models() -> Models {
     )
     .unwrap();
     let file = robot_file(&settings).unwrap();
-    let value = serde_json::to_value(&file).unwrap();
+    let mut value = serde_json::to_value(&file).unwrap();
+    // 얼린 뒤에 더한 칸(관절마다 이동 한계)은 옛 모형이 모른다 (부딪힘 판정과 상관없다)
+    value.as_object_mut().unwrap().remove("motion");
     let dir = data().join("collision");
     let new = file.model(&dir, new::Fingers::Swept).unwrap();
     let old = old::RobotFile::from_value(value)

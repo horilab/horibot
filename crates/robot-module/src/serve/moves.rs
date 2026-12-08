@@ -44,14 +44,12 @@ use super::Core;
 use super::requests::{answer, from_controller, from_error, ok};
 use super::shared::{Link, Shared, Waiting};
 use crate::keep::{Leaning, Upright};
-use crate::path::Planner;
+use crate::path::{PathCost, plan_best};
 use crate::scene::{BusScene, FINGERS, MARGIN_LIMIT, TABLE};
 
 /// 폭을 주지 않은 쥔 것 풀기가 손가락을 데려갈 수 있는 폭 [mm]: 잡은 폭에서 로봇 설정의 풀기 거리(6 mm 가정)를
 /// 넉넉히 덮는다
 pub const RELEASE_SPAN_MM: f64 = 10.0;
-/// 길 찾기의 씨앗: 같은 장면, 같은 물음이면 같은 길이 나온다
-const PATH_SEED: u64 = 1;
 
 /// [°] → [rad]
 fn rad(q: &[f64; 6]) -> [f64; 6] {
@@ -627,10 +625,9 @@ impl PathWork {
         };
         let keep = self.keep.as_ref();
         let (mut waypoints, direct) = if self.search {
-            match Planner::new(check, limits, PATH_SEED)
-                .with_keep(keep)
-                .plan(self.start, stop)
-            {
+            // 씨앗마다 따로 찾아 가장 싼 길 (0055의 3): 같은 장면, 같은 물음이면 같은 길이다
+            let cost = PathCost::of_motion(&link.model.motion);
+            match plan_best(check, limits, keep, &cost, self.start, stop) {
                 Ok(plan) => (plan.waypoints, plan.direct),
                 Err(no) => {
                     let leaning = keep.zip(no.tilt).map(|(keep, l)| tilt(keep, &l));

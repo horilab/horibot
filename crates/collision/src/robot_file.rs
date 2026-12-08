@@ -35,6 +35,8 @@ pub struct RobotFile {
     pub tool_m: [f64; 3],
     /// 관절마다 소프트 한계 [아래, 위] [rad]
     pub limits_rad: [[f64; 2]; 6],
+    /// 관절마다 이동 한계: 로봇 모듈이 찾은 길의 비용(관절마다의 한계로 잰 시간, 0055의 3)을 잰다
+    pub motion: MotionFile,
     /// 이름 붙은 자세 [rad]
     pub poses_rad: BTreeMap<String, [f64; 6]>,
     /// 부딪힘 검사의 여유 [mm]
@@ -48,6 +50,19 @@ pub struct RobotFile {
     /// 관절 각 보정 (0049의 5): 서보가 읽은 각 → 실제 관절 각. 보정이 없으면 없다
     #[serde(default)]
     pub correction: Option<CorrectionFile>,
+}
+
+/// 관절 J1 ~ J6의 이동 한계: 빠르기 몫 100 %의 값 (로봇 설정의 `[joints.<이름>]`, 없으면 `[run_loop]`, 0032의 관절마다
+/// 이동 한계). 컨트롤러가 관절 이동을 계획하는 한계와 같다.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionFile {
+    /// 속도 [rad/s]
+    pub speed_rad_s: [f64; 6],
+    /// 가속 [rad/s²]
+    pub acceleration_rad_s2: [f64; 6],
+    /// 저크 [rad/s³]
+    pub jerk_rad_s3: [f64; 6],
 }
 
 /// 관절 각 보정: 실제 각 = 읽은 각 + 표(버팀 토크) + 한결같은 몫. 버팀 토크는 이 무게 모형이 축 기울기 없는
@@ -91,11 +106,12 @@ pub struct RestContactFile {
 }
 
 impl RobotFile {
-    /// 기구학, 부딪힘 검사의 기준, 한계, 자세, 그리퍼 폭으로 만든다 (컨트롤러가 부른다).
+    /// 기구학, 부딪힘 검사의 기준, 한계, 이동 한계, 자세, 그리퍼 폭으로 만든다 (컨트롤러가 부른다).
     pub fn new(
         kinematics: &Kinematics,
         collision: &CollisionSettings,
         limits: [[f64; 2]; 6],
+        motion: MotionFile,
         poses: &BTreeMap<String, [f64; 6]>,
         gripper_max_width: Option<f64>,
     ) -> Self {
@@ -108,6 +124,7 @@ impl RobotFile {
             flange_position_m: kinematics.flange_position(),
             tool_m: kinematics.tool(),
             limits_rad: limits,
+            motion,
             poses_rad: poses.clone(),
             margin_mm: collision.margin_mm,
             planes: collision
