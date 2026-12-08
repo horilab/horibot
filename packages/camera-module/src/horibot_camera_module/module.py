@@ -679,6 +679,7 @@ class CameraModule:
             query.drop()
             return
         body = message.body
+        self.source.wants(None, 0)  # 셀 카메라는 바라는 동안만 붙는다
         wait_ms = body.timeout_ms if body.timeout_ms is not None else DEFAULT_WAIT_MS
         item = PendingPreview(query, message, body.after, time.perf_counter() + wait_ms / 1000)
         with self._lock:
@@ -865,6 +866,8 @@ class CameraModule:
                 self._answer(item.query, "camera_preview", item.request, reply)
                 item.query.drop()
                 self._record("camera_preview", item.request, reply=reply)
+            if self.video and self.pause_reason() is None:
+                self.source.wants(None, 0)  # 영상을 남기는 동안은 셀 카메라에 붙어 있는다
             if now >= next_health:
                 next_health = now + bus.CAMERA_HEALTH_PERIOD_MS / 1000
                 self._put("camera_health", "camera_health", self.health())

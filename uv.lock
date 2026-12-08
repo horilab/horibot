@@ -903,6 +903,7 @@ dependencies = [
     { name = "opencv-python" },
     { name = "pydantic" },
     { name = "simplejpeg" },
+    { name = "websockets" },
 ]
 
 [package.metadata]
@@ -914,6 +915,7 @@ requires-dist = [
     { name = "opencv-python", specifier = ">=4.10" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "simplejpeg", specifier = ">=1.8" },
+    { name = "websockets", specifier = ">=15" },
 ]
 
 [[package]]

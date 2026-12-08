@@ -2,10 +2,8 @@
 
 import csv
 import json
-import socket
 import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -21,25 +19,6 @@ from horibot_camera_module.source import FakeSource
 REPO = Path(__file__).resolve().parents[3]
 FPS = 20.0
 W, H = 64, 48
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-@pytest.fixture
-def router() -> Iterator[str]:
-    endpoint = f"tcp/127.0.0.1:{free_port()}"
-    with zenoh.open(config(mode="router", listen=endpoint)):
-        yield endpoint
-
-
-@pytest.fixture
-def client(router: str) -> Iterator[zenoh.Session]:
-    with zenoh.open(config(connect=router)) as session:
-        yield session
 
 
 def start(router: str, **options: object) -> tuple[zenoh.Session, CameraModule, FakeSource]:

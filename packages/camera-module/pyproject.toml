@@ -16,6 +16,8 @@ dependencies = [
     "pydantic>=2.14",
     # 왼쪽 눈 영상(UYVY)을 색을 바꾸지 않고 JPEG로 (휠에 libjpeg-turbo가 들어 있다)
     "simplejpeg>=1.8",
+    # 셀 카메라: 카메라 파이 미리보기의 손님 (horibot-camera의 서버와 같은 판)
+    "websockets>=15",
 ]
 
 [project.scripts]
