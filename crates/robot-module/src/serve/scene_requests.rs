@@ -154,6 +154,7 @@ impl Core {
             code: ReplyCode::Ok,
             detail: None,
             blocked: None,
+            tilt: None,
             result: Some(BusAnswer::Scene { fingerprint }),
         }
     }

@@ -55,7 +55,7 @@ class Timeout(TimeoutError):
 
 class Refused(RuntimeError):
     """로봇 모듈이 명령을 받지 않았다 (답의 갈래와 까닭). 장면에 막힌 이동은 `reply.blocked`에 무엇과 몇 mm, 길의
-    어디가 있다."""
+    어디가 있고, 방향 조건에 막힌 이동은 `reply.tilt`에 가장 기운 각과 길의 어디가 있다."""
 
     def __init__(self, reply: bus.BusReply) -> None:
         super().__init__(f"{reply.code}: {reply.detail or ''}")
@@ -372,9 +372,13 @@ class Robot:
         touch: list[bus.TouchPair] | None = None,
         margins: list[bus.MarginOverride] | None = None,
         precise: bool = False,
+        keep: bus.Keep | None = None,
     ) -> tuple[int, bus.MovePlan]:
-        """이동을 보낸다: (명령 번호, 계획한 길). 장면이나 컨트롤러에 막히면 `Refused`(갈래 `blocked`)."""
-        body = bus.Move(motion=motion, touch=touch or [], margins=margins or [], precise=precise)
+        """이동을 보낸다: (명령 번호, 계획한 길). 장면이나 컨트롤러, 방향 조건(`keep`, 0055의 2)에 막히면
+        `Refused`(갈래 `blocked`). 방향 조건이 있으면 계획의 `tilt`가 길에서 가장 기운 곳이다."""
+        body = bus.Move(
+            motion=motion, touch=touch or [], margins=margins or [], precise=precise, keep=keep
+        )
         request_id, reply = self.command(bus.MoveMsg, body)
         result = reply.result
         assert isinstance(result, bus.MoveResult), reply
@@ -409,9 +413,11 @@ class Robot:
         margins: list[bus.MarginOverride] | None = None,
         precise: bool = False,
         fingers_mm: float | None = None,
+        keep: bus.Keep | None = None,
     ) -> tuple[bus.PathAnswer, str | None]:
         """길 찾기(`search`)나 곧은 길(관절 이동) 보기: 움직이지 않고 조종권 없이 묻는다. 시작을 주지 않으면 지금
-        자세(줄에 선 이동이 있으면 그 끝)다. (답, 지나는 길이 없으면 그 까닭)."""
+        자세(줄에 선 이동이 있으면 그 끝)다. 방향 조건(`keep`)이 있으면 찾기는 그 조건을 지키는 손목 꼴 안에서
+        찾고, 답의 `tilt`가 가장 기운 곳이다. (답, 지나는 길이 없으면 그 까닭)."""
         fields: dict[str, object] = {
             "to": to,
             "search": search,
@@ -423,6 +429,8 @@ class Robot:
             fields["from"] = start
         if fingers_mm is not None:
             fields["fingers_mm"] = fingers_mm
+        if keep is not None:
+            fields["keep"] = keep
         _, reply = self.command(bus.PathMsg, bus.PathQuery.model_validate(fields))
         result = reply.result
         assert isinstance(result, bus.PathResult), reply

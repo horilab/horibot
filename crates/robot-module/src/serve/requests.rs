@@ -30,6 +30,7 @@ pub fn answer(code: ReplyCode, detail: impl Into<String>) -> BusReply {
         code,
         detail: Some(detail.into()),
         blocked: None,
+        tilt: None,
         result: None,
     }
 }
@@ -39,6 +40,7 @@ pub fn ok() -> BusReply {
         code: ReplyCode::Ok,
         detail: None,
         blocked: None,
+        tilt: None,
         result: None,
     }
 }
@@ -49,6 +51,7 @@ pub fn from_controller(reply: &Reply) -> BusReply {
         code: reply.code,
         detail: reply.detail.clone(),
         blocked: None,
+        tilt: None,
         result: None,
     }
 }

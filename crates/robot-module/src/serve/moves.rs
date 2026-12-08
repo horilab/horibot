@@ -18,14 +18,17 @@
 //!   폭으로 검사했고, 컨트롤러는 이동 중에 바로 움직인 그리퍼의 끝을 알리지 않는다. 줄이 비었으면 줄에 세워도 바로
 //!   움직인다.
 //! - 응용 자세: 넣기·고치기·지우기는 임대를 쥔 모듈이 제 응용의 이름 공간(`<응용>/…`)만 한다. 목록은 누구나 묻는다.
+//! - 든 물체의 방향 조건 (`keep`, 0055의 2): 이동·사슬은 컨트롤러가 준 길, 길 물음은 찾은 길을 장면 검사와 같이
+//!   따라 재고([`crate::keep`]), 넘으면 `blocked`로 받지 않는다. 답에 가장 기운 곳(`tilt`)을 싣는다. 정밀하게 서기와는
+//!   같이 받지 않는다 ([`KEEP_PRECISE`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use horibot_api::bus::{
     Blocked, BusAnswer, BusReply, ChainAnswer, ChainQuery, ChainStep, ChainStepAnswer, GripEnd,
-    GripperCommand, IkAnswer, IkQuery, MarginOverride, Move, MoveKind, MovePlan, MoveTarget,
-    Nearness, OffsetFrame, PathAnswer, PathQuery, RobotEvent, TouchPair,
+    GripperCommand, IkAnswer, IkQuery, Keep, MarginOverride, Move, MoveKind, MovePlan, MoveTarget,
+    Nearness, OffsetFrame, PathAnswer, PathQuery, RobotEvent, Tilt, TouchPair,
 };
 use horibot_api::{
     Answer, Event, Frame, GripperGrasp, GripperOpen, GripperRelease, Plan, PlanMotion, PoseList,
@@ -40,6 +43,7 @@ use horibot_kinematics::{Vec3, precise, rotation};
 use super::Core;
 use super::requests::{answer, from_controller, from_error, ok};
 use super::shared::{Link, Shared, Waiting};
+use crate::keep::{Leaning, Upright};
 use crate::path::Planner;
 use crate::scene::{BusScene, FINGERS, MARGIN_LIMIT, TABLE};
 
@@ -105,6 +109,70 @@ fn pose_solutions(
 
 /// 끝점 자세에 닿는 해가 없을 때의 까닭
 const NO_SOLUTION: &str = "끝점 자세에 닿는 해가 관절 한계 안에 없다";
+
+/// 방향 조건과 정밀하게 서기를 같이 받지 않는 까닭 (0055의 2): 정밀하게 서기의 마지막 다가감은 J2 ~ J4를 모두
+/// 아래에서 오게 해 J2+J3+J4가 12° 바뀌고, 든 물체가 그만큼 기운다. 셋 다 아래에서 오면서 합을 두는 길은 없다.
+/// 물체에 닿는 마지막은 UR처럼 바로 위의 다가가는 점에서 직선으로 내려간다 (상대 직선 이동은 방향을 그대로 둔다).
+pub const KEEP_PRECISE: &str = "방향 조건(keep)과 정밀하게 서기(precise)는 같이 받지 않는다: 마지막 다가감(J1 ~ J5를 4° 아래에서)이 J2+J3+J4를 12° 바꿔 든 물체가 기운다. 든 물체로 정확히 서려면 바로 위의 다가가는 점까지 간 뒤 상대 직선 이동(offset, 방향은 그대로)으로 내려간다";
+
+/// 버스의 방향 조건 → 링크 6과 베이스 좌표계로 푼 조건 (0055의 2). 축의 좌표계는 붙인 물체(붙일 때의 링크 6
+/// 자세)이고, 없으면 도구(플랜지의 회전)다. 틀리면 까닭.
+fn upright(link: &Link, scene: &BusScene, keep: &Keep) -> Result<Upright, String> {
+    let kinematics = link.model.kinematics()?;
+    let axis = match &keep.frame {
+        None => {
+            let flange = kinematics.flange_rotation();
+            std::array::from_fn(|i| (0..3).map(|j| flange[i][j] * keep.axis[j]).sum())
+        }
+        Some(name) => scene
+            .attachments()
+            .iter()
+            .find(|a| a.object.name == *name)
+            .ok_or_else(|| format!("방향 조건의 좌표계 {name}은 붙인 물체가 아니다"))?
+            .in_link6
+            .turn(&keep.axis),
+    };
+    let toward = link
+        .frame
+        .direction_to_base(&keep.toward.unwrap_or([0.0, 0.0, 1.0]));
+    Upright::new(kinematics, axis, toward, keep.max_deg)
+}
+
+/// 이동·사슬·길 물음의 방향 조건을 푼다: 없으면 없다. 정밀하게 서기와 같이 오면 받지 않는다.
+fn keep_for(
+    link: &Link,
+    scene: &BusScene,
+    keep: Option<&Keep>,
+    precise: bool,
+) -> Result<Option<Upright>, String> {
+    let Some(keep) = keep else {
+        return Ok(None);
+    };
+    if precise {
+        return Err(KEEP_PRECISE.to_owned());
+    }
+    upright(link, scene, keep).map(Some)
+}
+
+/// 가장 기운 곳 (버스).
+fn tilt(keep: &Upright, leaning: &Leaning) -> Tilt {
+    Tilt {
+        angle_deg: (leaning.angle.to_degrees() * 1e3).round() / 1e3,
+        max_deg: keep.max_deg(),
+        q_deg: deg(&leaning.q),
+        along: leaning.at,
+    }
+}
+
+/// 방향 조건을 넘은 곳의 사람이 읽는 글.
+fn tilt_detail(tilt: &Tilt) -> String {
+    format!(
+        "방향 조건을 넘었다: {:.1}° 기운다 (받는 각 {}°, 길의 {:.0}%)",
+        tilt.angle_deg,
+        tilt.max_deg,
+        tilt.along * 100.0
+    )
+}
 
 /// 버스의 갈 곳 → 컨트롤러의 갈 곳 (셀 좌표계 → 베이스 좌표계). 기준 자세가 있는 끝점 자세는 로봇 모듈이 그 기준에
 /// 가장 가까운 해로 풀어 관절 각으로 보낸다 (0055): 컨트롤러는 같은 로봇 모델로 앞 자세에 가장 가까운 해를 고르므로,
@@ -249,8 +317,16 @@ fn rules(
     Ok(out)
 }
 
-/// 길(자세 [rad], 시작 포함)을 장면과 견준다: 로봇 자신·책상·벽은 `own`, 장면의 물체는 손가락을 `fingers` 폭에 둔
-/// 모형. 장면을 베이스 좌표계로 바꾸지 못하면 `Err`.
+/// 이동 하나의 길 검사.
+struct Checked {
+    /// 장면 검사 (막히면 막힌 자리)
+    scene: Result<PathReport, Box<PathReport>>,
+    /// 방향 조건이 있으면 가장 기운 곳과, 받는 각을 넘었는지
+    tilt: Option<(Tilt, bool)>,
+}
+
+/// 길(자세 [rad], 시작 포함)을 장면과 견주고 방향 조건을 잰다: 로봇 자신·책상·벽은 `own`, 장면의 물체는 손가락을
+/// `fingers` 폭에 둔 모형. 기울기의 길의 몫은 장면 검사와 같은 잣대다. 장면을 베이스 좌표계로 바꾸지 못하면 `Err`.
 fn scene_check(
     link: &Link,
     own: &Model,
@@ -258,7 +334,8 @@ fn scene_check(
     rules: &Rules,
     fingers: Fingers,
     path: &[[f64; 6]],
-) -> Result<Result<PathReport, Box<PathReport>>, String> {
+    keep: Option<&Upright>,
+) -> Result<Checked, String> {
     let (first, rest) = path.split_first().ok_or("검사할 길에 자세가 없다")?;
     let collision = scene.collision(&link.frame)?;
     let grip = own.with_fingers(fingers)?;
@@ -268,7 +345,14 @@ fn scene_check(
         scene: &collision,
         rules,
     };
-    Ok(check.polyline(first, rest))
+    let tilt = keep.map(|keep| {
+        let leaning = keep.measure(path, &check.reach());
+        (tilt(keep, &leaning), leaning.angle > keep.max())
+    });
+    Ok(Checked {
+        scene: check.polyline(first, rest),
+        tilt,
+    })
 }
 
 /// 컨트롤러에 보내되, 보내기 바로 전에 끝 이벤트의 짝을 넣는다 (`waiting`이 있을 때). 받지 않았거나 보내지
@@ -357,6 +441,7 @@ fn step_ok() -> ChainStepAnswer {
         nearest: None,
         controller_nearest: None,
         blocked: None,
+        tilt: None,
         refused: None,
     }
 }
@@ -429,6 +514,8 @@ pub(super) struct PathWork {
     pub precise: bool,
     /// 든 짐 (무게 g, 링크 6 좌표계의 무게 중심 mm): 정밀하게 서는 자세의 토크 띠에 든다
     pub payload: Option<(f64, Vec3)>,
+    /// 든 물체의 방향 조건 (정밀하게 서기와는 같이 오지 않는다)
+    pub keep: Option<Upright>,
 }
 
 impl PathWork {
@@ -436,21 +523,23 @@ impl PathWork {
     pub(super) fn run(self) -> Result<(PathAnswer, Option<String>), String> {
         let link = &self.link;
         let limits = link.model.limits_rad;
-        let not_found = |blocked: Option<Blocked>, bands: Vec<TorqueBand>| PathAnswer {
-            found: false,
-            direct: false,
-            waypoints_deg: Vec::new(),
-            nearest: None,
-            blocked,
-            bands,
-        };
+        let not_found =
+            |blocked: Option<Blocked>, bands: Vec<TorqueBand>, tilt: Option<Tilt>| PathAnswer {
+                found: false,
+                direct: false,
+                waypoints_deg: Vec::new(),
+                nearest: None,
+                blocked,
+                bands,
+                tilt,
+            };
         // 정밀하게 서기: 다가가는 자리까지 가고, 거기서 곧게 다가간다
         let (stop, last) = if self.precise {
             match precise::approach_point(&self.goal, &limits.map(|[low, _]| low)) {
                 Some(pre) => (pre, Some(self.goal)),
                 None => {
                     return Ok((
-                        not_found(None, Vec::new()),
+                        not_found(None, Vec::new(), None),
                         Some(format!(
                             "다가가는 자리(J1 ~ J5 −{}°)가 관절 한계 밖이다",
                             precise::APPROACH_DEG
@@ -474,12 +563,17 @@ impl PathWork {
             scene: &collision,
             rules: &self.rules,
         };
+        let keep = self.keep.as_ref();
         let (mut waypoints, direct) = if self.search {
-            match Planner::new(check, limits, PATH_SEED).plan(self.start, stop) {
+            match Planner::new(check, limits, PATH_SEED)
+                .with_keep(keep)
+                .plan(self.start, stop)
+            {
                 Ok(plan) => (plan.waypoints, plan.direct),
                 Err(no) => {
+                    let leaning = keep.zip(no.tilt).map(|(keep, l)| tilt(keep, &l));
                     return Ok((
-                        not_found(no.blocked.as_deref().map(blocked), bands),
+                        not_found(no.blocked.as_deref().map(blocked), bands, leaning),
                         Some(no.detail),
                     ));
                 }
@@ -492,15 +586,26 @@ impl PathWork {
             };
             if !within(&self.start) || !within(&stop) {
                 return Ok((
-                    not_found(None, bands),
+                    not_found(None, bands, None),
                     Some("시작이나 끝 자세가 관절 한계 밖이다".to_owned()),
                 ));
             }
             (vec![self.start, stop], true)
         };
         waypoints.extend(last);
+        // 방향 조건: 길 전체를 장면 검사와 같은 잣대로 잰다
+        let leaning = keep.map(|keep| {
+            let leaning = keep.measure(&waypoints, &check.reach());
+            (tilt(keep, &leaning), leaning.angle > keep.max())
+        });
+        let over = leaning.as_ref().is_some_and(|(_, over)| *over);
+        let leaning = leaning.map(|(tilt, _)| tilt);
         // 길 전체 (정밀하게 서면 다가가는 마지막 곧은 길까지)를 시작부터 한 번에 본다
         match check.polyline(&waypoints[0], &waypoints[1..]) {
+            Ok(_) if over => {
+                let detail = leaning.as_ref().map(tilt_detail);
+                Ok((not_found(None, bands, leaning), detail))
+            }
             Ok(report) => Ok((
                 PathAnswer {
                     found: true,
@@ -509,12 +614,16 @@ impl PathWork {
                     nearest: nearness(&report.tightest),
                     blocked: None,
                     bands,
+                    tilt: leaning,
                 },
                 None,
             )),
             Err(report) => {
                 let detail = blocked_detail(&report);
-                Ok((not_found(Some(blocked(&report)), bands), Some(detail)))
+                Ok((
+                    not_found(Some(blocked(&report)), bands, leaning),
+                    Some(detail),
+                ))
             }
         }
     }
@@ -544,26 +653,41 @@ impl Core {
             Ok(motion) => motion,
             Err(why) => return answer(ReplyCode::BadValue, why),
         };
+        let keep = match keep_for(&link, &scene, request.keep.as_ref(), request.precise) {
+            Ok(keep) => keep,
+            Err(why) => return answer(ReplyCode::BadValue, why),
+        };
         let waiting = Waiting {
             module: sender.to_owned(),
             request: id,
         };
         match self
-            .queue_motion(&link, motion, request.precise, scene, rules, Some(waiting))
+            .queue_motion(
+                &link,
+                motion,
+                request.precise,
+                scene,
+                rules,
+                Some(waiting),
+                keep,
+            )
             .await
         {
             Ok(queued) => BusReply {
                 code: ReplyCode::Ok,
                 detail: None,
                 blocked: None,
+                tilt: None,
                 result: Some(BusAnswer::Move { plan: queued.plan }),
             },
             Err(reply) => *reply,
         }
     }
 
-    /// 계획만 받기 → 장면 견주기 → 계획 실행 (0050의 4). `waiting`이 있으면 끝 이벤트를 그 버스 명령의 끝으로
-    /// 짝짓는다. 없으면 끝은 컨트롤러 이벤트 그대로 나가고 부른 쪽이 기다린다 (쉬러 보내기의 한 걸음).
+    /// 계획만 받기 → 장면 견주기(방향 조건이 있으면 그것도) → 계획 실행 (0050의 4). `waiting`이 있으면 끝 이벤트를
+    /// 그 버스 명령의 끝으로 짝짓는다. 없으면 끝은 컨트롤러 이벤트 그대로 나가고 부른 쪽이 기다린다 (쉬러 보내기의
+    /// 한 걸음).
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn queue_motion(
         &self,
         link: &Arc<Link>,
@@ -572,6 +696,7 @@ impl Core {
         scene: BusScene,
         rules: Rules,
         waiting: Option<Waiting>,
+        keep: Option<Upright>,
     ) -> Result<Queued, Box<BusReply>> {
         let refused = |reply: BusReply| Box::new(reply);
         let plan = ToController::Plan(Plan {
@@ -609,20 +734,20 @@ impl Core {
         let checked = {
             let link = Arc::clone(link);
             tokio::task::spawn_blocking(move || {
-                scene_check(&link, &link.collision, &scene, &rules, fingers, &path)
+                scene_check(
+                    &link,
+                    &link.collision,
+                    &scene,
+                    &rules,
+                    fingers,
+                    &path,
+                    keep.as_ref(),
+                )
             })
             .await
         };
-        let nearest = match checked {
-            Ok(Ok(Ok(report))) => nearness(&report.tightest),
-            Ok(Ok(Err(report))) => {
-                return Err(refused(BusReply {
-                    code: ReplyCode::Blocked,
-                    detail: Some(blocked_detail(&report)),
-                    blocked: Some(blocked(&report)),
-                    result: None,
-                }));
-            }
+        let (report, tilt) = match checked {
+            Ok(Ok(Checked { scene, tilt })) => (scene, tilt),
             Ok(Err(why)) => return Err(refused(answer(ReplyCode::Failed, why))),
             Err(e) => {
                 return Err(refused(answer(
@@ -630,6 +755,29 @@ impl Core {
                     format!("장면 검사가 멈췄다: {e}"),
                 )));
             }
+        };
+        let over = tilt.as_ref().is_some_and(|(_, over)| *over);
+        let tilt = tilt.map(|(tilt, _)| tilt);
+        let nearest = match report {
+            Err(report) => {
+                return Err(refused(BusReply {
+                    code: ReplyCode::Blocked,
+                    detail: Some(blocked_detail(&report)),
+                    blocked: Some(blocked(&report)),
+                    tilt,
+                    result: None,
+                }));
+            }
+            Ok(_) if over => {
+                return Err(refused(BusReply {
+                    code: ReplyCode::Blocked,
+                    detail: tilt.as_ref().map(tilt_detail),
+                    blocked: None,
+                    tilt,
+                    result: None,
+                }));
+            }
+            Ok(report) => nearness(&report.tightest),
         };
         // 계획 실행: 끝 이벤트의 짝을 보내기 바로 전에 넣는다
         let tracked = waiting.is_some();
@@ -646,6 +794,7 @@ impl Core {
                         waypoints_deg,
                         nearest,
                         bands: plan_bands,
+                        tilt,
                     },
                 })
             }
@@ -672,6 +821,10 @@ impl Core {
                 format!("그리퍼 폭은 0 이상의 mm다: {width}"),
             );
         }
+        let keep = match keep_for(&link, &scene, query.keep.as_ref(), query.precise) {
+            Ok(keep) => keep,
+            Err(why) => return answer(ReplyCode::BadValue, why),
+        };
         let start = match &query.from {
             Some(from) => match self.resolve(&link, from, None).await {
                 Ok(q) => q,
@@ -707,12 +860,14 @@ impl Core {
             goal,
             search: query.search,
             precise: query.precise,
+            keep,
         };
         match tokio::task::spawn_blocking(move || work.run()).await {
             Ok(Ok((path, detail))) => BusReply {
                 code: ReplyCode::Ok,
                 detail,
                 blocked: None,
+                tilt: None,
                 result: Some(BusAnswer::Path { path }),
             },
             Ok(Err(why)) => answer(ReplyCode::Failed, why),
@@ -747,6 +902,7 @@ impl Core {
                     code: ReplyCode::Ok,
                     detail: solutions.is_empty().then(|| NO_SOLUTION.to_owned()),
                     blocked: None,
+                    tilt: None,
                     result: Some(BusAnswer::Ik {
                         ik: IkAnswer {
                             solutions_deg: solutions.iter().map(deg).collect(),
@@ -807,9 +963,18 @@ impl Core {
                     touch,
                     margins,
                     precise,
+                    keep,
                 } => {
                     self.chain_move(
-                        &link, &scene, &at, fingers, motion, touch, margins, *precise,
+                        &link,
+                        &scene,
+                        &at,
+                        fingers,
+                        motion,
+                        touch,
+                        margins,
+                        *precise,
+                        keep.as_ref(),
                     )
                     .await
                 }
@@ -853,13 +1018,15 @@ impl Core {
             code: ReplyCode::Ok,
             detail: None,
             blocked: None,
+            tilt: None,
             result: Some(BusAnswer::Chain {
                 chain: ChainAnswer { passed, steps },
             }),
         }
     }
 
-    /// 사슬의 이동 걸음: `at`(rad)에서 계획만 받고 장면과 견준다. 지나면 끝 자세(rad)를 같이 낸다.
+    /// 사슬의 이동 걸음: `at`(rad)에서 계획만 받고 장면(방향 조건이 있으면 그것도)과 견준다. 지나면 끝 자세(rad)를
+    /// 같이 낸다. 방향 조건의 붙인 물체는 이 사슬 안의 붙이기도 본다.
     #[allow(clippy::too_many_arguments)]
     async fn chain_move(
         &self,
@@ -871,6 +1038,7 @@ impl Core {
         touch: &[TouchPair],
         margins: &[MarginOverride],
         precise: bool,
+        keep: Option<&Keep>,
     ) -> (ChainStepAnswer, Option<[f64; 6]>) {
         let refused = |why: String| (step_refused(why), None);
         let rules = match rules(scene, touch, margins) {
@@ -879,6 +1047,10 @@ impl Core {
         };
         let motion = match plan_motion(link, motion) {
             Ok(motion) => motion,
+            Err(why) => return refused(why),
+        };
+        let keep = match keep_for(link, scene, keep, precise) {
+            Ok(keep) => keep,
             Err(why) => return refused(why),
         };
         let plan = ToController::Plan(Plan {
@@ -913,7 +1085,15 @@ impl Core {
             let link = Arc::clone(link);
             let scene = scene.clone();
             tokio::task::spawn_blocking(move || {
-                scene_check(&link, &link.collision, &scene, &rules, fingers, &path)
+                scene_check(
+                    &link,
+                    &link.collision,
+                    &scene,
+                    &rules,
+                    fingers,
+                    &path,
+                    keep.as_ref(),
+                )
             })
             .await
         };
@@ -924,21 +1104,37 @@ impl Core {
             ..step_ok()
         };
         match checked {
-            Ok(Ok(Ok(report))) => (
-                ChainStepAnswer {
-                    nearest: nearness(&report.tightest),
-                    ..planned
-                },
-                end,
-            ),
-            Ok(Ok(Err(report))) => (
-                ChainStepAnswer {
-                    ok: false,
-                    blocked: Some(blocked(&report)),
-                    ..planned
-                },
-                None,
-            ),
+            Ok(Ok(Checked { scene, tilt })) => {
+                let over = tilt.as_ref().is_some_and(|(_, over)| *over);
+                let tilt = tilt.map(|(tilt, _)| tilt);
+                match scene {
+                    Ok(report) if !over => (
+                        ChainStepAnswer {
+                            nearest: nearness(&report.tightest),
+                            tilt,
+                            ..planned
+                        },
+                        end,
+                    ),
+                    Ok(_) => (
+                        ChainStepAnswer {
+                            ok: false,
+                            tilt,
+                            ..planned
+                        },
+                        None,
+                    ),
+                    Err(report) => (
+                        ChainStepAnswer {
+                            ok: false,
+                            blocked: Some(blocked(&report)),
+                            tilt,
+                            ..planned
+                        },
+                        None,
+                    ),
+                }
+            }
             Ok(Err(why)) => refused(why),
             Err(e) => refused(format!("장면 검사가 멈췄다: {e}")),
         }
@@ -1142,6 +1338,7 @@ impl Core {
                     code: ReplyCode::Ok,
                     detail: None,
                     blocked: None,
+                    tilt: None,
                     result,
                 }
             }

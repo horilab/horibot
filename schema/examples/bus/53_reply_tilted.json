@@ -1,0 +1,24 @@
+{
+  "sender": "robot-module/horibot",
+  "id": 11,
+  "seq": 23,
+  "t": 1796010003300,
+  "type": "reply",
+  "body": {
+    "code": "blocked",
+    "detail": "방향 조건을 넘었다: 6.2° 기운다 (받는 각 4°, 길의 48%)",
+    "tilt": {
+      "angle_deg": 6.2,
+      "max_deg": 4.0,
+      "q_deg": [
+        18.7,
+        34.0,
+        98.3,
+        227.6,
+        90.0,
+        2.4
+      ],
+      "along": 0.48
+    }
+  }
+}

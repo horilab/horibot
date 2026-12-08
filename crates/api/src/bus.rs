@@ -112,8 +112,9 @@ pub struct BusEnvelope<M> {
 #[serde(untagged)]
 #[schemars(title = "BusMessage", extend("discriminator" = {"propertyName": "type"}))]
 pub enum BusMessage {
-    ToRobot(BusEnvelope<ToRobot>),
-    FromRobot(BusEnvelope<FromRobot>),
+    // 상자에 둔다: 두 쪽의 크기가 많이 달라서 (clippy::large_enum_variant, 명령 쪽이 방향 조건으로 커졌다)
+    ToRobot(Box<BusEnvelope<ToRobot>>),
+    FromRobot(Box<BusEnvelope<FromRobot>>),
 }
 
 /// 응용, 백엔드, 누구나 → 로봇 모듈. 괄호 안은 받는 키다 ([`keys`]).
@@ -224,6 +225,41 @@ pub struct Move {
     /// 정밀하게 서기 (관절 이동과 경유 자세): 끝 자세에 J1 ~ J5를 모두 4° 아래에서 곧게 다가가는 같은 마지막
     /// 움직임을 붙이고, 끝 자세의 버팀 토크가 띠에 들면 답에 알린다 (0050의 4). 직선 이동에는 쓰지 않는다
     pub precise: bool,
+    /// 든 물체의 방향 조건. 없으면 보지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<Keep>,
+}
+
+/// 든 물체의 방향 조건 (0055의 2): 가는 내내 `frame`의 축 `axis`와 셀 좌표계의 방향 `toward` 사이의 각이 `max_deg`를
+/// 넘지 않는다. 축 하나와 방향 하나의 각만 묶으므로 `toward` 둘레로 도는 것은 자유다. 로봇 모듈이 길을 따라 보정
+/// 기구학으로 잰다 (컨트롤러는 모른다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Keep {
+    /// 붙인 물체 이름. 없으면 도구 좌표계 (끝점)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    /// 그 좌표계의 축 (0이 아닌 벡터, 길이는 상관없다). 블록이면 윗면 법선
+    pub axis: [f64; 3],
+    /// 셀 좌표계의 방향 (0이 아닌 벡터, 길이는 상관없다). 없으면 위 (+z)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toward: Option<[f64; 3]>,
+    /// 넘지 않을 각 [°] (0 초과 180 이하)
+    pub max_deg: f64,
+}
+
+/// 방향 조건으로 잰 길에서 가장 기운 곳.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Tilt {
+    /// 기운 각 [°]: `axis`와 `toward` 사이
+    pub angle_deg: f64,
+    /// 받는 각 [°] (조건의 `max_deg`)
+    pub max_deg: f64,
+    /// 그 자세 [°]
+    pub q_deg: [f64; 6],
+    /// 길의 어디: 0(시작) ~ 1(끝). 막힌 곳의 `along`과 같은 잣대다
+    pub along: f64,
 }
 
 /// 이동의 종류 (`kind`로 가른다).
@@ -354,6 +390,9 @@ pub struct PathQuery {
     /// 모양이다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingers_mm: Option<f64>,
+    /// 든 물체의 방향 조건 ([`Move::keep`]와 같다). 찾기는 표본을 조건을 지키는 손목 꼴 안에서만 뽑는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<Keep>,
 }
 
 /// IK 물음: 끝점 자세(셀 좌표계)의 관절 각 해.
@@ -411,6 +450,9 @@ pub enum ChainStep {
         margins: Vec<MarginOverride>,
         /// 정밀하게 서기 ([`Move::precise`]와 같다)
         precise: bool,
+        /// 든 물체의 방향 조건 ([`Move::keep`]와 같다)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<Keep>,
     },
     /// 그리퍼 열림 폭 바꾸기 [mm]: 그 뒤 이동은 이 폭의 손가락으로 본다
     #[schemars(title = "ChainFingersStep")]
@@ -599,6 +641,9 @@ pub struct BusReply {
     /// 막힌 곳: 장면 검사에 막혔을 때 (컨트롤러의 검사에 막혔으면 `detail`의 글만 있다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Blocked>,
+    /// 방향 조건에 막혔을 때 길에서 가장 기운 곳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt: Option<Tilt>,
     /// 결과가 있는 명령의 결과
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<BusAnswer>,
@@ -642,6 +687,9 @@ pub struct MovePlan {
     pub nearest: Option<Nearness>,
     /// 정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
     pub bands: Vec<TorqueBand>,
+    /// 방향 조건이 있으면 길에서 가장 기운 곳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt: Option<Tilt>,
 }
 
 /// 길 찾기와 길 보기의 답.
@@ -663,6 +711,10 @@ pub struct PathAnswer {
     pub blocked: Option<Blocked>,
     /// 정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
     pub bands: Vec<TorqueBand>,
+    /// 방향 조건이 있으면 가장 기운 곳: 찾았으면 그 길에서, 방향 조건에 막혔으면 막힌 길에서 (장면에 막혀 재지
+    /// 못했으면 없다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt: Option<Tilt>,
 }
 
 /// 사슬 물음의 답.
@@ -696,6 +748,9 @@ pub struct ChainStepAnswer {
     /// 장면 검사에 막힌 곳
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Blocked>,
+    /// 방향 조건이 있으면 이동에서 가장 기운 곳 (넘었으면 이 걸음이 막혔다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt: Option<Tilt>,
     /// 받지 않은 까닭: 컨트롤러가 계획하지 않았거나(로봇 자신·책상·벽, 관절 한계 등) 걸음이 틀렸다 (사람이 읽는 글)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,

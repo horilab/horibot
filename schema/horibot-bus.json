@@ -544,6 +544,17 @@
         "precise": {
           "type": "boolean",
           "description": "정밀하게 서기 (관절 이동과 경유 자세): 끝 자세에 J1 ~ J5를 모두 4° 아래에서 곧게 다가가는 같은 마지막\n움직임을 붙이고, 끝 자세의 버팀 토크가 띠에 들면 답에 알린다 (0050의 4). 직선 이동에는 쓰지 않는다"
+        },
+        "keep": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Keep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "든 물체의 방향 조건. 없으면 보지 않는다"
         }
       },
       "required": [
@@ -938,6 +949,52 @@
       ],
       "description": "이 이동 동안 물체의 여유를 바꾼다."
     },
+    "Keep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frame": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "붙인 물체 이름. 없으면 도구 좌표계 (끝점)"
+        },
+        "axis": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "그 좌표계의 축 (0이 아닌 벡터, 길이는 상관없다). 블록이면 윗면 법선"
+        },
+        "toward": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "셀 좌표계의 방향 (0이 아닌 벡터, 길이는 상관없다). 없으면 위 (+z)"
+        },
+        "max_deg": {
+          "type": "number",
+          "format": "double",
+          "description": "넘지 않을 각 [°] (0 초과 180 이하)"
+        }
+      },
+      "required": [
+        "axis",
+        "max_deg"
+      ],
+      "description": "든 물체의 방향 조건 (0055의 2): 가는 내내 `frame`의 축 `axis`와 셀 좌표계의 방향 `toward` 사이의 각이 `max_deg`를\n넘지 않는다. 축 하나와 방향 하나의 각만 묶으므로 `toward` 둘레로 도는 것은 자유다. 로봇 모듈이 길을 따라 보정\n기구학으로 잰다 (컨트롤러는 모른다)."
+    },
     "PathQuery": {
       "type": "object",
       "additionalProperties": false,
@@ -986,6 +1043,17 @@
           ],
           "format": "double",
           "description": "그 길 동안의 그리퍼 열림 폭 [mm]. 없으면 지금 폭이고, 시작이 지금 자세가 아니면 닫음부터 다 엶까지 쓸고 간\n모양이다"
+        },
+        "keep": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Keep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "든 물체의 방향 조건 ([`Move::keep`]와 같다). 찾기는 표본을 조건을 지키는 손목 꼴 안에서만 뽑는다"
         }
       },
       "required": [
@@ -1064,6 +1132,17 @@
             "precise": {
               "type": "boolean",
               "description": "정밀하게 서기 ([`Move::precise`]와 같다)"
+            },
+            "keep": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Keep"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "든 물체의 방향 조건 ([`Move::keep`]와 같다)"
             }
           },
           "required": [
@@ -1859,6 +1938,17 @@
           ],
           "description": "막힌 곳: 장면 검사에 막혔을 때 (컨트롤러의 검사에 막혔으면 `detail`의 글만 있다)"
         },
+        "tilt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tilt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "방향 조건에 막혔을 때 길에서 가장 기운 곳"
+        },
         "result": {
           "anyOf": [
             {
@@ -1970,6 +2060,44 @@
         "along"
       ],
       "description": "막힌 곳."
+    },
+    "Tilt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "angle_deg": {
+          "type": "number",
+          "format": "double",
+          "description": "기운 각 [°]: `axis`와 `toward` 사이"
+        },
+        "max_deg": {
+          "type": "number",
+          "format": "double",
+          "description": "받는 각 [°] (조건의 `max_deg`)"
+        },
+        "q_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "그 자세 [°]"
+        },
+        "along": {
+          "type": "number",
+          "format": "double",
+          "description": "길의 어디: 0(시작) ~ 1(끝). 막힌 곳의 `along`과 같은 잣대다"
+        }
+      },
+      "required": [
+        "angle_deg",
+        "max_deg",
+        "q_deg",
+        "along"
+      ],
+      "description": "방향 조건으로 잰 길에서 가장 기운 곳."
     },
     "BusAnswer": {
       "oneOf": [
@@ -2141,6 +2269,17 @@
             "$ref": "#/$defs/TorqueBand"
           },
           "description": "정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)"
+        },
+        "tilt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tilt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "방향 조건이 있으면 길에서 가장 기운 곳"
         }
       },
       "required": [
@@ -2267,6 +2406,17 @@
             "$ref": "#/$defs/TorqueBand"
           },
           "description": "정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)"
+        },
+        "tilt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tilt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "방향 조건이 있으면 가장 기운 곳: 찾았으면 그 길에서, 방향 조건에 막혔으면 막힌 길에서 (장면에 막혀 재지\n못했으면 없다)"
         }
       },
       "required": [
@@ -2356,6 +2506,17 @@
             }
           ],
           "description": "장면 검사에 막힌 곳"
+        },
+        "tilt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tilt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "방향 조건이 있으면 이동에서 가장 기운 곳 (넘었으면 이 걸음이 막혔다)"
         },
         "refused": {
           "type": [
@@ -4865,7 +5026,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.20",
+  "x-api-version": "0.21",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

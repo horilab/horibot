@@ -337,6 +337,34 @@ class MarginOverride(BaseModel):
     """
 
 
+class Keep(BaseModel):
+    """
+    든 물체의 방향 조건 (0055의 2): 가는 내내 `frame`의 축 `axis`와 셀 좌표계의 방향 `toward` 사이의 각이 `max_deg`를
+    넘지 않는다. 축 하나와 방향 하나의 각만 묶으므로 `toward` 둘레로 도는 것은 자유다. 로봇 모듈이 길을 따라 보정
+    기구학으로 잰다 (컨트롤러는 모른다).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    frame: str | None = None
+    """
+    붙인 물체 이름. 없으면 도구 좌표계 (끝점)
+    """
+    axis: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    그 좌표계의 축 (0이 아닌 벡터, 길이는 상관없다). 블록이면 윗면 법선
+    """
+    toward: Annotated[list[float] | None, Field(max_length=3, min_length=3)] = None
+    """
+    셀 좌표계의 방향 (0이 아닌 벡터, 길이는 상관없다). 없으면 위 (+z)
+    """
+    max_deg: float
+    """
+    넘지 않을 각 [°] (0 초과 180 이하)
+    """
+
+
 class ChainFingersStep(BaseModel):
     """
     그리퍼 열림 폭 바꾸기 [mm]: 그 뒤 이동은 이 폭의 손가락으로 본다
@@ -763,6 +791,32 @@ class Blocked(BaseModel):
     """
 
 
+class Tilt(BaseModel):
+    """
+    방향 조건으로 잰 길에서 가장 기운 곳.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    angle_deg: float
+    """
+    기운 각 [°]: `axis`와 `toward` 사이
+    """
+    max_deg: float
+    """
+    받는 각 [°] (조건의 `max_deg`)
+    """
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    그 자세 [°]
+    """
+    along: float
+    """
+    길의 어디: 0(시작) ~ 1(끝). 막힌 곳의 `along`과 같은 잣대다
+    """
+
+
 class SceneResult(BaseModel):
     """
     장면을 바꾼 뒤의 지문
@@ -859,6 +913,11 @@ class PathAnswer(BaseModel):
     """
     정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
     """
+    tilt: Tilt | None = None
+    """
+    방향 조건이 있으면 가장 기운 곳: 찾았으면 그 길에서, 방향 조건에 막혔으면 막힌 길에서 (장면에 막혀 재지
+    못했으면 없다)
+    """
 
 
 class ChainStepAnswer(BaseModel):
@@ -892,6 +951,10 @@ class ChainStepAnswer(BaseModel):
     blocked: Blocked | None = None
     """
     장면 검사에 막힌 곳
+    """
+    tilt: Tilt | None = None
+    """
+    방향 조건이 있으면 이동에서 가장 기운 곳 (넘었으면 이 걸음이 막혔다)
     """
     refused: str | None = None
     """
@@ -2217,6 +2280,10 @@ class PathQuery(BaseModel):
     그 길 동안의 그리퍼 열림 폭 [mm]. 없으면 지금 폭이고, 시작이 지금 자세가 아니면 닫음부터 다 엶까지 쓸고 간
     모양이다
     """
+    keep: Keep | None = None
+    """
+    든 물체의 방향 조건 ([`Move::keep`]와 같다). 찾기는 표본을 조건을 지키는 손목 꼴 안에서만 뽑는다
+    """
 
 
 class Wake(BaseModel):
@@ -2337,6 +2404,10 @@ class MovePlan(BaseModel):
     bands: list[TorqueBand]
     """
     정밀하게 서는 끝 자세의 버팀 토크가 든 띠 (없으면 빈 목록)
+    """
+    tilt: Tilt | None = None
+    """
+    방향 조건이 있으면 길에서 가장 기운 곳
     """
 
 
@@ -3035,6 +3106,10 @@ class ChainMoveStep(BaseModel):
     """
     정밀하게 서기 ([`Move::precise`]와 같다)
     """
+    keep: Keep | None = None
+    """
+    든 물체의 방향 조건 ([`Move::keep`]와 같다)
+    """
 
 
 class SceneAdd(BaseModel):
@@ -3364,6 +3439,10 @@ class Move(BaseModel):
     정밀하게 서기 (관절 이동과 경유 자세): 끝 자세에 J1 ~ J5를 모두 4° 아래에서 곧게 다가가는 같은 마지막
     움직임을 붙이고, 끝 자세의 버팀 토크가 띠에 들면 답에 알린다 (0050의 4). 직선 이동에는 쓰지 않는다
     """
+    keep: Keep | None = None
+    """
+    든 물체의 방향 조건. 없으면 보지 않는다
+    """
 
 
 class ChainQuery(BaseModel):
@@ -3442,6 +3521,10 @@ class BusReply(BaseModel):
     blocked: Blocked | None = None
     """
     막힌 곳: 장면 검사에 막혔을 때 (컨트롤러의 검사에 막혔으면 `detail`의 글만 있다)
+    """
+    tilt: Tilt | None = None
+    """
+    방향 조건에 막혔을 때 길에서 가장 기운 곳
     """
     result: MoveResult | PathResult | ChainResult | IkResult | PosesResult | SceneResult | None = (
         None
@@ -3781,9 +3864,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.20"
+API_VERSION = "0.21"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "7f3e0ead"
+SCHEMA_HASH = "ff8314b1"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

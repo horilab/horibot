@@ -441,8 +441,9 @@ impl SceneCheck<'_> {
     }
 
     /// 관절이 1 rad 돌 때 팔의 점과 붙인 물체의 점이 움직이는 거리의 상한 [mm] (관절마다). 붙인 물체는 링크 6
-    /// 원점에서 가장 먼 꼭짓점의 거리로 넣는다.
-    fn reach(&self) -> [f32; 6] {
+    /// 원점에서 가장 먼 꼭짓점의 거리로 넣는다. 길의 몫([`PathReport::at`])을 이 무게로 잰다 (로봇 모듈의 방향
+    /// 조건도 같은 잣대로 잰다).
+    pub fn reach(&self) -> [f32; 6] {
         let radius = self
             .scene
             .attached

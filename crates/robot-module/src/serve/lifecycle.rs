@@ -158,6 +158,7 @@ impl Core {
             search: true,
             precise: false,
             payload: None,
+            keep: None,
         };
         match tokio::task::spawn_blocking(move || work.run()).await {
             Ok(Ok((path, _))) if path.found => Ok(path.waypoints_deg),
@@ -165,6 +166,7 @@ impl Core {
                 code: ReplyCode::Blocked,
                 detail,
                 blocked: path.blocked,
+                tilt: path.tilt,
                 result: None,
             })),
             Ok(Err(why)) => Err(Box::new(answer(ReplyCode::Failed, why))),
@@ -247,7 +249,7 @@ impl Core {
             };
             let scene = self.shared.scene();
             match self
-                .queue_motion(&link, motion, false, scene, Rules::default(), None)
+                .queue_motion(&link, motion, false, scene, Rules::default(), None, None)
                 .await
             {
                 Ok(queued) => (
@@ -263,6 +265,7 @@ impl Core {
             code: ReplyCode::Ok,
             detail: None,
             blocked: None,
+            tilt: None,
             result,
         }
     }
@@ -419,6 +422,7 @@ impl Core {
                         code: ReplyCode::Ok,
                         detail: None,
                         blocked: None,
+                        tilt: None,
                         result,
                     },
                     Err(reply) => *reply,
@@ -503,7 +507,15 @@ impl Core {
         };
         let scene = self.shared.scene();
         let queued = self
-            .queue_motion(link, motion, false, scene, Rules::default(), Some(waiting))
+            .queue_motion(
+                link,
+                motion,
+                false,
+                scene,
+                Rules::default(),
+                Some(waiting),
+                None,
+            )
             .await?;
         Ok(Some(BusAnswer::Move { plan: queued.plan }))
     }

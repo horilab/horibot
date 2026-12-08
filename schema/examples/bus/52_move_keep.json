@@ -1,0 +1,43 @@
+{
+  "sender": "jenga-game",
+  "id": 11,
+  "seq": 10,
+  "t": 1796010003200,
+  "type": "move",
+  "body": {
+    "motion": {
+      "kind": "waypoints",
+      "q_deg": [
+        [
+          12.4,
+          38.1,
+          101.7,
+          220.2,
+          90.0,
+          2.4
+        ],
+        [
+          25.0,
+          30.0,
+          95.0,
+          235.0,
+          90.0,
+          2.4
+        ]
+      ],
+      "speed_percent": 50.0
+    },
+    "touch": [],
+    "margins": [],
+    "precise": false,
+    "keep": {
+      "frame": "블록-9-2",
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max_deg": 4.0
+    }
+  }
+}

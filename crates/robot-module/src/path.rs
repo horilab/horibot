@@ -25,10 +25,16 @@
 //! 여유만큼만 떨어진 길은 실행에서 팔이 계획한 길을 조금만 벗어나도 그 여유 안으로 든다 (2026-12-02 캘리브레이션
 //! 길에서 남는 거리 0.5 mm인 길이 나왔다). 장면의 물체는 물체마다 여유(계획용, 정밀도 재기와 캘리브레이션은 5 mm)를
 //! 그대로 쓴다.
+//!
+//! 방향 조건([`Upright`], 0055의 2)이 있으면: 시작과 끝, 곧은 길, 나무를 뻗는 토막과 지름길을 모두 그 조건으로도
+//! 본다. 곧은 길이 조건을 넘으면 찾지 않는다 (무리 안의 길도 J5, J6, J2+J3+J4가 곧은 길과 같은 꼴로 바뀌어 같이
+//! 기운다). 곧은 길이 장면에만 막히면 표본을 손목 무리([`Family`]) 안에서 뽑는다.
 
 #[cfg(doc)]
 use horibot_collision::Scene;
 use horibot_collision::{Clearance, Model, PathReport, SceneCheck, WINDOW_MM};
+
+use crate::keep::{Family, Leaning, Upright};
 
 /// 계획 여유 [mm]: 길 찾기가 로봇 자신·책상·벽 짝의 여유(컨트롤러의 여유)에 더한다. 가정: 장면 물체의 여유(5 mm)와
 /// 같은 거리가 되게 잡았다. 실행 기록의 뒤처짐(관절마다 다르게 늦는 만큼 길에서 벗어난다)으로 다시 정한다
@@ -38,6 +44,9 @@ pub const EXTRA_MARGIN_MM: f32 = 2.0;
 pub const STEP_MM: f64 = 60.0;
 /// 나무 둘의 자세 수 상한. 넘으면 찾지 못한 것으로 본다
 pub const MAX_NODES: usize = 20_000;
+/// 나무를 뻗어 보는 횟수의 상한: 막히기만 하는 찾기(시작이 갇혔거나 방향 조건이 좁을 때)는 자세가 늘지 않아 자세 수
+/// 상한으로는 끝나지 않는다
+pub const MAX_EXTENDS: usize = 4 * MAX_NODES;
 /// 지름길을 찾아보는 횟수
 pub const SHORTCUT_TRIES: usize = 200;
 /// 마구 고를 때 다른 나무의 뿌리를 고르는 몫 (그쪽으로 끌린다)
@@ -63,11 +72,25 @@ pub struct NoPath {
     pub detail: String,
     /// 막힌 곳: 막힌 시작·끝 자세, 또는 곧은 길이 막힌 자리 (관절 한계 밖이면 없다)
     pub blocked: Option<Box<PathReport>>,
+    /// 방향 조건에 막혔을 때 가장 기운 곳
+    pub tilt: Option<Leaning>,
 }
 
 impl NoPath {
     fn new(detail: String, blocked: Option<Box<PathReport>>) -> Self {
-        Self { detail, blocked }
+        Self {
+            detail,
+            blocked,
+            tilt: None,
+        }
+    }
+
+    fn tilted(detail: String, tilt: Leaning) -> Self {
+        Self {
+            detail,
+            blocked: None,
+            tilt: Some(tilt),
+        }
     }
 }
 
@@ -120,6 +143,10 @@ pub struct Planner<'a> {
     /// 관절마다 1 rad가 팔에서 움직이는 거리 [mm]
     weights: [f64; 6],
     rng: Rng,
+    /// 방향 조건 (모듈 설명)
+    keep: Option<&'a Upright>,
+    /// 찾기의 표본을 뽑는 무리와 그 양 끝 (방향 조건이 있을 때 찾기를 시작하며 정한다)
+    family: Option<(Family, [f64; 6], [f64; 6])>,
 }
 
 /// 나무: 자세와 부모.
@@ -167,7 +194,15 @@ impl<'a> Planner<'a> {
             limits,
             weights: reach.map(f64::from),
             rng: Rng::new(seed),
+            keep: None,
+            family: None,
         }
+    }
+
+    /// 방향 조건을 단다 (없으면 그대로).
+    pub fn with_keep(mut self, keep: Option<&'a Upright>) -> Self {
+        self.keep = keep;
+        self
     }
 
     /// 받침에 앉는 짝도 보는 검사.
@@ -183,9 +218,10 @@ impl<'a> Planner<'a> {
         (0..6).map(|k| self.weights[k] * (a[k] - b[k]).abs()).sum()
     }
 
-    /// 곧은 길이 지나가는가 (받침에 앉는 짝도 본다).
+    /// 곧은 길이 지나가는가 (받침에 앉는 짝도 본다). 방향 조건이 있으면 그것부터 본다 (자세마다 정기구학 한 번이라
+    /// 장면 검사보다 훨씬 싸다).
     fn free(&self, a: &[f64; 6], b: &[f64; 6]) -> bool {
-        self.strict().path(a, b).is_ok()
+        self.keep.is_none_or(|keep| keep.segment_ok(a, b)) && self.strict().path(a, b).is_ok()
     }
 
     fn within_limits(&self, q: &[f64; 6]) -> bool {
@@ -194,8 +230,15 @@ impl<'a> Planner<'a> {
             .all(|(v, [lo, hi])| *v >= *lo - 1e-9 && *v <= *hi + 1e-9)
     }
 
+    /// 마구 고른 자세: 한계 안에서 고르게, 무리가 있으면 무리 안에서 (못 뽑으면 무리의 끝).
     fn sample(&mut self) -> [f64; 6] {
         let limits = self.limits;
+        if let Some((family, start, end)) = self.family {
+            let rng = &mut self.rng;
+            return family
+                .sample(&start, &end, &limits, || rng.unit())
+                .unwrap_or(end);
+        }
         std::array::from_fn(|k| limits[k][0] + (limits[k][1] - limits[k][0]) * self.rng.unit())
     }
 
@@ -232,6 +275,21 @@ impl<'a> Planner<'a> {
                 Some(pose_report(&to, here, 1.0)),
             ));
         }
+        if let Some(keep) = self.keep {
+            for (name, q, at) in [("시작", &from, 0.0), ("끝", &to, 1.0)] {
+                let angle = keep.angle(q);
+                if angle > keep.max() {
+                    return Err(NoPath::tilted(
+                        format!(
+                            "{name} 자세가 방향 조건을 넘었다: {:.1}° (받는 각 {}°)",
+                            angle.to_degrees(),
+                            keep.max_deg()
+                        ),
+                        Leaning { angle, q: *q, at },
+                    ));
+                }
+            }
+        }
         let model = self.check.own;
         let above = model.rest_path().map(|(_, above)| above);
         let via_above = |q: [f64; 6]| match above {
@@ -242,6 +300,20 @@ impl<'a> Planner<'a> {
         let (middle, nodes) = if start == end {
             (vec![start], 0)
         } else {
+            if let Some(keep) = self.keep {
+                let leaning = keep.measure(&[start, end], &self.check.reach());
+                if leaning.angle > keep.max() {
+                    return Err(NoPath::tilted(
+                        format!(
+                            "방향을 지키는 길이 없다: 곧은 길이 {:.0}%에서 {:.1}° 기운다 (받는 각 {}°). 피해 가는 길도 J5, J6, J2+J3+J4가 같은 꼴로 바뀌어 같이 기운다",
+                            leaning.at * 100.0,
+                            leaning.angle.to_degrees(),
+                            keep.max_deg()
+                        ),
+                        leaning,
+                    ));
+                }
+            }
             let straight = self.strict().path(&start, &end);
             match straight {
                 Ok(_) => (vec![start, end], 0),
@@ -265,6 +337,21 @@ impl<'a> Planner<'a> {
                             ),
                             Some(pose_report(&end, there, 1.0)),
                         ));
+                    }
+                    if let Some(keep) = self.keep {
+                        match keep.family(&start, &end) {
+                            Some(family) => self.family = Some((family, start, end)),
+                            None => {
+                                return Err(NoPath::new(
+                                    format!(
+                                        "방향 조건으로는 피해 가는 길을 찾지 않는다: J1이 바꿀 수 있는 기울기(방향과 J1 축 사이 각의 두 배)가 남는 몫(받는 각 − 시작·끝의 기울기)보다 크다 (곧은 길은 {:.0}%에서 막힌다: {})",
+                                        direct.at * 100.0,
+                                        direct.tightest.what
+                                    ),
+                                    Some(direct),
+                                ));
+                            }
+                        }
                     }
                     match self.connect(start, end) {
                         Ok((raw, nodes)) => (self.shortcut(raw), nodes),
@@ -296,6 +383,20 @@ impl<'a> Planner<'a> {
                 Some(report),
             )
         })?;
+        if let Some(keep) = self.keep {
+            let leaning = keep.measure(&waypoints, &self.check.reach());
+            if leaning.angle > keep.max() {
+                return Err(NoPath::tilted(
+                    format!(
+                        "찾은 길을 다시 보니 방향 조건을 넘었다: {:.0}%에서 {:.1}° (받는 각 {}°)",
+                        leaning.at * 100.0,
+                        leaning.angle.to_degrees(),
+                        keep.max_deg()
+                    ),
+                    leaning,
+                ));
+            }
+        }
         Ok(Plan {
             direct: waypoints.len() <= 2 && nodes == 0,
             waypoints,
@@ -309,7 +410,15 @@ impl<'a> Planner<'a> {
         let mut trees = [Tree::new(from), Tree::new(to)];
         // trees[0]이 지금 뻗는 쪽. 바꿀 때마다 뒤집혔는지 적는다 (뒤집혔으면 trees[0]의 뿌리가 끝이다)
         let mut swapped = false;
+        let mut extends = 0;
         while trees[0].nodes.len() + trees[1].nodes.len() < MAX_NODES {
+            if extends >= MAX_EXTENDS {
+                return Err(format!(
+                    "나무를 {MAX_EXTENDS}번 뻗어도 길을 찾지 못했다 (자세 {}개)",
+                    trees[0].nodes.len() + trees[1].nodes.len()
+                ));
+            }
+            extends += 1;
             let target = if self.rng.unit() < GOAL_BIAS {
                 trees[1].nodes[0]
             } else {
@@ -755,6 +864,96 @@ mod tests {
         assert!(!around.direct, "계획 여유로는 비켜 간다");
         assert!(around.tightest.distance >= 5.0, "{:?}", around.tightest);
         assert!(around.tightest.slack >= 0.0);
+    }
+
+    /// 링크 6의 z를 위로 지키는 팔 (J2+J3+J4 = 0, J6 = 0이면 위를 본다: 끝 물기의 블록 윗면)과, J1만 도는 곧은
+    /// 길의 가운데에서 손목이 지나는 자리에 놓은 상자.
+    fn level_scene() -> (Model, Scene, [f64; 6], [f64; 6]) {
+        let kinematics = arm();
+        let hand = PartSpec {
+            name: "손".to_owned(),
+            group: "손".to_owned(),
+            frame: String::new(),
+            link: 6,
+            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            translation_mm: [0.0; 3],
+            pieces: Arc::new(vec![cube([0.0; 3], 15.0)]),
+            sweep: None,
+        };
+        let settings = CollisionSettings {
+            margin_mm: 3.0,
+            planes: Vec::new(),
+            rest_contact: None,
+        };
+        let model = Model::new(&kinematics, vec![hand], &settings, None).expect("모델");
+        let from = [-0.6, 0.5, 1.0, -1.5, 0.0, 0.0];
+        let to = [0.6, 0.5, 1.0, -1.5, 0.0, 0.0];
+        let middle = kinematics.link_frames(&[0.0, 0.5, 1.0, -1.5, 0.0, 0.0])[5].position;
+        let mut scene = Scene::default();
+        let center = middle.map(|v| (v * 1e3) as f32);
+        scene
+            .add("가운데 상자", 5.0, &[cube(center, 25.0)])
+            .expect("물체");
+        (model, scene, from, to)
+    }
+
+    fn level(max_deg: f64) -> Upright {
+        Upright::new(arm(), [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], max_deg).expect("조건")
+    }
+
+    #[test]
+    fn a_kept_axis_stays_level_on_the_way_around() {
+        let (model, scene, from, to) = level_scene();
+        assert!(
+            model.check_path(&from, &to, &scene).is_err(),
+            "곧은 길이 막혀야 시험이 된다"
+        );
+        let keep = level(4.0);
+        let plan = |seed| {
+            Planner::new(checker(&model, &scene), limits(), seed)
+                .with_keep(Some(&keep))
+                .plan(from, to)
+                .expect("길")
+        };
+        let found = plan(3);
+        assert!(!found.direct && found.waypoints.len() >= 3);
+        // 무리 안이라 J2+J3+J4와 J6이 그대로고, 설계 기구학에서 기울지 않는다
+        for q in &found.waypoints {
+            assert!((q[1] + q[2] + q[3]).abs() < 1e-9, "{q:?}");
+            assert_eq!(q[5], 0.0);
+        }
+        let worst = keep.measure(&found.waypoints, &[1.0; 6]);
+        assert!(worst.angle.to_degrees() < 1e-6, "{worst:?}");
+        assert_eq!(plan(3).waypoints, found.waypoints, "같은 씨앗이면 같은 길");
+    }
+
+    /// 시작이나 끝이 받는 각을 넘으면 찾지 않고, 그 자세를 가장 기운 곳으로 낸다.
+    #[test]
+    fn a_tilted_start_or_end_is_refused_without_search() {
+        let (model, scene, from, to) = level_scene();
+        let keep = level(4.0);
+        let plan = |a, b| {
+            Planner::new(checker(&model, &scene), limits(), 1)
+                .with_keep(Some(&keep))
+                .plan(a, b)
+                .unwrap_err()
+        };
+        // J4만 0.1 rad(5.7°) 돌리면 링크 6의 z가 그만큼 기운다
+        let mut tilted = to;
+        tilted[3] += 0.1;
+        for (a, b, name, at) in [(from, tilted, "끝", 1.0), (tilted, from, "시작", 0.0)] {
+            let refused = plan(a, b);
+            assert!(
+                refused
+                    .detail
+                    .contains(&format!("{name} 자세가 방향 조건을 넘었다")),
+                "{}",
+                refused.detail
+            );
+            let tilt = refused.tilt.expect("가장 기운 곳");
+            assert!((tilt.angle.to_degrees() - 0.1f64.to_degrees()).abs() < 1e-9);
+            assert_eq!((tilt.q, tilt.at), (tilted, at));
+        }
     }
 
     #[test]

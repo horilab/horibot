@@ -5,6 +5,9 @@
 
 - 기준 자세로 푸는 IK (0055): IK 물음의 해는 기준에 가까운 차례이고 첫 해는 지금 자세다. 다른 해를 기준으로 주면 그
   해 하나다. 직선 이동은 기준을 받지 않고, 관절 이동은 기준에 가장 가까운 해로 간다.
+- 든 물체의 방향 조건 (0055의 2): 도구 축을 홈의 방향에서 5° 안에 두면 J1만 도는 이동은 지나며 계획에 가장 기운 곳을
+  싣고, J4를 20° 돌리는 이동은 그 각과 길의 어디로 막힌다. 길 보기·찾기와 사슬도 막히고, 정밀하게 서기와 같이 주거나
+  붙이지 않은 물체를 좌표계로 주면 받지 않는다.
 - 장면의 물체에 막힌 관절 이동은 무엇과 몇 mm, 길의 어디로 거절되고, 곧은 길 보기도 막혔다고 답한다. 길 찾기의 경유
   자세로 보내면 끝난다.
 - 지킴이 있는 직선은 걸린 까닭을 끝 이벤트에 싣는다 (시뮬레이션 서보의 엔코더 한 칸은 0.088°라, 뒤처짐 기준
@@ -88,14 +91,20 @@ def close(a: list[float], b: list[float]) -> bool:
     return all(abs(x - y) < 0.01 for x, y in zip(a, b, strict=True))
 
 
-def refused(call) -> bus.BusReply:
-    """막혀야 하는 이동: 그 답."""
+def refused(call, code: bus.ReplyCode = bus.ReplyCode.blocked) -> bus.BusReply:
+    """받지 않아야 하는 명령 (기본은 막힘): 그 답."""
     try:
         call()
     except Refused as error:
-        assert error.reply.code == bus.ReplyCode.blocked, error.reply
+        assert error.reply.code == code, error.reply
         return error.reply
-    raise AssertionError("막혀야 한다")
+    raise AssertionError(f"{code}여야 한다")
+
+
+def tool_axis(quat_xyzw: list[float]) -> list[float]:
+    """끝점 자세의 사원수 (x, y, z, w) → 도구 축(끝점 z)의 셀 좌표계 방향."""
+    x, y, z, w = quat_xyzw
+    return [2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)]
 
 
 def main() -> None:
@@ -157,6 +166,47 @@ def main() -> None:
         settle(robot, solutions[0])
         go(robot, bus.JointMove(to=joints(HOME)))
         settle(robot, HOME)
+
+        # 든 물체의 방향 조건 (0055의 2): 도구 축을 홈에서 읽은 방향에서 5° 안에 둔다. 홈은 도구가 아래를 보는 자세라
+        # J1만 돌면 지키고, J4를 20° 돌리면 도구 축이 그만큼 기운다
+        keep = bus.Keep(axis=[0.0, 0.0, 1.0], toward=tool_axis(home_quat), max_deg=5.0)
+        turned = [HOME[0] + 30.0, *HOME[1:]]
+        tipped = [*HOME[:3], HOME[3] + 20.0, *HOME[4:]]
+        request, kept = robot.move(bus.JointMove(to=joints(turned)), keep=keep)
+        robot.wait_done(request, DONE)
+        settle(robot, turned)
+        assert kept.tilt is not None and kept.tilt.angle_deg <= keep.max_deg, kept
+        go(robot, bus.JointMove(to=joints(HOME)))
+        settle(robot, HOME)
+        reply = refused(lambda: robot.move(bus.JointMove(to=joints(tipped)), keep=keep))
+        tilt = reply.tilt
+        assert reply.blocked is None and tilt is not None, reply
+        assert tilt.angle_deg > keep.max_deg and tilt.along > 0.99, tilt
+        view, why = robot.path(joints(tipped), search=False, keep=keep)
+        assert not view.found and view.tilt is not None and why is not None, view
+        sought, why = robot.path(joints(tipped), keep=keep)
+        assert not sought.found and why is not None and "방향 조건" in why, (sought, why)
+        step_keep = bus.ChainMoveStep(
+            motion=bus.JointMove(to=joints(tipped)), touch=[], margins=[], precise=False, keep=keep
+        )
+        ahead = robot.chain([step_keep])
+        assert not ahead.passed and ahead.steps[0].tilt is not None, ahead
+        assert ahead.steps[0].tilt.angle_deg == tilt.angle_deg, (ahead, tilt)
+        both = refused(
+            lambda: robot.move(bus.JointMove(to=joints(turned)), precise=True, keep=keep),
+            bus.ReplyCode.bad_value,
+        )
+        assert both.detail is not None and "같이 받지 않는다" in both.detail, both
+        loose = keep.model_copy(update={"frame": "없는 물체"})
+        refused(
+            lambda: robot.move(bus.JointMove(to=joints(turned)), keep=loose),
+            bus.ReplyCode.bad_value,
+        )
+        step(
+            f"방향 조건: J1 30°는 {kept.tilt.angle_deg:.2f}°로 지났고, J4 20°는 {tilt.angle_deg:.1f}°"
+            f"(길의 {tilt.along:.0%})로 막혔다. 길 물음·사슬도 막혔다"
+        )
+
         box = bus.SceneObject(
             name="상자",
             margin_mm=5.0,
