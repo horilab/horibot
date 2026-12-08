@@ -13,7 +13,9 @@ use common::start_server;
 use horibot_controller::joints::{Caps, Joints, Servo};
 use horibot_controller::plan::{MotionLimits, move_joints};
 use horibot_controller::runloop::{Mode, RunLoop, Trajectory};
-use horibot_controller::settings::{Calibration, Direction, Joint, LoopSettings, RAD_PER_STEP};
+use horibot_controller::settings::{
+    Calibration, Direction, Joint, JointLimits, LoopSettings, RAD_PER_STEP,
+};
 use horibot_servo::sim::{SimBus, SimServo};
 
 const PERIOD: Duration = Duration::from_millis(10);
@@ -38,6 +40,7 @@ fn joint(&(name, id, model, model_number): &(&'static str, u8, &'static str, u16
             position_offset: 0,
         }),
         torque_limit: None,
+        limits: JointLimits::default(),
         eeprom: Vec::new(),
     }
 }
@@ -53,6 +56,8 @@ fn settings(sag_gain: f64) -> LoopSettings {
         sag_max: 0.05,
         sag_breakaway: 0.0,
         lead: 0.0,
+        lead_fast: 0.0,
+        lead_slow_speed: None,
         max_acceleration: 2.0,
         max_jerk: 10.0,
         max_tool_speed: 0.05,

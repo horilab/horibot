@@ -891,7 +891,17 @@ fn segment_json(segment: &Segment) -> Value {
             speed: MoveSpeed::Joint(share),
             ..
         } => {
-            body.insert("speed_percent".to_owned(), json!(rounded(share * 100.0, 6)));
+            body.insert(
+                "speed_percent".to_owned(),
+                json!(rounded(share.speed * 100.0, 6)),
+            );
+            // 가속 몫은 빠르기와 다를 때만 남긴다 (없으면 빠르기와 같다, 0032의 관절마다 이동 한계 4)
+            if share.accel != share.speed {
+                body.insert(
+                    "accel_percent".to_owned(),
+                    json!(rounded(share.accel * 100.0, 6)),
+                );
+            }
         }
         Activity::Move {
             speed: MoveSpeed::Line(speed),
@@ -956,6 +966,7 @@ mod tests {
 
     use super::*;
     use crate::arm::RECORD_SERVOS;
+    use crate::plan::Share;
 
     fn reading(mode: Option<i32>, count: usize) -> Reading {
         let mut ids = [0; RECORD_SERVOS];
@@ -1130,7 +1141,7 @@ mod tests {
         records.put(Entry::Segment(Segment {
             activity: Activity::Move {
                 cmd: Some(cmd),
-                speed: MoveSpeed::Joint(0.25),
+                speed: MoveSpeed::Joint(Share::uniform(0.25)),
             },
             start: 1.0,
             end: 2.5,
@@ -1244,6 +1255,32 @@ mod tests {
         assert_eq!(meta["summary"]["wake_max_us"], "35");
         assert_eq!(meta["summary"]["end"], "서비스가 끝났다");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_joint_move_with_its_own_acceleration_records_both_shares() {
+        let segment = |share: Share| {
+            segment_json(&Segment {
+                activity: Activity::Move {
+                    cmd: None,
+                    speed: MoveSpeed::Joint(share),
+                },
+                start: 0.0,
+                end: 1.0,
+                log_ns: 0,
+                ending: Ending::Done,
+            })
+        };
+        // 가속 몫이 빠르기와 같으면 빠르기만 남긴다 (없으면 빠르기와 같다)
+        let same = segment(Share::uniform(0.5));
+        assert_eq!(same["speed_percent"], json!(50.0));
+        assert!(same.get("accel_percent").is_none(), "{same}");
+        let gentle = segment(Share {
+            speed: 1.0,
+            accel: 0.3,
+        });
+        assert_eq!(gentle["speed_percent"], json!(100.0));
+        assert_eq!(gentle["accel_percent"], json!(30.0));
     }
 
     #[test]

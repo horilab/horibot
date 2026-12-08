@@ -13,6 +13,7 @@ use horibot_controller::collision::{self, Fingers, Model, WINDOW_MM};
 use horibot_controller::gamepad::{Buzz, PadState, button};
 use horibot_controller::jog::{Command, Guard, JogKit, PadJog, approach_window, assess};
 use horibot_controller::joints::{Caps, Joints, Servo};
+use horibot_controller::plan::MotionLimits;
 use horibot_controller::runloop::RunLoop;
 use horibot_controller::runner::{Runner, Script, Status};
 use horibot_controller::settings::Settings;
@@ -272,7 +273,7 @@ fn the_guard_slows_and_stops_before_the_desk() {
                 &model_for_self,
                 &home_for_self,
                 &qd,
-                settings.run_loop.max_acceleration,
+                &[settings.run_loop.max_acceleration; 6],
                 WINDOW_MM,
                 1,
             );
@@ -287,7 +288,7 @@ fn the_guard_slows_and_stops_before_the_desk() {
     }
     let model = model(&settings);
     let kinematics = &settings.kinematics;
-    let accel = settings.run_loop.max_acceleration;
+    let accel = &[settings.run_loop.max_acceleration; 6];
     let home = *settings.pose("home").unwrap();
     let still = assess(&model, &home, &[0.0; 6], accel, WINDOW_MM, 1);
     assert!(still.stop.is_none() && still.scale == 1.0, "{still:?}");
@@ -421,6 +422,8 @@ fn play_on_simulation(player: &mut Player) -> Played {
     run.set_kinematics(settings.kinematics.clone()).unwrap();
     let home_speed = script.speed;
     let mut runner = Runner::new(script, &settings.run_loop, DT);
+    let limits = MotionLimits::arm(&settings, true).unwrap();
+    let acceleration = std::array::from_fn(|k| limits.acceleration[k]);
     runner.set_jog(JogKit {
         settings: settings.jog,
         kinematics: settings.kinematics.clone(),
@@ -429,7 +432,8 @@ fn play_on_simulation(player: &mut Player) -> Played {
         home: *settings.pose("home").unwrap(),
         seat_within: 5f64.to_radians(),
         home_speed,
-        guard: Guard::inline(model(&settings), settings.run_loop.max_acceleration),
+        limits,
+        guard: Guard::inline(model(&settings), acceleration),
     });
     let mut poses: Vec<(f64, [f64; 6])> = Vec::new();
     let mut events = Vec::new();

@@ -44,7 +44,7 @@ pub use crate::heat::READING_TICKS;
 use crate::heat::{Level, Limits, Monitor};
 use crate::joints::{Joints, MAX_FAILURES, Snapshot};
 use crate::kinematics::Kinematics;
-use crate::settings::{GripperSettings, LoopSettings, RAD_PER_STEP};
+use crate::settings::{GripperSettings, JointMotion, Lead, LoopSettings, RAD_PER_STEP};
 
 /// 조그 명령이 이 시간 [s] 안에 다시 오지 않으면 멈춘다 (펜던트나 게임패드가 누르는 동안 거듭 보낸다).
 /// 임시 값이다: 펜던트 기기에서 파이까지 왕복 시간을 잰 뒤 정한다 (0023)
@@ -290,8 +290,8 @@ struct Playing {
     trajectory: Trajectory,
     /// 궤적 안의 시각 [s]
     time: f64,
-    /// 궤적에서 가장 빠른 관절 속도 [rad/s] (재생 빠르기를 얼마나 빨리 바꿀지 정한다)
-    peak_speed: f64,
+    /// 관절마다 궤적에서 가장 빠른 속도 [rad/s] (재생 빠르기를 얼마나 빨리 바꿀지 정한다)
+    peaks: Vec<f64>,
     /// 지난 박자에 쓴 구간의 끝 점 (시각은 늘기만 하므로 거기서부터 찾는다)
     cursor: usize,
     /// 재생 빠르기: 궤적 시각이 흐르는 빠르기 (1이면 궤적 그대로, 0이면 선다)
@@ -303,8 +303,9 @@ struct Playing {
 }
 
 /// 재생 빠르기를 바꾸는 생성기 (정지, 멈춤, 이어서, 속도 비율): rsruckig로 지금 빠르기에서 가는 빠르기까지 옮긴다.
-/// 관절 속도는 궤적의 관절 속도 × 재생 빠르기라서, 재생 빠르기의 가속·저크 한계를 관절 한계 / 궤적의 가장 빠른 관절
-/// 속도로 두면 관절의 가속과 저크가 한계를 크게 넘지 않는다.
+/// 관절 속도는 궤적의 관절 속도 × 재생 빠르기라서, 재생 빠르기의 가속·저크 한계를 관절마다 한계 / 그 관절의 궤적에서
+/// 가장 빠른 속도의 가장 작은 값으로 두면 관절의 가속과 저크가 한계를 크게 넘지 않는다. 0으로 가면(정지, 멈춤) 저크는
+/// 정지의 저크다 ([`JointMotion::stop_jerk`]).
 struct Ramp {
     otg: Ruckig<0, ThrowErrorHandler>,
     input: InputParameter<0>,
@@ -321,6 +322,10 @@ pub struct RunLoop<B: ServoBus> {
     /// 팔 관절의 서보 ID (궤적의 관절 순서)
     ids: Vec<u8>,
     settings: LoopSettings,
+    /// 팔 관절마다 이동 한계 (궤적의 관절 순서, 0032의 관절마다 이동 한계): 궤적과 박자의 검사, 정지, 따라가기 기준
+    motions: Vec<JointMotion>,
+    /// 팔 관절마다 사람 쪽 한계 (조그, [`LoopSettings::human`])
+    human: Vec<JointMotion>,
     gripper: Option<Gripper>,
     /// 토크 끄기에서 같이 끌, 실행 루프에 없는 서보 (그리퍼를 쓰지 않는 순서가 앞 판이 켜 둔 그리퍼를 끈다)
     release_also: Option<u8>,
@@ -347,8 +352,9 @@ pub struct RunLoop<B: ServoBus> {
     vertical: Vec<bool>,
     /// 이번 박자의 앞당김 [rad] (관절 순서): 궤적에서 앞당김 시간 뒤의 자리 - 목표. 궤적을 재생하지 않으면 0
     leads: Vec<f64>,
-    /// 목표 앞당김 [s]: 움직이는 동안 서보에 쓰는 목표를 속도 × 이 시간만큼 앞에 둔다 (0042의 D). 0이면 끈다
-    lead: f64,
+    /// 팔 관절마다 목표 앞당김 (관절 순서, 0042의 D, 0032의 관절마다 이동 한계 3): 움직이는 동안 서보에 쓰는 목표를
+    /// 궤적에서 그 관절의 목표 속도에 따른 시간만큼 앞의 자리에 둔다. 0이면 끈다
+    lead: Vec<Lead>,
     /// 마지막 박자에 읽은 상태
     states: Vec<(u8, Snapshot)>,
     /// 서보마다 온도와 전압의 판단 값(가운데 값 창)과 쉬는 까닭. 쉬는 까닭이 있으면 새 궤적과 조그를 받지 않는다
@@ -402,17 +408,28 @@ impl<B: ServoBus> RunLoop<B> {
         settings: LoopSettings,
         gripper: Option<&GripperSettings>,
     ) -> Result<Self, (Joints<B>, String)> {
-        let caps = joints.caps();
-        if !caps.keeps_up_with(&settings) {
-            let error = format!(
-                "관절 층의 서보 상한(속도 {} step/s, 가속 {} × 100 step/s²)이 실행 루프의 한계보다 낮다: \
-                 Caps::for_loop로 연다",
-                caps.speed, caps.acceleration
-            );
-            return Err((joints, error));
-        }
         let all = joints.ids();
         let gripper_id = gripper.map(|g| g.joint.id);
+        // 팔 관절마다 이동 한계 (0032의 관절마다 이동 한계): 서보 안 상한이 그 한계를 따라가야 한다
+        let mut motions = Vec::new();
+        let mut human = Vec::new();
+        for &id in all.iter().filter(|&&id| Some(id) != gripper_id) {
+            let (servo, caps) = match (joints.servo(id), joints.caps_of(id)) {
+                (Ok(servo), Ok(caps)) => (servo, caps),
+                (Err(error), _) | (_, Err(error)) => return Err((joints, error)),
+            };
+            let motion = settings.motion(&servo.limits);
+            if !caps.keeps_up_with(motion.speed, motion.acceleration) {
+                let error = format!(
+                    "{}: 서보 상한(속도 {} step/s, 가속 {} × 100 step/s²)이 그 관절의 이동 한계보다 낮다: \
+                     Caps::for_loop로 연다",
+                    servo.name, caps.speed, caps.acceleration
+                );
+                return Err((joints, error));
+            }
+            motions.push(motion);
+            human.push(settings.human(&servo.limits));
+        }
         if let Some(id) = gripper_id
             && !all.contains(&id)
         {
@@ -447,10 +464,13 @@ impl<B: ServoBus> RunLoop<B> {
             last_position: None,
             still_ticks: 0,
         });
+        let lead = motions.iter().map(|motion| motion.lead).collect();
         let mut run = Self {
             joints,
             ids,
             settings,
+            motions,
+            human,
             gripper,
             release_also: None,
             following: Vec::new(),
@@ -464,7 +484,7 @@ impl<B: ServoBus> RunLoop<B> {
             crossing: Vec::new(),
             vertical: Vec::new(),
             leads: Vec::new(),
-            lead: settings.lead,
+            lead,
             states: Vec::new(),
             heat: Monitor::new(),
             heat_pass: false,
@@ -625,18 +645,23 @@ impl<B: ServoBus> RunLoop<B> {
         self.settings.sag_breakaway = rate;
     }
 
-    /// 목표 앞당김 [s].
-    pub fn lead(&self) -> f64 {
-        self.lead
+    /// 팔 관절마다 목표 앞당김 (관절 순서). 처음은 로봇 설정의 값이다 (0032의 관절마다 이동 한계 3).
+    pub fn lead(&self) -> &[Lead] {
+        &self.lead
     }
 
-    /// 목표 앞당김을 바꾼다 (0042의 시험 값 `lead_s`): 궤적을 재생하는 동안 서보에 쓰는 목표를 궤적에서 이 시간만큼
-    /// 뒤의 자리로 둔다 (정지 중이면 줄어드는 재생 빠르기만큼). 조그는 조그 궤적 생성기가 지금 명령대로 가면 이 시간
-    /// 뒤에 있을 자리다. 서보가 차이에 비례해 힘을 내서 마찰만큼 뒤처지는 것을 미리 앞에 두어 줄이려는 것이다. 궤적
-    /// 위의 자리라 끝점(조그는 설 자리)을 지나지 않는다: 목표 속도 × 시간으로 두면 설 때 서보 목표가 끝점을 잠깐 지나
-    /// J2가 3칸 넘쳤다 (2026-11-29). 버틸 때는 0이다.
+    /// 목표 앞당김을 바꾼다 (0042의 시험 값 `lead_s`): 모든 팔 관절이 빠르기와 상관없이 이 시간이다. 궤적을 재생하는
+    /// 동안 서보에 쓰는 목표를 궤적에서 앞당김 시간만큼 뒤의 자리로 둔다 (정지 중이면 줄어드는 재생 빠르기만큼).
+    /// 조그는 조그 궤적 생성기가 지금 명령대로 가면 그 시간 뒤에 있을 자리다. 서보가 차이에 비례해 힘을 내서 마찰만큼
+    /// 뒤처지는 것을 미리 앞에 두어 줄이려는 것이다. 궤적 위의 자리라 끝점(조그는 설 자리)을 지나지 않는다: 목표 속도
+    /// × 시간으로 두면 설 때 서보 목표가 끝점을 잠깐 지나 J2가 3칸 넘쳤다 (2026-11-29). 버틸 때는 0이다.
     pub fn set_lead(&mut self, seconds: f64) {
-        self.lead = seconds;
+        self.lead = vec![Lead::constant(seconds); self.ids.len()];
+    }
+
+    /// 관절마다 목표 앞당김을 되돌린다 ([`RunLoop::lead`]로 읽어 둔 값: 시험 값을 되돌릴 때).
+    pub fn restore_lead(&mut self, lead: &[Lead]) {
+        self.lead = lead.to_vec();
     }
 
     /// 이번 박자의 앞당김 [rad] (관절 순서): 서보에 쓰는 목표는 목표 + 앞당김 + 처짐 보정이다. 조그 지킴이가 서보가
@@ -894,13 +919,13 @@ impl<B: ServoBus> RunLoop<B> {
                 "서보가 뜨거워 쉬는 중이라 궤적을 받지 않는다: {reason}"
             ));
         }
-        let peak_speed = self.check_speeds(&trajectory)?;
+        let peaks = self.check_speeds(&trajectory)?;
         let trajectory = self.servo_trajectory(trajectory)?;
         self.check_trajectory(&trajectory)?;
         self.playing = Some(Playing {
             trajectory,
             time: 0.0,
-            peak_speed,
+            peaks,
             cursor: 1,
             rate: self.speed,
             ramp: None,
@@ -1092,13 +1117,29 @@ impl<B: ServoBus> RunLoop<B> {
         self.mode = Mode::Stopping;
     }
 
-    /// 재생 빠르기를 `target`으로 옮기는 생성기를 단다 (가속·저크 한계 / 궤적의 가장 빠른 관절 속도). 옮기는 중이면
-    /// 그 생성기의 지금 빠르기와 가속에서 이어 간다. `ending`이면 0에 닿을 때 궤적을 버린다.
+    /// 재생 빠르기를 `target`으로 옮기는 생성기를 단다 (관절마다 가속·저크 한계 / 그 관절의 궤적에서 가장 빠른 속도의
+    /// 가장 작은 값, 0으로 가면 저크는 정지의 저크). 옮기는 중이면 그 생성기의 지금 빠르기와 가속에서 이어 간다.
+    /// `ending`이면 0에 닿을 때 궤적을 버린다.
     fn begin_ramp(&mut self, target: f64, ending: bool) {
         let Some(playing) = &mut self.playing else {
             return;
         };
-        let scale = playing.peak_speed.max(1e-6);
+        let stopping = target == 0.0;
+        let (mut max_acceleration, mut max_jerk) = (f64::INFINITY, f64::INFINITY);
+        for (motion, peak) in self.motions.iter().zip(&playing.peaks) {
+            let scale = peak.max(1e-6);
+            let jerk = if stopping {
+                motion.stop_jerk()
+            } else {
+                motion.jerk
+            };
+            max_acceleration = max_acceleration.min(motion.acceleration / scale);
+            max_jerk = max_jerk.min(jerk / scale);
+        }
+        if !(max_acceleration.is_finite() && max_jerk.is_finite()) {
+            // 팔 관절이 없다: 재생 빠르기를 바로 옮긴다
+            (max_acceleration, max_jerk) = (1e6, 1e6);
+        }
         let (velocity, acceleration) = playing.ramp.as_ref().map_or((playing.rate, 0.0), |ramp| {
             (
                 ramp.input.current_velocity[0],
@@ -1112,8 +1153,8 @@ impl<B: ServoBus> RunLoop<B> {
         input.current_acceleration[0] = acceleration;
         input.target_velocity[0] = target;
         input.max_velocity[0] = 1.0;
-        input.max_acceleration[0] = self.settings.max_acceleration / scale;
-        input.max_jerk[0] = self.settings.max_jerk / scale;
+        input.max_acceleration[0] = max_acceleration;
+        input.max_jerk[0] = max_jerk;
         playing.ramp = Some(Ramp {
             otg: Ruckig::new(Some(1), 0.01),
             input,
@@ -1202,11 +1243,12 @@ impl<B: ServoBus> RunLoop<B> {
             let mut input = InputParameter::<0>::new(Some(n));
             input.control_interface = ControlInterface::Velocity;
             input.synchronization = Synchronization::None; // 관절마다 따로 움직인다
-            for i in 0..n {
+            // 조그는 사람 쪽 한계로 간다 (0032의 관절마다 이동 한계 5)
+            for (i, human) in self.human.iter().enumerate().take(n) {
                 input.current_position[i] = self.following[i];
-                input.max_velocity[i] = self.settings.max_speed;
-                input.max_acceleration[i] = self.settings.max_acceleration;
-                input.max_jerk[i] = self.settings.max_jerk;
+                input.max_velocity[i] = human.speed;
+                input.max_acceleration[i] = human.acceleration;
+                input.max_jerk[i] = human.jerk;
             }
             self.jog = Some(Jog {
                 otg: Ruckig::new(Some(n), 0.01),
@@ -1522,7 +1564,7 @@ impl<B: ServoBus> RunLoop<B> {
             };
             if let Some(measured) = self.angle_now(id) {
                 let error = (measured - (self.following[index] + self.corrections[index])).abs();
-                self.lagging[index] = if error > settings.following_error {
+                self.lagging[index] = if error > self.motions[index].following_error {
                     self.lagging[index] + dt
                 } else {
                     0.0
@@ -1661,31 +1703,53 @@ impl<B: ServoBus> RunLoop<B> {
             self.mode = Mode::Holding;
             return Ok(());
         }
-        // 앞당김: 궤적에서 앞당김 시간 뒤의 자리 (재생 빠르기만큼 줄인다: 멈춤으로 서면 0이다). 궤적 위라 끝점을
-        // 지나지 않는다
+        // 앞당김: 관절마다 궤적에서 앞당김 시간 뒤의 자리 (재생 빠르기만큼 줄인다: 멈춤으로 서면 0이다). 앞당김
+        // 시간은 그 관절의 지금 목표 속도(궤적의 지금 구간 × 재생 빠르기)로 고른다. 궤적 위라 끝점을 지나지 않는다
         let rate = playing.rate;
-        if self.lead > 0.0 {
+        let points = &playing.trajectory.points;
+        let ((t0, q0), (t1, q1)) = (&points[playing.cursor - 1], &points[playing.cursor]);
+        let times: Vec<f64> = self
+            .lead
+            .iter()
+            .enumerate()
+            .map(|(i, lead)| {
+                if lead.is_constant() {
+                    lead.slow
+                } else {
+                    lead.at((q1[i] - q0[i]).abs() / (t1 - t0) * rate)
+                }
+            })
+            .collect();
+        if times.iter().all(|&t| t <= 0.0) {
+            self.leads.iter_mut().for_each(|lead| *lead = 0.0);
+        } else if times.windows(2).all(|pair| pair[0] == pair[1]) {
+            // 모든 관절이 같은 시간이면 한 번에 뽑는다
             let mut cursor = playing.cursor;
             let (ahead, _) = sample(
                 &playing.trajectory,
-                playing.time + self.lead * rate,
+                playing.time + times[0] * rate,
                 &mut cursor,
             );
             for ((lead, now), later) in self.leads.iter_mut().zip(&targets).zip(&ahead) {
                 *lead = later - now;
             }
         } else {
-            self.leads.iter_mut().for_each(|lead| *lead = 0.0);
+            for (i, time) in times.iter().enumerate() {
+                let mut cursor = playing.cursor;
+                let (ahead, _) =
+                    sample(&playing.trajectory, playing.time + time * rate, &mut cursor);
+                self.leads[i] = ahead[i] - targets[i];
+            }
         }
         self.following = targets;
         Ok(())
     }
 
-    /// 이번 박자에 팔 관절 목표가 바뀐 양이 속도 한계 × 박자 길이 × [`STEP_ALLOWANCE`] 안인지 본다. 수가 아니어도
-    /// 고장이다 (위층이 무엇을 잘못해도 서보에 큰 걸음을 쓰지 않는다).
+    /// 이번 박자에 팔 관절 목표가 바뀐 양이 그 관절의 속도 한계 × 박자 길이 × [`STEP_ALLOWANCE`] 안인지 본다. 수가
+    /// 아니어도 고장이다 (위층이 무엇을 잘못해도 서보에 큰 걸음을 쓰지 않는다).
     fn check_step(&self, before: &[f64], dt: f64) -> Result<(), String> {
-        let limit = self.settings.max_speed * dt * STEP_ALLOWANCE + 1e-9;
         for (index, (a, b)) in before.iter().zip(&self.following).enumerate() {
+            let limit = self.motions[index].speed * dt * STEP_ALLOWANCE + 1e-9;
             let step = (b - a).abs();
             if step.is_nan() || step > limit {
                 return Err(format!(
@@ -2003,8 +2067,9 @@ impl<B: ServoBus> RunLoop<B> {
     /// 0이 되고 다 서면 붙잡는다.
     fn advance_jog(&mut self, dt: f64) -> Result<(), String> {
         let limits = self.angle_limits()?;
-        let settings = self.settings;
-        let lead_time = self.lead;
+        // 조그는 관절마다 사람 쪽 한계로 간다 (0032의 관절마다 이동 한계 5)
+        let human = &self.human;
+        let lead = &self.lead;
         // 직교 조그의 자세는 실제 관절 각이다 (관절 각 보정): 조그 궤적 생성기는 서보 각을 따른다
         let pose_now: Option<[f64; 6]> = self.jog.as_ref().and_then(|jog| {
             let servo: Vec<f64> = (0..jog.requested.len())
@@ -2027,7 +2092,6 @@ impl<B: ServoBus> RunLoop<B> {
         }
         jog.since += dt;
         let alive = jog.since <= JOG_TIMEOUT;
-        let (a_max, j_max) = (settings.max_acceleration, settings.max_jerk);
         let near_edge = |input: &InputParameter<0>, i: usize, want: f64, limit: (f64, f64)| {
             braking_edge(
                 input.current_position[i],
@@ -2035,7 +2099,7 @@ impl<B: ServoBus> RunLoop<B> {
                 input.current_acceleration[i],
                 want,
                 limit,
-                (a_max, j_max, dt),
+                (human[i].acceleration, human[i].jerk, dt),
             )
         };
         // 직교 조그: 도구 끝점의 속도를 플랜지 속도로 바꾸고, 지금 자세의 야코비안으로 관절 속도로 바꾼다
@@ -2045,12 +2109,14 @@ impl<B: ServoBus> RunLoop<B> {
         {
             let flange = kinematics.flange_twist(&q, &twist);
             let qd = kinematics.joint_velocity(&q, &flange, CARTESIAN_DAMPING);
-            let fastest = qd.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-            let shrink = if fastest > settings.max_speed {
-                settings.max_speed / fastest
-            } else {
-                1.0
-            };
+            // 한계를 넘는 관절이 있으면 방향을 지킨 채 모든 관절을 같은 비율로 줄인다 (가장 많이 넘는 관절에 맞춘다)
+            let shrink = qd.iter().zip(human).fold(1.0_f64, |shrink, (v, h)| {
+                if v.abs() > h.speed {
+                    shrink.min(h.speed / v.abs())
+                } else {
+                    shrink
+                }
+            });
             jog.requested = qd.iter().map(|v| v * shrink).collect();
             if alive {
                 blocked = (0..n)
@@ -2064,7 +2130,7 @@ impl<B: ServoBus> RunLoop<B> {
         let mut interfaces = vec![ControlInterface::Velocity; n];
         for (i, &limit) in limits.iter().enumerate() {
             let want = if alive {
-                jog.requested[i].clamp(-settings.max_speed, settings.max_speed)
+                jog.requested[i].clamp(-human[i].speed, human[i].speed)
             } else {
                 0.0
             };
@@ -2096,20 +2162,34 @@ impl<B: ServoBus> RunLoop<B> {
             self.following[i] = jog.output.new_position[i];
         }
         // 앞당김 (0042의 D, 0043): 지금 명령대로 가면 앞당김 시간 뒤에 있을 자리. 조그 궤적 생성기의 궤적 위라,
-        // 명령이 0이 되어 서는 중이면 서는 궤적 위이고 설 자리를 넘지 않는다 (한계 앞에서 세우는 관절도 그 자리까지다)
+        // 명령이 0이 되어 서는 중이면 서는 궤적 위이고 설 자리를 넘지 않는다 (한계 앞에서 세우는 관절도 그 자리까지다).
+        // 앞당김 시간은 관절마다 그 관절의 지금 목표 속도로 고른다
         let mut leads = vec![0.0; n];
-        if lead_time > 0.0 {
+        let times: Vec<f64> = (0..n)
+            .map(|i| lead[i].at(jog.output.new_velocity[i]))
+            .collect();
+        let ahead_at = |time: f64| {
             let mut ahead: DataArrayOrVec<f64, 0> = DataArrayOrVec::Heap(vec![0.0; n]);
             jog.output.trajectory.at_time(
-                jog.output.time + lead_time,
+                jog.output.time + time,
                 &mut Some(&mut ahead),
                 &mut None,
                 &mut None,
                 &mut None,
                 &mut None,
             );
-            for (i, lead) in leads.iter_mut().enumerate() {
-                *lead = ahead[i] - jog.output.new_position[i];
+            ahead
+        };
+        if times.iter().any(|&t| t > 0.0) {
+            if times.windows(2).all(|pair| pair[0] == pair[1]) {
+                let ahead = ahead_at(times[0]);
+                for (i, lead) in leads.iter_mut().enumerate() {
+                    *lead = ahead[i] - jog.output.new_position[i];
+                }
+            } else {
+                for (i, lead) in leads.iter_mut().enumerate() {
+                    *lead = ahead_at(times[i])[i] - jog.output.new_position[i];
+                }
             }
         }
         jog.output.pass_to_input(&mut jog.input);
@@ -2154,8 +2234,9 @@ impl<B: ServoBus> RunLoop<B> {
         }
     }
 
-    /// 받은 궤적(실제 관절 각)의 꼴과 속도를 검사하고, 받을 수 있으면 가장 빠른 관절 속도 [rad/s]를 낸다.
-    fn check_speeds(&self, trajectory: &Trajectory) -> Result<f64, String> {
+    /// 받은 궤적(실제 관절 각)의 꼴과 속도(관절마다 그 관절의 속도 한계)를 검사하고, 받을 수 있으면 관절마다 가장
+    /// 빠른 속도 [rad/s]를 낸다.
+    fn check_speeds(&self, trajectory: &Trajectory) -> Result<Vec<f64>, String> {
         let points = &trajectory.points;
         let count = self.ids.len();
         let Some((first_time, _)) = points.first() else {
@@ -2175,7 +2256,7 @@ impl<B: ServoBus> RunLoop<B> {
                 return Err("궤적에 수가 아닌 값이 있다".to_owned());
             }
         }
-        let mut peak = 0.0_f64;
+        let mut peaks = vec![0.0_f64; count];
         for pair in points.windows(2) {
             let ((t0, q0), (t1, q1)) = (&pair[0], &pair[1]);
             if t1 <= t0 {
@@ -2183,17 +2264,17 @@ impl<B: ServoBus> RunLoop<B> {
             }
             for (index, (a, b)) in q0.iter().zip(q1).enumerate() {
                 let speed = (b - a).abs() / (t1 - t0);
-                peak = peak.max(speed);
-                if speed > self.settings.max_speed * (1.0 + SPEED_TOLERANCE) {
+                peaks[index] = peaks[index].max(speed);
+                let limit = self.motions[index].speed;
+                if speed > limit * (1.0 + SPEED_TOLERANCE) {
                     return Err(format!(
-                        "{}: {t0}~{t1} s의 속도 {speed:.3} rad/s가 한계 {:.3} rad/s를 넘는다",
-                        self.name(self.ids[index]),
-                        self.settings.max_speed
+                        "{}: {t0}~{t1} s의 속도 {speed:.3} rad/s가 한계 {limit:.3} rad/s를 넘는다",
+                        self.name(self.ids[index])
                     ));
                 }
             }
         }
-        Ok(peak)
+        Ok(peaks)
     }
 
     /// 실제 관절 각의 궤적을 서보 각으로 바꾼다 (관절 각 보정이 없으면 그대로). 점마다 앞 점의 서보 각에서 풀기
@@ -2309,7 +2390,9 @@ mod tests {
 
     use super::*;
     use crate::joints::{BENCH_CAPS, Caps, Servo, programmed};
-    use crate::settings::{Calibration, Direction, RAD_PER_STEP, Settings, TEST_GRIPPER, TEST_J3};
+    use crate::settings::{
+        Calibration, Direction, JointLimits, RAD_PER_STEP, Settings, TEST_GRIPPER, TEST_J3,
+    };
 
     /// 시험용 기준값 (로봇 설정의 시험값보다 빠르게 움직여 시험을 짧게 한다)
     const SETTINGS: LoopSettings = LoopSettings {
@@ -2322,6 +2405,8 @@ mod tests {
         sag_max: 0.05,
         sag_breakaway: 0.0,
         lead: 0.0,
+        lead_fast: 0.0,
+        lead_slow_speed: None,
         max_acceleration: 2.0,
         max_jerk: 10.0,
         max_tool_speed: 0.05,
@@ -2334,18 +2419,37 @@ mod tests {
     };
     const DT: f64 = 0.01;
 
+    /// 모든 관절이 실행 루프의 값인 이동 한계 (관절마다 값을 적지 않은 관절)
+    fn base_limits(settings: &LoopSettings, joints: usize) -> crate::plan::MotionLimits {
+        crate::plan::MotionLimits::same(
+            joints,
+            settings.max_speed,
+            settings.max_acceleration,
+            settings.max_jerk,
+        )
+    }
+
     /// J3과 J4 (둘 다 옛 시험의 J3 한계 -30°~118°, 영점 2048에서 0°)
     fn two_joints_with(settings: LoopSettings) -> RunLoop<Bus<FakePort>> {
-        two_joints_built(settings, |_| {})
+        two_joints_built(settings, [JointLimits::default(); 2], |_| {})
+    }
+
+    /// 관절마다 이동 한계를 적은 J3과 J4 (적지 않은 값은 `settings`의 값이다)
+    fn two_joints_limited(
+        settings: LoopSettings,
+        limits: [JointLimits; 2],
+    ) -> RunLoop<Bus<FakePort>> {
+        two_joints_built(settings, limits, |_| {})
     }
 
     /// 세우기 전에 가짜 서보마다 `prepare`를 부른다 (세울 때 처음 읽는 값을 정한다).
     fn two_joints_reading(prepare: impl Fn(&mut FakeServo)) -> RunLoop<Bus<FakePort>> {
-        two_joints_built(SETTINGS, prepare)
+        two_joints_built(SETTINGS, [JointLimits::default(); 2], prepare)
     }
 
     fn two_joints_built(
         settings: LoopSettings,
+        limits: [JointLimits; 2],
         prepare: impl Fn(&mut FakeServo),
     ) -> RunLoop<Bus<FakePort>> {
         let j3 = Settings::parse(TEST_J3)
@@ -2353,10 +2457,11 @@ mod tests {
             .joint("j3")
             .unwrap()
             .clone();
-        let servos = [("j3", 3), ("j4", 4)].map(|(name, id)| {
+        let servos = [("j3", 3, limits[0]), ("j4", 4, limits[1])].map(|(name, id, limits)| {
             let mut joint = j3.clone();
             joint.name = name;
             joint.id = id;
+            joint.limits = limits;
             joint.calibration = Some(Calibration {
                 pin: 0.0,
                 zero_raw: 2048,
@@ -2512,7 +2617,7 @@ mod tests {
 
     #[test]
     fn stop_stays_within_the_acceleration_and_jerk_limits() {
-        use crate::plan::{MotionLimits, move_joints};
+        use crate::plan::move_joints;
         let settings = LoopSettings {
             max_speed: 0.5,
             max_acceleration: 1.0,
@@ -2520,7 +2625,7 @@ mod tests {
             ..SETTINGS
         };
         let mut run = two_joints_with(settings);
-        let limits = MotionLimits::from_settings(&settings, 2);
+        let limits = base_limits(&settings, 2);
         run.submit(move_joints(run.targets(), &[1.5, 0.0], &limits, DT).unwrap())
             .unwrap();
         let mut path = Vec::new();
@@ -2529,6 +2634,46 @@ mod tests {
             path.push(run.targets()[0]);
         }
         // 0.5 rad/s로 가는 중에 정지: 가속 1, 저크 5로 0.5 + 0.2 = 0.7초에 걸쳐 선다
+        run.stop();
+        let mut ticks = 0;
+        while run.tick(DT) != &Mode::Holding {
+            path.push(run.targets()[0]);
+            ticks += 1;
+            assert!(ticks < 200, "서지 않았다");
+        }
+        path.push(run.targets()[0]);
+        assert!((65..=75).contains(&ticks), "{ticks}");
+        let differences = |values: &[f64]| -> Vec<f64> {
+            values.windows(2).map(|p| (p[1] - p[0]) / DT).collect()
+        };
+        let acceleration = differences(&differences(&path[100..]));
+        let jerk = differences(&acceleration);
+        let peak = |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(peak(&acceleration) <= 1.0 * 1.02, "{}", peak(&acceleration));
+        assert!(peak(&jerk) <= 5.0 * 1.1, "{}", peak(&jerk));
+    }
+
+    /// 정지의 저크는 가속 ÷ 0.2 s다 (0032의 관절마다 이동 한계 2): 이동의 저크 한계가 그보다 작아도 정지는 늦어지지
+    /// 않는다.
+    #[test]
+    fn a_gentle_jerk_limit_does_not_slow_the_stop() {
+        use crate::plan::move_joints;
+        let settings = LoopSettings {
+            max_speed: 0.5,
+            max_acceleration: 1.0,
+            max_jerk: 2.0, // 가속 ÷ 0.5 s
+            ..SETTINGS
+        };
+        let mut run = two_joints_with(settings);
+        let limits = base_limits(&settings, 2);
+        run.submit(move_joints(run.targets(), &[1.5, 0.0], &limits, DT).unwrap())
+            .unwrap();
+        let mut path = Vec::new();
+        for _ in 0..150 {
+            run.tick(DT);
+            path.push(run.targets()[0]);
+        }
+        // 0.5 rad/s로 가는 중에 정지: 가속 1, 저크 5(가속 ÷ 0.2 s)로 0.5 + 0.2 = 0.7초에 선다. 저크 2로는 1초다
         run.stop();
         let mut ticks = 0;
         while run.tick(DT) != &Mode::Holding {
@@ -2620,7 +2765,7 @@ mod tests {
 
     #[test]
     fn the_speed_ratio_slows_playback_within_the_limits() {
-        use crate::plan::{MotionLimits, move_joints};
+        use crate::plan::move_joints;
         let settings = LoopSettings {
             max_speed: 0.5,
             max_acceleration: 1.0,
@@ -2643,7 +2788,7 @@ mod tests {
         assert_eq!(run.targets(), &[0.4, 0.2]);
         // 재생 중에 바꾸면 가속·저크 한계 안으로 옮겨 가고 같은 끝에 닿는다
         run.set_speed(1.0).unwrap();
-        let limits = MotionLimits::from_settings(&settings, 2);
+        let limits = base_limits(&settings, 2);
         run.submit(move_joints(run.targets(), &[1.9, 0.2], &limits, DT).unwrap())
             .unwrap();
         let mut path = Vec::new();
@@ -2683,9 +2828,9 @@ mod tests {
 
     #[test]
     fn trajectories_planned_at_the_loop_limits_are_accepted() {
-        use crate::plan::{MotionLimits, move_joints};
+        use crate::plan::move_joints;
         let mut run = two_joints();
-        let limits = MotionLimits::from_settings(&SETTINGS, 2);
+        let limits = base_limits(&SETTINGS, 2);
         // 계획기가 한계에 붙여 만든 궤적은 끝자리 오차가 있어도 받는다
         for goal in [
             [0.9, -0.3],
@@ -2699,6 +2844,37 @@ mod tests {
             run.submit(trajectory).unwrap();
             until_holding(&mut run);
         }
+    }
+
+    /// 관절마다 이동 한계 (0032): 궤적의 속도는 그 관절의 한계로 본다. 적지 않은 값은 실행 루프의 값이다.
+    #[test]
+    fn each_joint_is_checked_against_its_own_speed_limit() {
+        let fast = JointLimits {
+            max_speed: Some(3.0),
+            ..JointLimits::default()
+        };
+        let slow = JointLimits {
+            max_speed: Some(1.0),
+            ..JointLimits::default()
+        };
+        // 실행 루프의 값은 2 rad/s: J3은 3 rad/s까지, J4는 1 rad/s까지 받는다
+        let mut run = two_joints_limited(SETTINGS, [fast, slow]);
+        let message = run.submit(line([0.0, 1.5], 1.0)).unwrap_err();
+        assert!(
+            message.contains("j4") && message.contains("한계 1.000"),
+            "{message}"
+        );
+        run.submit(line([1.0, 0.0], 0.4)).unwrap(); // J3 2.5 rad/s
+        until_holding(&mut run);
+        assert_eq!(run.targets(), [1.0, 0.0]);
+        let faster = Trajectory {
+            points: vec![(0.0, vec![1.0, 0.0]), (0.3, vec![2.0, 0.0])], // 3.33 rad/s
+        };
+        let message = run.submit(faster).unwrap_err();
+        assert!(
+            message.contains("j3") && message.contains("한계 3.000"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -3745,7 +3921,7 @@ mod tests {
     fn the_lead_puts_the_goal_ahead_only_while_moving() {
         let mut run = two_joints();
         run.set_lead(0.1);
-        assert_eq!(run.lead(), 0.1);
+        assert_eq!(run.lead(), &[Lead::constant(0.1); 2]);
         run.submit(line([0.5, 0.0], 1.0)).unwrap(); // 0.5 rad/s
         for _ in 0..50 {
             run.tick(DT);
@@ -3765,6 +3941,53 @@ mod tests {
         }
         run.tick(DT);
         assert_eq!(fake(&mut run, 0).get(reg::GOAL_POSITION), end);
+    }
+
+    /// 관절마다 앞당김 (0032의 관절마다 이동 한계 3): 그 관절의 목표 속도가 `lead_slow_deg_s` 아래면 `lead_s`, 그 관절의
+    /// 속도 한계에서 `lead_fast_s`이고 사이는 곧게 잇는다. 관절에 적은 `lead_fast_s`가 실행 루프의 값을 대신한다.
+    #[test]
+    fn the_lead_of_each_joint_grows_with_its_speed() {
+        // 가짜 서보는 바로 따라와 앞당김만큼 앞서므로, 따라가기 기준을 앞당김(0.25 rad)보다 넉넉히 둔다
+        let settings = LoopSettings {
+            lead: 0.1,
+            lead_fast: 0.2,
+            lead_slow_speed: Some(0.5),
+            following_error: 1.0,
+            ..SETTINGS
+        };
+        let own = JointLimits {
+            lead_fast: Some(0.3),
+            ..JointLimits::default()
+        };
+        let mut run = two_joints_limited(settings, [JointLimits::default(), own]);
+        assert_eq!((run.lead()[0].fast, run.lead()[1].fast), (0.2, 0.3));
+        // 처음 1초는 두 관절 다 1.25 rad/s, 그다음 2초는 0.25 rad/s
+        run.submit(Trajectory {
+            points: vec![
+                (0.0, vec![0.0, 0.0]),
+                (1.0, vec![1.25, 1.25]),
+                (3.0, vec![1.75, 1.75]),
+            ],
+        })
+        .unwrap();
+        for _ in 0..50 {
+            run.tick(DT);
+        }
+        // 1.25 rad/s는 0.5 ~ 2 rad/s(속도 한계)의 가운데: J3 0.15 s, J4 0.2 s
+        assert_eq!(run.mode(), &Mode::Moving);
+        let leads = run.leads().to_vec();
+        assert!((leads[0] - 1.25 * 0.15).abs() < 1e-9, "{leads:?}");
+        assert!((leads[1] - 1.25 * 0.2).abs() < 1e-9, "{leads:?}");
+        for _ in 0..150 {
+            run.tick(DT);
+        }
+        // 0.5 rad/s 아래는 둘 다 lead_s
+        assert_eq!(run.mode(), &Mode::Moving);
+        let leads = run.leads().to_vec();
+        assert!((leads[0] - 0.25 * 0.1).abs() < 1e-9, "{leads:?}");
+        assert!((leads[1] - 0.25 * 0.1).abs() < 1e-9, "{leads:?}");
+        until_holding(&mut run);
+        assert_eq!(run.leads(), &[0.0, 0.0]);
     }
 
     /// J3과 그리퍼(ID 11, 닫은 자리 2048)
@@ -4017,7 +4240,7 @@ mod tests {
 
     #[test]
     fn jog_started_near_the_limit_stops_before_it_while_still_accelerating() {
-        use crate::plan::{MotionLimits, move_joints};
+        use crate::plan::move_joints;
         // 로봇 설정의 시험값 (30°/s, 60°/s², 300°/s³)
         let settings = LoopSettings {
             max_speed: 30f64.to_radians(),
@@ -4026,7 +4249,7 @@ mod tests {
             ..SETTINGS
         };
         let mut run = two_joints_with(settings);
-        let limits = MotionLimits::from_settings(&settings, 2);
+        let limits = base_limits(&settings, 2);
         run.submit(move_joints(run.targets(), &[1.8, 0.0], &limits, DT).unwrap())
             .unwrap();
         until_holding(&mut run);
@@ -4051,6 +4274,49 @@ mod tests {
         let at = run.targets()[0];
         assert!(at <= upper && at > upper - 0.3, "{at}");
         assert!(position(&mut run, 0) <= steps(upper));
+    }
+
+    /// 사람 쪽 한계 (0032의 관절마다 이동 한계 5): 조그는 관절마다 min(그 관절의 한계, 실행 루프의 값)으로 움직인다.
+    /// 궤적은 그 관절의 한계를 다 쓴다.
+    #[test]
+    fn jogging_keeps_to_the_human_limits_of_each_joint() {
+        let settings = LoopSettings {
+            max_speed: 0.5,
+            ..SETTINGS
+        };
+        let faster = JointLimits {
+            max_speed: Some(1.0),
+            ..JointLimits::default()
+        };
+        let slower = JointLimits {
+            max_speed: Some(0.25),
+            ..JointLimits::default()
+        };
+        let mut run = two_joints_limited(settings, [faster, slower]);
+        let mut fastest = [0.0_f64; 2];
+        for _ in 0..150 {
+            let before = run.targets().to_vec();
+            run.jog(&[5.0, 5.0]).unwrap();
+            run.tick(DT);
+            for (index, top) in fastest.iter_mut().enumerate() {
+                *top = top.max((run.targets()[index] - before[index]).abs() / DT);
+            }
+        }
+        // J3은 제 한계(1 rad/s)가 아니라 실행 루프의 값(0.5 rad/s)으로, J4는 제 한계(0.25 rad/s)로 잘린다
+        assert!((fastest[0] - 0.5).abs() < 1e-6, "{fastest:?}");
+        assert!((fastest[1] - 0.25).abs() < 1e-6, "{fastest:?}");
+        until_holding(&mut run);
+        // 궤적은 J3의 한계(1 rad/s)까지 받는다
+        let start = run.targets().to_vec();
+        run.submit(Trajectory {
+            points: vec![
+                (0.0, start.clone()),
+                (0.5, vec![start[0] - 0.4, start[1]]), // 0.8 rad/s
+            ],
+        })
+        .unwrap();
+        until_holding(&mut run);
+        assert!((run.targets()[0] - (start[0] - 0.4)).abs() < 1e-12);
     }
 
     /// J1~J6 (옛 시험의 J3 값으로, 한계는 넉넉히 -3~3 rad)
@@ -4195,10 +4461,10 @@ mod tests {
 
     #[test]
     fn planned_line_runs_to_the_end() {
-        use crate::plan::{MotionLimits, ToolLimits, move_joints, move_line};
+        use crate::plan::{ToolLimits, move_joints, move_line};
         let mut run = six_joints();
         let bent = [0.0, 0.4, 0.9, 0.6, 0.7, 0.0];
-        let motion = MotionLimits::from_settings(&SETTINGS, 6);
+        let motion = base_limits(&SETTINGS, 6);
         run.submit(move_joints(run.targets(), &bent, &motion, DT).unwrap())
             .unwrap();
         until_holding(&mut run);

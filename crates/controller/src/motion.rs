@@ -21,7 +21,7 @@ use std::time::Duration;
 use crate::collision::Model;
 use crate::kinematics::precise;
 use crate::kinematics::{Kinematics, Pose, Vec3};
-use crate::plan::{MotionLimits, ToolLimits, closest_solution, move_joints, move_line};
+use crate::plan::{MotionLimits, Share, ToolLimits, closest_solution, move_joints, move_line};
 use crate::runloop::Trajectory;
 use crate::settings::{JOINT_NAMES, Settings};
 
@@ -45,14 +45,14 @@ pub enum Goal {
 /// 다리 하나.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Leg {
-    /// 관절 이동: 관절 공간의 곧은 길. `speed`는 실행 루프의 한계(속도, 가속, 저크)에 곱한다 (0보다 크고 1 이하)
-    Joint { goal: Goal, speed: f64 },
+    /// 관절 이동: 관절 공간의 곧은 길. `share`는 관절마다 한계에 곱하는 빠르기 몫이다 (속도, 가속과 저크)
+    Joint { goal: Goal, share: Share },
     /// 직선 이동: 플랜지가 곧은 선을 따른다. `speed`는 손끝 빠르기 [m/s]이고, 없으면 손끝 한계다
     Line { goal: Goal, speed: Option<f64> },
     /// 정밀하게 서기 (0049의 운용 규칙, 0050의 4): 관절 이동으로 끝 자세의 J1 ~ J5를 모두
-    /// [`precise::APPROACH_DEG`] 아래인 자리까지 가서 선 뒤, 거기서 곧게 다가간다 (같은 마지막 움직임). `speed`는
+    /// [`precise::APPROACH_DEG`] 아래인 자리까지 가서 선 뒤, 거기서 곧게 다가간다 (같은 마지막 움직임). `share`는
     /// 관절 이동과 같다
-    Precise { goal: Goal, speed: f64 },
+    Precise { goal: Goal, share: Share },
 }
 
 /// 맡길 일.
@@ -63,6 +63,8 @@ pub struct Job {
     pub start: [f64; 6],
     /// 길 후보 (차례대로 본다). 후보 하나는 다리 여럿이다
     pub routes: Vec<Vec<Leg>>,
+    /// 사람 쪽 한계로 계획한다: 펜던트의 수동 모드 (0032의 관절마다 이동 한계 5, [`Context::human`])
+    pub human: bool,
 }
 
 /// 계획한 길.
@@ -82,6 +84,8 @@ pub struct Planned {
     pub path: Vec<[f64; 6]>,
     /// 길에서 가장 가까웠던 것 (사람이 읽는 글). 부딪힘 검사를 하지 않았으면 그 말
     pub nearest: String,
+    /// 사람 쪽 한계로 계획했다 ([`Job::human`]): 수동 모드는 이 계획만 실행한다
+    pub human: bool,
 }
 
 /// 계획하지 못한 까닭.
@@ -103,7 +107,10 @@ pub struct Context {
     pub kinematics: Kinematics,
     /// 관절마다 소프트 한계 [rad] (J1 ~ J6)
     pub limits: [(f64, f64); 6],
+    /// 관절마다 이동 한계 (0032의 관절마다 이동 한계)
     pub motion: MotionLimits,
+    /// 사람 쪽(수동 모드)의 이동 한계: 관절 한계와 실행 루프 값 가운데 작은 것 (0032의 관절마다 이동 한계 5)
+    pub human: MotionLimits,
     pub tool: ToolLimits,
     /// 실행 루프의 박자 [s]
     pub period: f64,
@@ -128,7 +135,8 @@ impl Context {
         Ok(Self {
             kinematics: settings.kinematics.clone(),
             limits,
-            motion: MotionLimits::from_settings(&settings.run_loop, 6),
+            motion: MotionLimits::arm(settings, false)?,
+            human: MotionLimits::arm(settings, true)?,
             tool: ToolLimits::from_settings(&settings.run_loop),
             period,
             model,
@@ -149,7 +157,7 @@ pub fn plan(context: &Context, job: &Job) -> Outcome {
     }
     let mut blocked = Vec::new();
     for (index, legs) in job.routes.iter().enumerate() {
-        match plan_route(context, &job.start, legs) {
+        match plan_route(context, job.human, &job.start, legs) {
             Ok(planned) => {
                 return Ok(Planned {
                     route: index,
@@ -173,11 +181,21 @@ pub fn plan(context: &Context, job: &Job) -> Outcome {
     Err(Refused::Blocked(why))
 }
 
-/// 후보 하나: 다리마다 계획하고 길을 본다 (`route`는 0으로 둔다).
-fn plan_route(context: &Context, start: &[f64; 6], legs: &[Leg]) -> Result<Planned, Refused> {
+/// 후보 하나: 다리마다 관절마다 이동 한계(`human`이면 사람 쪽 한계)로 계획하고 길을 본다 (`route`는 0으로 둔다).
+fn plan_route(
+    context: &Context,
+    human: bool,
+    start: &[f64; 6],
+    legs: &[Leg],
+) -> Result<Planned, Refused> {
     if legs.is_empty() {
         return Err(Refused::BadValue("다리가 없는 길이다".to_owned()));
     }
+    let motion = if human {
+        &context.human
+    } else {
+        &context.motion
+    };
     let mut at = *start;
     let mut trajectories = Vec::new();
     let mut stops = Vec::new();
@@ -193,7 +211,7 @@ fn plan_route(context: &Context, start: &[f64; 6], legs: &[Leg]) -> Result<Plann
             Refused::BadValue(why) => Refused::BadValue(format!("{label}{why}")),
             Refused::Blocked(why) => Refused::Blocked(format!("{label}{why}")),
         };
-        let planned = plan_leg(context, &at, leg).map_err(prefix)?;
+        let planned = plan_leg(context, motion, &at, leg).map_err(prefix)?;
         let pieces = pieces(&planned, &at);
         if let Some(model) = &context.model {
             let (distance, text) = check_pieces(model, &pieces)
@@ -221,6 +239,7 @@ fn plan_route(context: &Context, start: &[f64; 6], legs: &[Leg]) -> Result<Plann
         stops,
         path,
         nearest,
+        human,
     })
 }
 
@@ -240,18 +259,19 @@ enum LegKind {
     Line,
 }
 
-/// 다리 하나의 궤적과 끝 자세.
-fn plan_leg(context: &Context, start: &[f64; 6], leg: &Leg) -> Result<LegPlan, Refused> {
+/// 다리 하나의 궤적과 끝 자세. `motion`은 관절마다 이동 한계다 (관절 이동은 빠르기 몫을 곱하고, 직선 이동은 관절
+/// 한계로 쓴다).
+fn plan_leg(
+    context: &Context,
+    motion: &MotionLimits,
+    start: &[f64; 6],
+    leg: &Leg,
+) -> Result<LegPlan, Refused> {
     match leg {
-        Leg::Joint { goal, speed } => {
-            let target = joint_target(context, start, goal, *speed)?;
-            let trajectory = move_joints(
-                start,
-                &target,
-                &context.motion.scaled(*speed),
-                context.period,
-            )
-            .map_err(Refused::Blocked)?;
+        Leg::Joint { goal, share } => {
+            let target = joint_target(context, start, goal, *share)?;
+            let trajectory = move_joints(start, &target, &motion.scaled(*share), context.period)
+                .map_err(Refused::Blocked)?;
             Ok(LegPlan {
                 kind: LegKind::Joint,
                 trajectory,
@@ -259,8 +279,8 @@ fn plan_leg(context: &Context, start: &[f64; 6], leg: &Leg) -> Result<LegPlan, R
                 via: None,
             })
         }
-        Leg::Precise { goal, speed } => {
-            let target = joint_target(context, start, goal, *speed)?;
+        Leg::Precise { goal, share } => {
+            let target = joint_target(context, start, goal, *share)?;
             let lower = context.limits.map(|(low, _)| low);
             let via = precise::approach_point(&target, &lower).ok_or_else(|| {
                 Refused::Blocked(format!(
@@ -268,7 +288,7 @@ fn plan_leg(context: &Context, start: &[f64; 6], leg: &Leg) -> Result<LegPlan, R
                     precise::APPROACH_DEG
                 ))
             })?;
-            let limits = context.motion.scaled(*speed);
+            let limits = motion.scaled(*share);
             let first =
                 move_joints(start, &via, &limits, context.period).map_err(Refused::Blocked)?;
             let last =
@@ -299,7 +319,7 @@ fn plan_leg(context: &Context, start: &[f64; 6], leg: &Leg) -> Result<LegPlan, R
                 &pose,
                 start,
                 &context.limits,
-                &context.motion,
+                motion,
                 &tool,
                 context.period,
             )
@@ -325,13 +345,11 @@ fn joint_target(
     context: &Context,
     start: &[f64; 6],
     goal: &Goal,
-    speed: f64,
+    share: Share,
 ) -> Result<[f64; 6], Refused> {
-    if !(speed.is_finite() && speed > 0.0 && speed <= 1.0) {
-        return Err(Refused::BadValue(format!(
-            "관절 이동의 빠르기는 0보다 크고 1 이하다: {speed}"
-        )));
-    }
+    share
+        .check()
+        .map_err(|why| Refused::BadValue(format!("관절 이동의 {why}")))?;
     match goal {
         Goal::Joints(q) => {
             check_joints(context, q)?;
@@ -587,10 +605,16 @@ mod tests {
 
     /// 시험용 여섯 관절: 시험의 J3 설정을 관절마다 넓은 한계로 복제한다
     fn context() -> Context {
+        context_with_j4("")
+    }
+
+    /// [`context`]에 J4의 키를 더한다
+    fn context_with_j4(j4: &str) -> Context {
         let mut text = TEST_J3.to_owned();
         for (id, name) in [(1, "j1"), (2, "j2"), (4, "j4"), (5, "j5"), (6, "j6")] {
+            let extra = if name == "j4" { j4 } else { "" };
             text.push_str(&format!(
-                "\n[joints.{name}]\nid = {id}\nmodel = \"STS3250\"\nsoft_limits_deg = [-150, 150]\npin_deg = 0\n"
+                "\n[joints.{name}]\nid = {id}\nmodel = \"STS3250\"\nsoft_limits_deg = [-150, 150]\npin_deg = 0\n{extra}\n"
             ));
         }
         let installation = Installation::parse(TEST_INSTALLATION).unwrap();
@@ -598,11 +622,47 @@ mod tests {
         Context::from_settings(&settings, None, 0.01).unwrap()
     }
 
+    #[test]
+    fn manual_mode_plans_with_the_human_limits() {
+        // J4만 45°/s, 90°/s², 450°/s³로 올렸다: 자동 이동은 그 한계로, 수동 모드는 실행 루프 값(30°/s)으로 간다
+        let context = context_with_j4(
+            "max_speed_deg_s = 45\nmax_acceleration_deg_s2 = 90\nmax_jerk_deg_s3 = 450",
+        );
+        assert!((context.motion.velocity[3] - 45f64.to_radians()).abs() < 1e-12);
+        assert!((context.human.velocity[3] - 30f64.to_radians()).abs() < 1e-12);
+        assert_eq!(context.motion.velocity[0], context.human.velocity[0]);
+        let mut goal = START;
+        goal[3] += 1.5;
+        let fastest = |human: bool| {
+            let mut job = job(
+                START,
+                vec![vec![Leg::Joint {
+                    goal: Goal::Joints(goal),
+                    share: Share::uniform(1.0),
+                }]],
+            );
+            job.human = human;
+            let planned = plan(&context, &job).unwrap();
+            let points = &planned.legs[0].points;
+            let peak = points
+                .windows(2)
+                .map(|pair| (pair[1].1[3] - pair[0].1[3]).abs() / (pair[1].0 - pair[0].0))
+                .fold(0.0_f64, f64::max);
+            (peak.to_degrees(), points.last().unwrap().0)
+        };
+        let (automatic, automatic_s) = fastest(false);
+        let (manual, manual_s) = fastest(true);
+        assert!((44.0..=45.0 + 1e-6).contains(&automatic), "{automatic}");
+        assert!((29.0..=30.0 + 1e-6).contains(&manual), "{manual}");
+        assert!(manual_s > automatic_s * 1.3, "{manual_s} {automatic_s}");
+    }
+
     fn job(start: [f64; 6], routes: Vec<Vec<Leg>>) -> Job {
         Job {
             id: 7,
             start,
             routes,
+            human: false,
         }
     }
 
@@ -620,11 +680,11 @@ mod tests {
                 vec![vec![
                     Leg::Joint {
                         goal: Goal::Joints(mid),
-                        speed: 0.5,
+                        share: Share::uniform(0.5),
                     },
                     Leg::Joint {
                         goal: Goal::Joints(goal),
-                        speed: 1.0,
+                        share: Share::uniform(1.0),
                     },
                 ]],
             ),
@@ -649,7 +709,7 @@ mod tests {
                     START,
                     vec![vec![Leg::Joint {
                         goal: Goal::Joints(goal),
-                        speed,
+                        share: Share::uniform(speed),
                     }]],
                 ),
             )
@@ -700,11 +760,11 @@ mod tests {
                 vec![
                     vec![Leg::Joint {
                         goal: Goal::Joints(far),
-                        speed: 0.5,
+                        share: Share::uniform(0.5),
                     }],
                     vec![Leg::Joint {
                         goal: Goal::Joints([0.0, 0.5, 1.0, 0.6, 1.0, 0.1]),
-                        speed: 0.5,
+                        share: Share::uniform(0.5),
                     }],
                 ],
             ),
@@ -719,16 +779,16 @@ mod tests {
                 vec![
                     vec![Leg::Joint {
                         goal: Goal::Joints(far),
-                        speed: 0.5,
+                        share: Share::uniform(0.5),
                     }],
                     vec![
                         Leg::Joint {
                             goal: Goal::Joints(START),
-                            speed: 0.5,
+                            share: Share::uniform(0.5),
                         },
                         Leg::Joint {
                             goal: Goal::Joints(far),
-                            speed: 0.5,
+                            share: Share::uniform(0.5),
                         },
                     ],
                 ],
@@ -801,7 +861,7 @@ mod tests {
         for leg in [
             Leg::Joint {
                 goal: Goal::Tool(target),
-                speed: 0.5,
+                share: Share::uniform(0.5),
             },
             Leg::Line {
                 goal: Goal::Tool(target),
@@ -831,8 +891,9 @@ mod tests {
                     start: START,
                     routes: vec![vec![Leg::Joint {
                         goal: Goal::Joints([0.0, 0.5, 1.0, 0.6, 1.0, 0.1]),
-                        speed: 0.5,
+                        share: Share::uniform(0.5),
                     }]],
+                    human: false,
                 })
                 .unwrap();
         }
@@ -855,7 +916,7 @@ mod tests {
                 START,
                 vec![vec![Leg::Joint {
                     goal: Goal::Joints(START),
-                    speed: 1.0,
+                    share: Share::uniform(1.0),
                 }]],
             ))
             .unwrap();

@@ -4,7 +4,7 @@
 //! ```toml
 //! name = "어깨 버티기"
 //! joints = ["j1", "j2"]     # 켤 관절 (로봇 설정에 영점이 있어야 한다)
-//! speed_percent = 50        # 실행 루프의 속도·가속·저크 한계에 곱한다 (기본 100)
+//! speed_percent = 50        # 관절마다 속도·가속·저크 한계에 곱한다 (기본 100, 0032의 관절마다 이동 한계)
 //! start = "rest"            # 시작 자세: 로봇 설정의 이름 붙은 자세나 { j1 = -55.0, j2 = 52.0 }처럼 모든 관절의 각 [°]
 //! start_tolerance_deg = 12  # 토크를 켠 자리가 시작 자세에서 이만큼 넘게 다르면 움직이지 않는다 (기본 5)
 //! cooling = true            # 쉬는 자세로 가는 순서: 서보가 뜨거워도 돈다 (아래 설명)
@@ -86,9 +86,9 @@ use crate::jog::{JogKit, JogOutcome, JogSession, JogStatus};
 use crate::joints::Servo;
 #[cfg(doc)]
 use crate::plan::move_joints;
-use crate::plan::{MotionLimits, Planner};
+use crate::plan::{MotionLimits, Planner, Share};
 use crate::runloop::{Grip, Mode, RunLoop};
-use crate::settings::{JOINT_NAMES, Joint, LoopSettings, Settings};
+use crate::settings::{JOINT_NAMES, Joint, Lead, LoopSettings, Settings};
 use crate::trial::{Applied, Trials};
 
 /// 시작 자세에서 받는 차이의 기본값 [°]
@@ -154,7 +154,7 @@ struct StepFile {
 pub enum Step {
     /// 안내를 보이고 Enter를 기다린다 (그동안 버틴다)
     Pause(String),
-    /// 관절 이동: (순서의 관절 번호, 목표 [rad])와 실행 루프의 이동 한계에 곱하는 몫 (0~1. 단계에 적지 않으면 순서의
+    /// 관절 이동: (순서의 관절 번호, 목표 [rad])와 관절마다 이동 한계에 곱하는 몫 (0~1. 단계에 적지 않으면 순서의
     /// 빠르기)
     Move {
         targets: Vec<(usize, f64)>,
@@ -192,7 +192,9 @@ pub struct Script {
     pub name: String,
     /// 켤 관절 (관절 번호 순, 실행 루프의 관절 순서와 같다)
     pub joints: Vec<&'static str>,
-    /// 실행 루프의 이동 한계에 곱하는 몫 (0~1): 빠르기를 적지 않은 움직이기의 빠르기
+    /// 그 관절들의 이동 한계 (관절마다, 0032의 관절마다 이동 한계)
+    pub motion: MotionLimits,
+    /// 관절마다 이동 한계에 곱하는 몫 (0~1): 빠르기를 적지 않은 움직이기의 빠르기
     pub speed: f64,
     pub start: Option<Start>,
     pub steps: Vec<Step>,
@@ -531,9 +533,13 @@ impl Script {
             .is_some_and(|gripper| gripper.joint.calibration.is_some());
         let gripper = steps.iter().any(|step| matches!(step, Step::Grip(_)))
             || (steps.contains(&Step::Jog) && calibrated);
+        // 순서는 응용처럼 관절마다 한계로 간다 (이동 확인 판, 0032의 관절마다 이동 한계)
+        let names: Vec<&'static str> = joints.iter().map(|joint| joint.name).collect();
+        let motion = MotionLimits::for_joints(settings, &names, false)?;
         Ok(Self {
             name: file.name,
-            joints: joints.iter().map(|joint| joint.name).collect(),
+            joints: names,
+            motion,
             speed: speed / 100.0,
             start,
             steps,
@@ -821,11 +827,11 @@ enum Phase {
     JogPadBack,
 }
 
-/// trial 단계 앞의 실행 루프 값: 처짐 보정 이득, 목표 앞당김, 출발 밀어 주기 (순서가 끝나면 되돌린다).
-#[derive(Debug, Clone, Copy)]
+/// trial 단계 앞의 실행 루프 값: 처짐 보정 이득, 관절마다 목표 앞당김, 출발 밀어 주기 (순서가 끝나면 되돌린다).
+#[derive(Debug, Clone)]
 struct LoopValues {
     sag_gain: f64,
-    lead: f64,
+    lead: Vec<Lead>,
     breakaway: f64,
 }
 
@@ -833,14 +839,14 @@ impl LoopValues {
     fn of<B: ServoBus>(run: &RunLoop<B>) -> Self {
         Self {
             sag_gain: run.sag_gain(),
-            lead: run.lead(),
+            lead: run.lead().to_vec(),
             breakaway: run.sag_breakaway(),
         }
     }
 
-    fn set<B: ServoBus>(self, run: &mut RunLoop<B>) {
+    fn set<B: ServoBus>(&self, run: &mut RunLoop<B>) {
         run.set_sag_gain(self.sag_gain);
-        run.set_lead(self.lead);
+        run.restore_lead(&self.lead);
         run.set_sag_breakaway(self.breakaway);
     }
 }
@@ -890,8 +896,7 @@ impl Runner {
     }
     /// 궤적을 맡긴 자리에서 계산한다 (시험과 시뮬레이션: 박자 수가 늘 같다). `period`는 실행 루프의 박자 길이 [s]다.
     pub fn new(script: Script, settings: &LoopSettings, period: f64) -> Self {
-        let motion = MotionLimits::from_settings(settings, script.joints.len());
-        Self::with_planner(script, settings, Planner::inline(motion, period))
+        Self::with_planner(script, settings, Planner::inline(period))
     }
 
     /// 궤적을 따로 된 계산 스레드에서 계산한다 (실행 명령). 실행 루프 스레드가 아닌 곳에서 부른다
@@ -901,11 +906,10 @@ impl Runner {
         settings: &LoopSettings,
         period: f64,
     ) -> Result<Self, String> {
-        let motion = MotionLimits::from_settings(settings, script.joints.len());
         Ok(Self::with_planner(
             script,
             settings,
-            Planner::spawn(motion, period)?,
+            Planner::spawn(period)?,
         ))
     }
 
@@ -997,8 +1001,9 @@ impl Runner {
             return Ok(false);
         }
         let goal = self.goal.clone();
+        let share = Share::uniform(self.script.speed);
         self.planner
-            .request(run.targets(), &goal, self.script.speed)
+            .request(run.targets(), &goal, &self.script.motion, share)
             .map_err(|e| format!("[{}] 끄기 전 자리로 돌아가지 못했다: {e}", self.label()))?;
         let text = format!(
             "[{}] 토크를 다시 켰다. 끄기 전 자리로 돌아간다 (가장 많이 움직인 {joint} {:.1}°)",
@@ -1024,7 +1029,7 @@ impl Runner {
         let base = self
             .trial_applied
             .as_ref()
-            .map_or_else(|| LoopValues::of(run), |(_, base)| *base);
+            .map_or_else(|| LoopValues::of(run), |(_, base)| base.clone());
         let applied = trials.apply(run)?;
         if let Some(gain) = trials.sag_gain {
             run.set_sag_gain(gain);
@@ -1267,7 +1272,11 @@ impl Runner {
                     for &(index, angle) in &targets {
                         goal[index] = angle;
                     }
-                    if let Err(e) = self.planner.request(run.targets(), &goal, speed) {
+                    let share = Share::uniform(speed);
+                    if let Err(e) =
+                        self.planner
+                            .request(run.targets(), &goal, &self.script.motion, share)
+                    {
                         let text = format!("[{}] 움직이지 못했다: {e}", self.label());
                         self.note(console, text.clone());
                         return Status::Stopped(text);
@@ -1958,7 +1967,7 @@ mod tests {
             500,
             |run, _| {
                 let values = run.read_servo(3, &[reg::P_GAIN, reg::D_GAIN]).unwrap();
-                let value = (values[0].1, values[1].1, run.sag_gain(), run.lead());
+                let value = (values[0].1, values[1].1, run.sag_gain(), run.lead()[0].slow);
                 if seen.last() != Some(&value) {
                     seen.push(value);
                 }

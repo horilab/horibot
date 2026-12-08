@@ -25,7 +25,7 @@ use horibot_servo::feetech::{Error as BusError, ServoBus};
 
 use crate::heat::Monitor;
 use crate::prepare::{model_name, plan};
-use crate::settings::{Calibration, Joint, LoopSettings, RAD_PER_STEP, angle_limits};
+use crate::settings::{Calibration, Joint, JointLimits, LoopSettings, RAD_PER_STEP, angle_limits};
 
 /// 토크를 켤 때 쓰는 상한. 토크 한도는 0.1 %, 속도는 서보의 속도 단위(phase 비트에 따라 다르다),
 /// 가속은 100 step/s² 단위다 (레지스터 표).
@@ -46,24 +46,46 @@ pub const BENCH_CAPS: Caps = Caps {
 /// 실행 루프의 서보 상한을 궤적 한계보다 넉넉히 두는 배수
 const LOOP_CAPS_MARGIN: f64 = 1.5;
 
+/// 관절의 속도 한계 [rad/s]에 맞춘 서보 안 속도 상한 (서보의 속도 단위, 한계의 1.5배)
+fn speed_cap(speed: f64) -> i32 {
+    (speed / RAD_PER_STEP * LOOP_CAPS_MARGIN).ceil() as i32
+}
+
+/// 관절의 가속 한계 [rad/s²]에 맞춘 서보 안 가속 상한 (100 step/s² 단위, 한계의 1.5배, 1 ~ 254)
+fn acceleration_cap(acceleration: f64) -> i32 {
+    (acceleration / RAD_PER_STEP * LOOP_CAPS_MARGIN / 100.0)
+        .ceil()
+        .clamp(1.0, 254.0) as i32
+}
+
 impl Caps {
     /// 실행 루프의 상한: 서보 안의 속도·가속 상한은 궤적 한계의 1.5배로 두어, 박자마다 쓰는 목표를 서보가 늦게
-    /// 따라가지 않게 한다. 토크는 로봇 설정의 상한이고, 관절마다 더 낮은 토크 한도를 주면 그것을 쓴다.
+    /// 따라가지 않게 한다. 토크는 로봇 설정의 상한이고, 관절마다 더 낮은 토크 한도를 주면 그것을 쓴다. 관절마다
+    /// 이동 한계를 준 서보는 그 한계의 1.5배다 ([`Caps::with_limits`]).
     pub fn for_loop(settings: &LoopSettings) -> Self {
-        let steps = |radians: f64| radians / RAD_PER_STEP * LOOP_CAPS_MARGIN;
         Self {
             torque_limit: settings.torque_cap,
-            speed: steps(settings.max_speed).ceil() as i32,
-            acceleration: (steps(settings.max_acceleration) / 100.0)
-                .ceil()
-                .clamp(1.0, 254.0) as i32,
+            speed: speed_cap(settings.max_speed),
+            acceleration: acceleration_cap(settings.max_acceleration),
         }
     }
 
-    /// 이 상한으로 서보가 실행 루프의 속도·가속 한계를 따라갈 수 있는가.
-    pub fn keeps_up_with(&self, settings: &LoopSettings) -> bool {
-        f64::from(self.speed) * RAD_PER_STEP >= settings.max_speed
-            && f64::from(self.acceleration) * 100.0 * RAD_PER_STEP >= settings.max_acceleration
+    /// 관절에 적은 이동 한계를 얹은 서보의 상한 (0032의 관절마다 이동 한계 1): 적은 속도·가속은 그 1.5배, 적지 않은
+    /// 것은 이 상한 그대로다.
+    pub fn with_limits(self, limits: &JointLimits) -> Self {
+        Self {
+            torque_limit: self.torque_limit,
+            speed: limits.max_speed.map_or(self.speed, speed_cap),
+            acceleration: limits
+                .max_acceleration
+                .map_or(self.acceleration, acceleration_cap),
+        }
+    }
+
+    /// 이 상한으로 서보가 관절의 속도 [rad/s]·가속 [rad/s²] 한계를 따라갈 수 있는가.
+    pub fn keeps_up_with(&self, speed: f64, acceleration: f64) -> bool {
+        f64::from(self.speed) * RAD_PER_STEP >= speed
+            && f64::from(self.acceleration) * 100.0 * RAD_PER_STEP >= acceleration
     }
 }
 
@@ -97,6 +119,9 @@ pub struct Servo {
     pub max_raw: i32,
     /// 토크 한도 [0.1 %]. 없으면 관절 층의 상한을 쓰고, 상한보다 크면 상한을 쓴다
     pub torque_limit: Option<i32>,
+    /// 관절에 적은 이동 한계 (0032의 관절마다 이동 한계): 서보 안 상한([`Caps::with_limits`])과 실행 루프의 관절마다
+    /// 한계가 여기서 온다. 맨 서보는 비어 있다
+    pub limits: JointLimits,
     /// 서보에 구워져 있어야 할 EEPROM 값 (로봇 설정의 값 적용 목표. 각도 한계와 위치 오프셋은 이 서보의 영점과
     /// 소프트 한계로 다시 계산한다). 비어 있으면 토크를 켤 때 위치 오프셋만 견준다
     pub eeprom: Vec<(Register, i32)>,
@@ -113,6 +138,7 @@ impl Servo {
             min_raw,
             max_raw,
             torque_limit: None,
+            limits: JointLimits::default(),
             eeprom: Vec::new(),
             calibration: None,
         }
@@ -153,6 +179,7 @@ impl Servo {
             min_raw: a.min(b).round() as i32,
             max_raw: a.max(b).round() as i32,
             torque_limit: joint.torque_limit,
+            limits: joint.limits,
             eeprom,
             calibration: Some(calibration),
         })
@@ -331,8 +358,14 @@ impl<B: ServoBus> Joints<B> {
         })
     }
 
+    /// 관절 층의 상한 (관절마다 이동 한계를 적지 않은 서보의 상한).
     pub fn caps(&self) -> Caps {
         self.caps
+    }
+
+    /// 서보 하나의 상한: 관절 층의 상한에 그 관절의 이동 한계를 얹은 것 ([`Caps::with_limits`]). 토크를 켤 때 쓴다.
+    pub fn caps_of(&self, id: u8) -> Result<Caps, String> {
+        Ok(self.caps.with_limits(&self.servo(id)?.limits))
     }
 
     pub fn servo(&self, id: u8) -> Result<&Servo, String> {
@@ -495,7 +528,7 @@ impl<B: ServoBus> Joints<B> {
         if state.torque_on() {
             return Ok(Enabled::AlreadyOn);
         }
-        let caps = self.caps;
+        let caps = self.caps.with_limits(&servo.limits);
         // 지금 위치가 한계 밖이면(토크가 꺼진 동안 관절이 소프트 한계 밖의 기계 멈춤까지 내려갔다) 서보는 토크를 켜면
         // 스스로 각도 한계까지 가지만 목표는 쓴 값 그대로 남는다 (0024의 맨 서보 확인). 그 목표를 이어받은 실행
         // 루프가 한계 밖 목표로 고장 나지 않게, 목표를 가까운 한계로 쓴다
@@ -967,11 +1000,36 @@ mod tests {
                 acceleration: 11,
             }
         );
-        assert!(caps.keeps_up_with(&settings));
-        assert!(!BENCH_CAPS.keeps_up_with(&LoopSettings {
-            max_speed: 1.0,
-            ..settings
-        }));
+        assert!(caps.keeps_up_with(settings.max_speed, settings.max_acceleration));
+        assert!(!BENCH_CAPS.keeps_up_with(1.0, settings.max_acceleration));
+    }
+
+    #[test]
+    fn joint_limits_set_their_own_servo_caps() {
+        // 0032의 J4 값 45°/s, 90°/s²: 1.5배인 768 step/s와 1,536 step/s²(100 step/s² 단위로 16)
+        let settings = Settings::parse(TEST_J3).unwrap().run_loop;
+        let limits = JointLimits {
+            max_speed: Some(45f64.to_radians()),
+            max_acceleration: Some(90f64.to_radians()),
+            ..JointLimits::default()
+        };
+        let base = Caps::for_loop(&settings);
+        let caps = base.with_limits(&limits);
+        assert_eq!(
+            (caps.torque_limit, caps.speed, caps.acceleration),
+            (400, 768, 16)
+        );
+        assert!(caps.keeps_up_with(45f64.to_radians(), 90f64.to_radians()));
+        assert_eq!(base.with_limits(&JointLimits::default()), base);
+        // 토크를 켤 때 그 서보의 상한을 쓴다
+        let mut servo = Servo::bench(20, 2825, 0, 4095);
+        servo.limits = limits;
+        let mut joints =
+            Joints::open(open_fake_bus([FakeServo::new(20)]), vec![servo], base).unwrap();
+        assert_eq!(joints.caps_of(20).unwrap(), caps);
+        joints.enable(20).unwrap();
+        let state = joints.snapshot(20).unwrap();
+        assert_eq!((state.goal_speed, state.acceleration), (768, 16));
     }
 
     #[test]

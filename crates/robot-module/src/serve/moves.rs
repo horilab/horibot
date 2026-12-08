@@ -228,9 +228,14 @@ fn target(link: &Link, to: &MoveTarget) -> Result<Target, String> {
 /// 버스의 이동 → 컨트롤러가 계획할 이동.
 fn plan_motion(link: &Link, motion: &MoveKind) -> Result<PlanMotion, String> {
     Ok(match motion {
-        MoveKind::Joint { to, speed_percent } => PlanMotion::Joint {
+        MoveKind::Joint {
+            to,
+            speed_percent,
+            accel_percent,
+        } => PlanMotion::Joint {
             to: target(link, to)?,
             speed_percent: *speed_percent,
+            accel_percent: *accel_percent,
         },
         MoveKind::Line {
             to,
@@ -255,9 +260,11 @@ fn plan_motion(link: &Link, motion: &MoveKind) -> Result<PlanMotion, String> {
         MoveKind::Waypoints {
             q_deg,
             speed_percent,
+            accel_percent,
         } => PlanMotion::Waypoints {
             q_deg: q_deg.clone(),
             speed_percent: *speed_percent,
+            accel_percent: *accel_percent,
         },
     })
 }

@@ -128,7 +128,7 @@ fn main() {
         .expect("레포의 로봇 설정을 읽는다")
         .install(&installation);
     let kinematics = &settings.kinematics;
-    let motion = MotionLimits::from_settings(&settings.run_loop, 6);
+    let motion = MotionLimits::arm(&settings, false).expect("로봇 설정에 관절 여섯이 있다");
     let tool = ToolLimits::from_settings(&settings.run_loop);
 
     // 실행 루프 한 박자

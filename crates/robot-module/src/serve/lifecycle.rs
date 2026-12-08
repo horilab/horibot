@@ -246,6 +246,7 @@ impl Core {
             let motion = PlanMotion::Waypoints {
                 q_deg: waypoints,
                 speed_percent: None,
+                accel_percent: None,
             };
             let scene = self.shared.scene();
             match self
@@ -504,6 +505,7 @@ impl Core {
         let motion = PlanMotion::Waypoints {
             q_deg: waypoints,
             speed_percent: None,
+            accel_percent: None,
         };
         let scene = self.shared.scene();
         let queued = self

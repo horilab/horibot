@@ -150,6 +150,8 @@ protection_current = 310 # 28: 메모리 표의 초기값(511)과 다른 칸
 # direction =       # 관절 각이 늘 때 서보 값이 늘면 1, 줄면 -1
 # torque_limit_percent = # 토크 한도 [%] (RAM 48). 부딪힐 때 힘을 줄이려 버팀 토크에 여유를 더한 값으로 둔다
 #                        # (0027, 0032). 없으면 관절 층의 상한을 쓴다. 팔 전체 모델로 잡고 다 만든 팔에서 확인한다
+# max_speed_deg_s, max_acceleration_deg_s2, max_jerk_deg_s3, lead_fast_s, following_error_deg = # 그 관절의 이동
+#                        # 한계, 빠를 때의 앞당김, 따라가기 기준. 없으면 [run_loop] 값이다 (0032의 관절마다 이동 한계)
 # 설계로 본 방향 = 관절의 설계 부호(conventions.md) × 서보 값이 느는 쪽 (STS3215는 출력 쪽에서 볼 때 시계 방향, J5와
 # J6에서 확인). 영점을 잴 때 손으로 잰 방향을 이 값과 견준다 (0034).
 

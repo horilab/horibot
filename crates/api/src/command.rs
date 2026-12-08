@@ -234,9 +234,14 @@ pub enum Target {
 pub struct MoveJoint {
     /// 갈 곳
     pub to: Target,
-    /// 빠르기 [%]: 실행 루프의 속도·가속·저크 한계에 곱한다 (1 ~ 100). 없으면 100
+    /// 빠르기 [%]: 관절마다 속도 한계에 곱하고, `accel_percent`가 없으면 가속·저크 한계에도 곱한다 (1 ~ 100). 없으면
+    /// 100
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_percent: Option<f64>,
+    /// 가속 몫 [%]: 관절마다 가속·저크 한계에 곱한다 (1 ~ 100). 없으면 빠르기와 같다. 든 채 나르는 이동이 속도는 두고
+    /// 가속만 낮춘다 (UR movej의 가속, 0032)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_percent: Option<f64>,
 }
 
 /// 직선 이동.
@@ -281,6 +286,9 @@ pub enum PlanMotion {
         /// 빠르기 [%] (1 ~ 100). 없으면 100
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed_percent: Option<f64>,
+        /// 가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accel_percent: Option<f64>,
     },
     /// 직선 이동
     #[schemars(title = "LinePlan")]
@@ -302,6 +310,9 @@ pub enum PlanMotion {
         /// 빠르기 [%] (1 ~ 100). 없으면 100
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed_percent: Option<f64>,
+        /// 가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accel_percent: Option<f64>,
     },
 }
 

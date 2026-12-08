@@ -56,7 +56,7 @@ use crate::jog::{
 use crate::joints::{Caps, Joints, Servo, Snapshot};
 use crate::kinematics::{Pose, precise, quaternion, rotation};
 use crate::motion::{Goal, Job, Leg, Outcome, Planned, Refused, Worker};
-use crate::plan::Planner;
+use crate::plan::{Planner, Share};
 use crate::poses::{self, AppPose, AppPoses};
 use crate::record::{self, SERVO_FIELDS};
 use crate::runloop::{
@@ -197,9 +197,20 @@ pub struct View {
 /// 이동의 빠르기 (기록의 구간에 남긴다).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MoveSpeed {
-    /// 관절 이동: 실행 루프의 한계에 곱하는 몫 (0보다 크고 1 이하)
-    Joint(f64),
+    /// 관절 이동: 관절마다 한계에 곱하는 빠르기와 가속 몫 (0보다 크고 1 이하)
+    Joint(Share),
     /// 직선 이동: 손끝 빠르기 [m/s]. 없으면 손끝 한계다
+    Line(Option<f64>),
+}
+
+/// 받은 이동 명령의 빠르기 ([`Arm::move_by`]).
+enum Pace {
+    /// 관절 이동: 빠르기와 가속 몫 [%]
+    Joint {
+        speed: Option<f64>,
+        accel: Option<f64>,
+    },
+    /// 직선 이동: 끝점의 빠르기 [mm/s]
     Line(Option<f64>),
 }
 
@@ -624,7 +635,7 @@ fn check_payload(payload: &ApiPayload) -> Result<(), String> {
 pub fn wake_routes(q: &[f64; 6], above: &[f64; 6], home: &[f64; 6]) -> Vec<Vec<Leg>> {
     let leg = |goal: [f64; 6]| Leg::Joint {
         goal: Goal::Joints(goal),
-        speed: WAKE_SPEED,
+        share: Share::uniform(WAKE_SPEED),
     };
     let mut lift = *q;
     lift[1] = above[1];
@@ -650,7 +661,7 @@ pub fn rest_routes(
 ) -> Vec<Vec<Leg>> {
     let leg = |goal: [f64; 6]| Leg::Joint {
         goal: Goal::Joints(goal),
-        speed: WAKE_SPEED,
+        share: Share::uniform(WAKE_SPEED),
     };
     let mut lift = *q;
     lift[1] = above[1];
@@ -1026,14 +1037,22 @@ impl<B: ServoBus> Arm<B> {
             ToController::Rest => self.rest_by(&client, cmd, false),
             ToController::Shutdown => self.shutdown_by(&client, cmd),
             ToController::Recover => Some(self.recover_by(&client)),
-            ToController::MoveJoint(MoveJoint { to, speed_percent }) => {
-                self.move_by(&client, cmd, to, speed_percent, false, None)
+            ToController::MoveJoint(MoveJoint {
+                to,
+                speed_percent,
+                accel_percent,
+            }) => {
+                let pace = Pace::Joint {
+                    speed: speed_percent,
+                    accel: accel_percent,
+                };
+                self.move_by(&client, cmd, to, pace, None)
             }
             ToController::MoveLine(MoveLine {
                 to,
                 speed_mm_s,
                 guard,
-            }) => self.move_by(&client, cmd, to, speed_mm_s, true, guard),
+            }) => self.move_by(&client, cmd, to, Pace::Line(speed_mm_s), guard),
             ToController::GripperOpen(GripperOpen { width_mm, queued }) => {
                 let width = width_mm.unwrap_or_else(|| self.max_width());
                 self.grip_by(&client, cmd, Some(width), GripGoal::Open, queued)
@@ -1401,6 +1420,11 @@ impl<B: ServoBus> Arm<B> {
         self.control
             .as_ref()
             .is_some_and(|owner| owner.kind != ClientKind::Gamepad)
+    }
+
+    /// 수동 모드다: 새 움직임(이동, 계획, 켜고 끄는 흐름)을 사람 쪽 한계로 계획한다 (0032의 관절마다 이동 한계 5).
+    fn manual(&self) -> bool {
+        self.mode == ControlMode::Manual
     }
 
     /// 이 손님의 움직임에 허용이 걸린다: 수동 모드의 펜던트 (0048의 2). 게임패드는 LT로 따로 본다.
@@ -2184,8 +2208,7 @@ impl<B: ServoBus> Arm<B> {
         client: &Client,
         cmd: Option<CommandRef>,
         to: Target,
-        speed: Option<f64>,
-        line: bool,
+        pace: Pace,
         guard: Option<Guard>,
     ) -> Option<Reply> {
         if let Err((code, why)) = self.accept_motion(client) {
@@ -2212,31 +2235,25 @@ impl<B: ServoBus> Arm<B> {
         {
             return Some(reply(ReplyCode::BadValue, why));
         }
-        let leg = if line {
-            if let Some(v) = speed
-                && !(v.is_finite() && v > 0.0)
-            {
-                return Some(reply(
-                    ReplyCode::BadValue,
-                    format!("직선 이동의 빠르기는 0보다 크다: {v} mm/s"),
-                ));
+        let leg = match pace {
+            Pace::Line(speed) => {
+                if let Some(v) = speed
+                    && !(v.is_finite() && v > 0.0)
+                {
+                    return Some(reply(
+                        ReplyCode::BadValue,
+                        format!("직선 이동의 빠르기는 0보다 크다: {v} mm/s"),
+                    ));
+                }
+                Leg::Line {
+                    goal,
+                    speed: speed.map(|v| v * 1e-3),
+                }
             }
-            Leg::Line {
-                goal,
-                speed: speed.map(|v| v * 1e-3),
-            }
-        } else {
-            let percent = speed.unwrap_or(100.0);
-            if !(percent.is_finite() && percent > 0.0 && percent <= 100.0) {
-                return Some(reply(
-                    ReplyCode::BadValue,
-                    format!("관절 이동의 빠르기는 0보다 크고 100 이하 [%]다: {percent}"),
-                ));
-            }
-            Leg::Joint {
-                goal,
-                speed: percent / 100.0,
-            }
+            Pace::Joint { speed, accel } => match Share::from_percent(speed, accel) {
+                Ok(share) => Leg::Joint { goal, share },
+                Err(why) => return Some(reply(ReplyCode::BadValue, why)),
+            },
         };
         // 이동은 조그를 끝낸 뒤 간다 (조그 단계가 감속해 세운다)
         self.end_jog();
@@ -2293,36 +2310,32 @@ impl<B: ServoBus> Arm<B> {
                 format!("줄이 찼다 ({QUEUE_LIMIT}개)"),
             ));
         }
-        let joint_speed = |percent: Option<f64>| {
-            let percent = percent.unwrap_or(100.0);
-            if percent.is_finite() && percent > 0.0 && percent <= 100.0 {
-                Ok(percent / 100.0)
-            } else {
-                Err(reply(
-                    ReplyCode::BadValue,
-                    format!("관절 이동의 빠르기는 0보다 크고 100 이하 [%]다: {percent}"),
-                ))
-            }
+        let joint_share = |speed: Option<f64>, accel: Option<f64>| {
+            Share::from_percent(speed, accel).map_err(|why| reply(ReplyCode::BadValue, why))
         };
-        let joint_leg = |goal: Goal, speed: f64, last: bool| {
+        let joint_leg = |goal: Goal, share: Share, last: bool| {
             if precise && last {
-                Leg::Precise { goal, speed }
+                Leg::Precise { goal, share }
             } else {
-                Leg::Joint { goal, speed }
+                Leg::Joint { goal, share }
             }
         };
         let mut plan_guard = None;
         let (legs, speed) = match motion {
-            PlanMotion::Joint { to, speed_percent } => {
-                let speed = match joint_speed(speed_percent) {
-                    Ok(speed) => speed,
+            PlanMotion::Joint {
+                to,
+                speed_percent,
+                accel_percent,
+            } => {
+                let share = match joint_share(speed_percent, accel_percent) {
+                    Ok(share) => share,
                     Err(answer) => return Some(answer),
                 };
                 let goal = match self.goal_of(to) {
                     Ok(goal) => goal,
                     Err(why) => return Some(reply(ReplyCode::BadValue, why)),
                 };
-                (vec![joint_leg(goal, speed, true)], MoveSpeed::Joint(speed))
+                (vec![joint_leg(goal, share, true)], MoveSpeed::Joint(share))
             }
             PlanMotion::Line {
                 to,
@@ -2359,6 +2372,7 @@ impl<B: ServoBus> Arm<B> {
             PlanMotion::Waypoints {
                 q_deg,
                 speed_percent,
+                accel_percent,
             } => {
                 if q_deg.is_empty() || q_deg.len() > WAYPOINT_LIMIT {
                     return Some(reply(
@@ -2366,17 +2380,17 @@ impl<B: ServoBus> Arm<B> {
                         format!("경유 자세는 1 ~ {WAYPOINT_LIMIT}개다: {}개", q_deg.len()),
                     ));
                 }
-                let speed = match joint_speed(speed_percent) {
-                    Ok(speed) => speed,
+                let share = match joint_share(speed_percent, accel_percent) {
+                    Ok(share) => share,
                     Err(answer) => return Some(answer),
                 };
                 let last = q_deg.len() - 1;
                 let legs = q_deg
                     .iter()
                     .enumerate()
-                    .map(|(k, q)| joint_leg(Goal::Joints(q.map(f64::to_radians)), speed, k == last))
+                    .map(|(k, q)| joint_leg(Goal::Joints(q.map(f64::to_radians)), share, k == last))
                     .collect();
-                (legs, MoveSpeed::Joint(speed))
+                (legs, MoveSpeed::Joint(share))
             }
         };
         self.waiting.push_back(Pending {
@@ -2445,6 +2459,14 @@ impl<B: ServoBus> Arm<B> {
         };
         if self.plans[index].session != session {
             return reply(ReplyCode::BadValue, format!("다른 손님의 계획이다: {plan}"));
+        }
+        if self.manual() && !self.plans[index].planned.human {
+            return reply(
+                ReplyCode::BadState,
+                format!(
+                    "자동 모드에서 세운 계획이다: {plan} (수동 모드는 사람 쪽 한계로 다시 계획한다, 0032)"
+                ),
+            );
         }
         let start = self.plan_end.unwrap_or_else(|| self.current_target());
         let moved = start
@@ -3344,6 +3366,7 @@ impl<B: ServoBus> Arm<B> {
                         id,
                         start,
                         routes: vec![vec![leg.clone()]],
+                        human: self.manual(),
                     };
                     if let Err(why) = self.worker.request(job) {
                         if let Some(cmd) = pending.cmd {
@@ -3375,6 +3398,7 @@ impl<B: ServoBus> Arm<B> {
                         id,
                         start,
                         routes: vec![legs.clone()],
+                        human: self.manual(),
                     };
                     if let Err(why) = self.worker.request(job) {
                         if let Some(cmd) = pending.cmd {
@@ -3468,12 +3492,12 @@ impl<B: ServoBus> Arm<B> {
         let retreat = matches!(&pending.item, PendingItem::Move(_, extra) if extra.after.is_some());
         let (speed, extra) = match pending.item {
             PendingItem::Move(Leg::Line { speed, .. }, extra) => (MoveSpeed::Line(speed), extra),
-            PendingItem::Move(Leg::Joint { speed, .. } | Leg::Precise { speed, .. }, extra) => {
-                (MoveSpeed::Joint(speed), extra)
+            PendingItem::Move(Leg::Joint { share, .. } | Leg::Precise { share, .. }, extra) => {
+                (MoveSpeed::Joint(share), extra)
             }
             // 그리퍼 명령과 계획 실행은 계획하지 않는다 (pump_planning). 계획만 받기는 위에서 답했다
             PendingItem::Grip { .. } | PendingItem::Run { .. } | PendingItem::Plan { .. } => {
-                (MoveSpeed::Joint(1.0), MoveExtra::default())
+                (MoveSpeed::Joint(Share::uniform(1.0)), MoveExtra::default())
             }
         };
         match outcome {
@@ -4366,7 +4390,7 @@ impl<B: ServoBus> Arm<B> {
         let routes = if module {
             let leg = |goal: [f64; 6]| Leg::Joint {
                 goal: Goal::Joints(goal),
-                speed: WAKE_SPEED,
+                share: Share::uniform(WAKE_SPEED),
             };
             vec![vec![leg(self.above), leg(self.rest)]]
         } else {
@@ -4380,7 +4404,12 @@ impl<B: ServoBus> Arm<B> {
         };
         self.next_job += 1;
         let id = self.next_job;
-        let job = Job { id, start, routes };
+        let job = Job {
+            id,
+            start,
+            routes,
+            human: self.manual(),
+        };
         self.worker.request(job).map_err(|why| other(&why))?;
         self.clear_passing_reason();
         self.procedure = Some(Procedure::Rest {
@@ -4553,14 +4582,19 @@ impl<B: ServoBus> Arm<B> {
                     let routes = if above {
                         vec![vec![Leg::Joint {
                             goal: Goal::Joints(self.above),
-                            speed: WAKE_SPEED,
+                            share: Share::uniform(WAKE_SPEED),
                         }]]
                     } else {
                         wake_routes(&start, &self.above, &self.home)
                     };
                     self.next_job += 1;
                     let id = self.next_job;
-                    let job = Job { id, start, routes };
+                    let job = Job {
+                        id,
+                        start,
+                        routes,
+                        human: self.manual(),
+                    };
                     match self.worker.request(job) {
                         Ok(()) => {
                             self.procedure = Some(Procedure::Wake {
@@ -5120,7 +5154,11 @@ mod tests {
     }
 
     fn move_to(to: Target, speed_percent: Option<f64>) -> ToController {
-        ToController::MoveJoint(MoveJoint { to, speed_percent })
+        ToController::MoveJoint(MoveJoint {
+            to,
+            speed_percent,
+            accel_percent: None,
+        })
     }
 
     impl Rig {
@@ -5570,6 +5608,7 @@ mod tests {
             motion: PlanMotion::Joint {
                 to: Target::Joints { q_deg },
                 speed_percent: None,
+                accel_percent: None,
             },
             precise,
             from_deg: None,
@@ -5622,6 +5661,43 @@ mod tests {
         assert!(answer.detail.unwrap().contains("출발 자세가 바뀌었다"));
     }
 
+    /// 수동 모드의 한계는 계획할 때의 모드로 정한다 (0032의 관절마다 이동 한계 5): 자동 모드에서 세운 계획은 수동
+    /// 모드에서 돌리지 않고, 수동 모드에서 다시 세운 계획은 돈다.
+    #[test]
+    fn a_plan_made_in_auto_mode_does_not_run_in_manual_mode() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        let set = |mode| ToController::SetMode(SetMode { mode });
+        rig.send(&who, 3, set(ControlMode::Auto));
+        assert_eq!(rig.code(1, 3), ReplyCode::Ok);
+        let goal = [20.0, 20.0, 60.0, 100.0, 80.0, 10.0];
+        rig.send(&who, 4, plan_to(goal, false));
+        rig.tick_with(None);
+        let (auto, _, _) = planned(&mut rig, 4);
+        rig.send(&who, 5, set(ControlMode::Manual));
+        assert_eq!(rig.code(1, 5), ReplyCode::Ok);
+        rig.send(&who, 6, ToController::RunPlan(RunPlan { plan: auto }));
+        rig.tick_with(None);
+        let answer = rig.reply(1, 6).unwrap();
+        assert_eq!(answer.code, ReplyCode::BadState, "{answer:?}");
+        assert!(
+            answer.detail.unwrap().contains("자동 모드에서 세운 계획"),
+            "까닭"
+        );
+        assert_eq!(rig.targets_deg(), HOME);
+        rig.send(&who, 7, plan_to(goal, false));
+        rig.tick_with(None);
+        let (manual, _, _) = planned(&mut rig, 7);
+        rig.send(&who, 8, ToController::RunPlan(RunPlan { plan: manual }));
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 8), ReplyCode::Ok);
+        rig.until(3000, "계획 실행", |rig| {
+            rig.has(|e| matches!(e, Event::Done { command, .. } if command.id == 8))
+        });
+        assert_eq!(rig.targets_deg(), goal);
+    }
+
     /// 시작 자세를 준 계획 (사슬 물음, 0050의 4): 팔이 쉬고 조종권이 없어도 그 자세에서 계획해 답하고, 들지 않는다
     /// (번호 0, 실행되지 않고 들고 있는 계획을 밀어내지 않는다). 같은 자세에서 받은 보통 계획과 답이 같다.
     #[test]
@@ -5635,6 +5711,7 @@ mod tests {
                 motion: PlanMotion::Joint {
                     to: Target::Joints { q_deg: goal },
                     speed_percent: None,
+                    accel_percent: None,
                 },
                 precise: false,
                 from_deg: Some(q),

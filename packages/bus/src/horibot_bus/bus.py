@@ -201,6 +201,10 @@ class WaypointsMove(BaseModel):
     """
     빠르기 [%] (1 ~ 100). 없으면 100
     """
+    accel_percent: float | None = None
+    """
+    가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다
+    """
 
 
 class JointsGoal(BaseModel):
@@ -3054,7 +3058,13 @@ class JointMove(BaseModel):
     """
     speed_percent: float | None = None
     """
-    빠르기 [%] (1 ~ 100): 실행 루프의 속도·가속·저크 한계에 곱한다. 없으면 100
+    빠르기 [%] (1 ~ 100): 관절마다 속도 한계에 곱하고, `accel_percent`가 없으면 가속·저크 한계에도 곱한다. 없으면
+    100
+    """
+    accel_percent: float | None = None
+    """
+    가속 몫 [%] (1 ~ 100): 관절마다 가속·저크 한계에 곱한다. 없으면 빠르기와 같다. 든 채 나르는 이동이 속도는
+    두고 가속만 낮춘다 (UR movej의 가속, 0032)
     """
 
 
@@ -3864,9 +3874,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.21"
+API_VERSION = "0.22"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "ff8314b1"
+SCHEMA_HASH = "32c16701"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

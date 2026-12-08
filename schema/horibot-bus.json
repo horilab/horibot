@@ -585,7 +585,15 @@
                 "null"
               ],
               "format": "double",
-              "description": "빠르기 [%] (1 ~ 100): 실행 루프의 속도·가속·저크 한계에 곱한다. 없으면 100"
+              "description": "빠르기 [%] (1 ~ 100): 관절마다 속도 한계에 곱하고, `accel_percent`가 없으면 가속·저크 한계에도 곱한다. 없으면\n100"
+            },
+            "accel_percent": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "가속 몫 [%] (1 ~ 100): 관절마다 가속·저크 한계에 곱한다. 없으면 빠르기와 같다. 든 채 나르는 이동이 속도는\n두고 가속만 낮춘다 (UR movej의 가속, 0032)"
             }
           },
           "required": [
@@ -663,6 +671,14 @@
               ],
               "format": "double",
               "description": "빠르기 [%] (1 ~ 100). 없으면 100"
+            },
+            "accel_percent": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다"
             }
           },
           "required": [
@@ -5026,7 +5042,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.21",
+  "x-api-version": "0.22",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

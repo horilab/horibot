@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use horibot_controller::joints::{Caps, Joints, Servo};
 use horibot_controller::plan::{MotionLimits, move_joints};
 use horibot_controller::runloop::{Mode, RunLoop};
-use horibot_controller::settings::{Calibration, Direction, Joint, Settings};
+use horibot_controller::settings::{Calibration, Direction, Joint, JointLimits, Settings};
 use horibot_servo::feetech::{Error, Fault, LinkStats, Register, Reply, ServoBus, SyncRead};
 use horibot_servo::sim::{SimBus, SimServo};
 
@@ -157,6 +157,7 @@ fn joint(
             position_offset: 0,
         }),
         torque_limit: None,
+        limits: JointLimits::default(),
         eeprom: Vec::new(),
     }
 }
@@ -167,7 +168,7 @@ fn main() {
         .unwrap_or_else(|| "127.0.0.1:5600".to_owned());
     let settings = Settings::parse(include_str!("../../../data/robot.toml"))
         .expect("레포의 로봇 설정을 읽는다");
-    let motion = MotionLimits::from_settings(&settings.run_loop, SERVOS.len());
+    let motion = MotionLimits::arm(&settings, false).expect("로봇 설정에 관절 여섯이 있다");
     let dt = PERIOD.as_secs_f64();
 
     let sim: Vec<SimServo> = SERVOS

@@ -11,9 +11,9 @@
 //! | `i_gain` | 서보 게인 I(23) | 0 ~ 4 |
 //! | `min_starting_torque` | 최소 기동 토크(24, 0.1 %): 차이가 불감대를 넘으면 적어도 이만큼 낸다 | 0 ~ 80 |
 //! | `dead_zone_positive`, `dead_zone_negative` | 불감대(26, 27, 칸): 차이가 이 안이면 힘을 내지 않는다 | 0 ~ 3 |
-//! | `acceleration` | 서보 안 가속 상한(41, 100 step/s²) | 0(서보의 최대), 또는 토크를 켤 때 쓰는 값([`Caps::for_loop`]) ~ 254 |
+//! | `acceleration` | 서보 안 가속 상한(41, 100 step/s²) | 0(서보의 최대), 또는 그 관절에 토크를 켤 때 쓰는 값([`Caps::with_limits`]) ~ 254 |
 //! | `sag_gain_per_s` | 실행 루프의 처짐 보정 이득 [1/s] (관절을 적지 않는다) | 0 ~ 5 |
-//! | `lead_s` | 실행 루프의 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다 (관절을 적지 않는다) | 0 ~ 0.3 |
+//! | `lead_s` | 실행 루프의 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다. 모든 팔 관절이 빠르기와 상관없이 이 시간이다 (관절을 적지 않는다) | 0 ~ 0.3 |
 //! | `sag_breakaway_deg_s` | 실행 루프의 출발 밀어 주기 [°/s]: 움직이기 시작한 관절이 목표를 따라오지 못하면 보정을 그쪽으로 움직여 섰을 때의 보정까지 이 빠르기로 옮긴다. 0이면 끈다 (관절을 적지 않는다) | 0 ~ 30 |
 //!
 //! - 받는 범위는 0042의 재는 순서(P 32 → 48 → 64, D 32 → 64 → 96, I 게인 둘쯤, 처짐 보정 이득 셋쯤)를 덮는 만큼이다.
@@ -93,9 +93,9 @@ pub struct Trials {
     pub breakaway: Option<f64>,
 }
 
-/// 서보 값 하나의 이름과 받는 범위를 본다. 맞으면 레지스터를 낸다. `lowest_acceleration`은 토크를 켤 때 쓰는 가속
-/// 상한이다.
-fn servo_register(name: &str, value: i32, lowest_acceleration: i32) -> Result<Register, String> {
+/// 서보 값 하나의 이름과 받는 범위를 본다. 맞으면 레지스터를 낸다. 가속 상한은 0이나 1 ~ 254까지만 보고, 관절마다
+/// 토크를 켤 때 쓰는 값보다 낮은지는 [`Trials::parse`]가 관절마다 본다.
+fn servo_register(name: &str, value: i32) -> Result<Register, String> {
     if let Some(&(register, low, high)) = GAINS.iter().find(|(known, ..)| known.name == name) {
         return if (low..=high).contains(&value) {
             Ok(register)
@@ -104,12 +104,11 @@ fn servo_register(name: &str, value: i32, lowest_acceleration: i32) -> Result<Re
         };
     }
     if name == reg::ACCELERATION.name {
-        return if value == 0 || (lowest_acceleration..=254).contains(&value) {
+        return if (0..=254).contains(&value) {
             Ok(reg::ACCELERATION)
         } else {
             Err(format!(
-                "acceleration은 0(서보의 최대)이나 {lowest_acceleration}(토크를 켤 때 쓰는 값) ~ 254다: {value} \
-                 (낮추면 서보가 궤적을 늦게 따라간다)"
+                "acceleration은 0(서보의 최대)이나 토크를 켤 때 쓰는 값 ~ 254다: {value}"
             ))
         };
     }
@@ -126,7 +125,7 @@ impl Trials {
         joints: &[&'static str],
         settings: &Settings,
     ) -> Result<Self, String> {
-        let lowest_acceleration = Caps::for_loop(&settings.run_loop).acceleration;
+        let caps = Caps::for_loop(&settings.run_loop);
         let mut trials = Self::default();
         let mut problems = Vec::new();
         for arg in args {
@@ -191,7 +190,7 @@ impl Trials {
                 problem(format!("{name}의 값은 정수다: {value}"));
                 continue;
             };
-            let register = match servo_register(name, number, lowest_acceleration) {
+            let register = match servo_register(name, number) {
                 Ok(register) => register,
                 Err(text) => {
                     problem(text);
@@ -216,10 +215,20 @@ impl Trials {
                     .collect(),
             };
             for joint in chosen {
-                let Some(id) = settings.joint(joint).map(|known| known.id) else {
+                let Some(known) = settings.joint(joint) else {
                     problem(format!("로봇 설정에 {joint}이 없다"));
                     continue;
                 };
+                let id = known.id;
+                // 가속 상한은 그 관절에 토크를 켤 때 쓰는 값보다 낮추지 않는다 (서보가 궤적을 늦게 따라간다)
+                let lowest = caps.with_limits(&known.limits).acceleration;
+                if register == reg::ACCELERATION && number != 0 && number < lowest {
+                    problem(format!(
+                        "{joint}: acceleration은 0(서보의 최대)이나 {lowest}(토크를 켤 때 쓰는 값) ~ 254다: {number} \
+                         (낮추면 서보가 궤적을 늦게 따라간다)"
+                    ));
+                    continue;
+                }
                 let index = match trials.servos.iter().position(|servo| servo.joint == joint) {
                     Some(index) => index,
                     None => {

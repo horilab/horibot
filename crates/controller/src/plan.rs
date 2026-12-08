@@ -10,7 +10,7 @@ use rsruckig::prelude::*;
 
 use crate::kinematics::{Kinematics, Pose, PoseLine, wrap};
 use crate::runloop::Trajectory;
-use crate::settings::LoopSettings;
+use crate::settings::{JOINT_NAMES, JointMotion, LoopSettings, Settings};
 use crate::timing::{FINE, time_path};
 
 /// 궤적이 이보다 길면 만들지 않는다 (박자 수). 100 Hz로 10분이다.
@@ -33,17 +33,41 @@ pub struct MotionLimits {
 }
 
 impl MotionLimits {
-    /// 로봇 설정의 실행 루프 기준값 (모든 관절이 같은 한계).
-    pub fn from_settings(settings: &LoopSettings, joints: usize) -> Self {
-        Self::same(
-            joints,
-            settings.max_speed,
-            settings.max_acceleration,
-            settings.max_jerk,
-        )
+    /// 관절마다 이동 한계에서 (관절 순서대로).
+    pub fn of(motions: &[JointMotion]) -> Self {
+        Self {
+            velocity: motions.iter().map(|m| m.speed).collect(),
+            acceleration: motions.iter().map(|m| m.acceleration).collect(),
+            jerk: motions.iter().map(|m| m.jerk).collect(),
+        }
     }
 
-    /// 모든 관절이 같은 한계다.
+    /// 로봇 설정의 관절들 (준 차례대로): 관절마다 한계 (0032의 관절마다 이동 한계). `human`이면 사람 쪽(조그, 수동
+    /// 모드)의 한계다 ([`LoopSettings::human`]).
+    pub fn for_joints(settings: &Settings, names: &[&str], human: bool) -> Result<Self, String> {
+        let motions = names
+            .iter()
+            .map(|name| {
+                let joint = settings
+                    .joint(name)
+                    .ok_or_else(|| format!("로봇 설정에 {name}이 없다"))?;
+                let run = &settings.run_loop;
+                Ok(if human {
+                    run.human(&joint.limits)
+                } else {
+                    run.motion(&joint.limits)
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self::of(&motions))
+    }
+
+    /// 팔 관절 J1 ~ J6 ([`MotionLimits::for_joints`]).
+    pub fn arm(settings: &Settings, human: bool) -> Result<Self, String> {
+        Self::for_joints(settings, &JOINT_NAMES, human)
+    }
+
+    /// 모든 관절이 같은 한계다 (시험).
     pub fn same(joints: usize, velocity: f64, acceleration: f64, jerk: f64) -> Self {
         Self {
             velocity: vec![velocity; joints],
@@ -52,13 +76,61 @@ impl MotionLimits {
         }
     }
 
-    /// 속도, 가속, 저크 한계에 모두 `factor`를 곱한 한계 (시험 순서의 빠르기).
-    pub fn scaled(&self, factor: f64) -> Self {
-        let scale = |values: &[f64]| values.iter().map(|value| value * factor).collect();
+    /// 빠르기 몫을 곱한 한계: 속도에 속도 몫, 가속과 저크에 가속 몫 (가속이 붙는 시간은 그대로다).
+    pub fn scaled(&self, share: Share) -> Self {
+        let scale =
+            |values: &[f64], factor: f64| values.iter().map(|value| value * factor).collect();
         Self {
-            velocity: scale(&self.velocity),
-            acceleration: scale(&self.acceleration),
-            jerk: scale(&self.jerk),
+            velocity: scale(&self.velocity, share.speed),
+            acceleration: scale(&self.acceleration, share.accel),
+            jerk: scale(&self.jerk, share.accel),
+        }
+    }
+}
+
+/// 관절 이동의 빠르기 (0032의 관절마다 이동 한계 4): 관절마다 한계에 곱하는 몫. UR의 movej가 속도와 가속을 이동마다
+/// 받는 것과 같다. 든 채 나르는 이동은 속도는 두고 가속만 낮춘다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Share {
+    /// 속도에 곱한다 (0보다 크고 1 이하)
+    pub speed: f64,
+    /// 가속과 저크에 곱한다 (0보다 크고 1 이하)
+    pub accel: f64,
+}
+
+impl Share {
+    /// 속도와 가속에 같은 몫 (지금까지의 빠르기 하나).
+    pub fn uniform(share: f64) -> Self {
+        Self {
+            speed: share,
+            accel: share,
+        }
+    }
+
+    /// 버스의 빠르기 [%]: 없으면 100, 가속 몫이 없으면 속도 몫이다. 둘 다 0보다 크고 100 이하다.
+    pub fn from_percent(speed: Option<f64>, accel: Option<f64>) -> Result<Self, String> {
+        let speed = speed.unwrap_or(100.0);
+        let accel = accel.unwrap_or(speed);
+        let share = Self {
+            speed: speed / 100.0,
+            accel: accel / 100.0,
+        };
+        share.check().map_err(|_| {
+            format!("관절 이동의 빠르기와 가속 몫은 0보다 크고 100 이하 [%]다: {speed}, {accel}")
+        })?;
+        Ok(share)
+    }
+
+    /// 두 몫이 0보다 크고 1 이하인지 본다.
+    pub fn check(&self) -> Result<(), String> {
+        let valid = |v: f64| v.is_finite() && v > 0.0 && v <= 1.0;
+        if valid(self.speed) && valid(self.accel) {
+            Ok(())
+        } else {
+            Err(format!(
+                "빠르기와 가속 몫은 0보다 크고 1 이하다: {}, {}",
+                self.speed, self.accel
+            ))
         }
     }
 }
@@ -137,8 +209,8 @@ pub fn move_joints(
 ///   계산해 다음 박자가 2.6 ~ 5.8 ms 늦게 깼다).
 /// - 그 자리에서([`Planner::inline`]): 시험과 시뮬레이션. 맡긴 박자에 결과가 나와 박자 수가 늘 같다.
 ///
-/// 한 번에 하나만 맡는다: 결과를 받기 전에 다시 맡기면 거절한다. 한계는 실행 루프의 한계 그대로 주고, 맡길 때마다
-/// 거기에 곱할 빠르기를 준다 (시험 순서는 움직이기마다 빠르기가 다를 수 있다).
+/// 한 번에 하나만 맡는다: 결과를 받기 전에 다시 맡기면 거절한다. 한계와 거기에 곱할 빠르기는 맡길 때마다 준다
+/// (시험 순서는 움직이기마다 빠르기가 다르고, 조그는 사람 쪽 한계다).
 pub struct Planner {
     work: Work,
     /// 맡긴 계산의 결과를 아직 받지 않았다
@@ -147,12 +219,11 @@ pub struct Planner {
     stale: usize,
 }
 
-/// 계산 스레드에 맡기는 일: 시작, 목표, 한계에 곱할 빠르기
-type Job = (Vec<f64>, Vec<f64>, f64);
+/// 계산 스레드에 맡기는 일: 시작, 목표, 빠르기를 곱한 한계
+type Job = (Vec<f64>, Vec<f64>, MotionLimits);
 
 enum Work {
     Inline {
-        limits: MotionLimits,
         period: f64,
         done: Option<Result<Trajectory, String>>,
     },
@@ -164,13 +235,9 @@ enum Work {
 
 impl Planner {
     /// 맡긴 자리에서 바로 계산한다.
-    pub fn inline(limits: MotionLimits, period: f64) -> Self {
+    pub fn inline(period: f64) -> Self {
         Self {
-            work: Work::Inline {
-                limits,
-                period,
-                done: None,
-            },
+            work: Work::Inline { period, done: None },
             pending: false,
             stale: 0,
         }
@@ -178,15 +245,15 @@ impl Planner {
 
     /// 계산 스레드를 띄운다. 스레드는 실행 루프의 코어를 피하고, 이 값이 사라지면(맡길 줄이 닫히면) 끝난다. 실행
     /// 루프 스레드가 아닌 곳에서 부른다: 새 스레드는 부른 스레드의 실시간 설정(코어, 우선순위)을 물려받는다.
-    pub fn spawn(limits: MotionLimits, period: f64) -> Result<Self, String> {
+    pub fn spawn(period: f64) -> Result<Self, String> {
         let (requests, jobs) = mpsc::channel::<Job>();
         let (done, results) = mpsc::channel();
         thread::Builder::new()
             .name("planner".to_owned())
             .spawn(move || {
                 crate::system::avoid_loop_cpu();
-                for (start, goal, speed) in jobs {
-                    let planned = move_joints(&start, &goal, &limits.scaled(speed), period);
+                for (start, goal, limits) in jobs {
+                    let planned = move_joints(&start, &goal, &limits, period);
                     if done.send(planned).is_err() {
                         break;
                     }
@@ -200,23 +267,25 @@ impl Planner {
         })
     }
 
-    /// `start`에서 `goal`까지의 관절 이동([`move_joints`])을 맡긴다. `speed`는 한계(속도, 가속, 저크)에 곱하는
-    /// 몫이다 (0보다 크고 1 이하).
-    pub fn request(&mut self, start: &[f64], goal: &[f64], speed: f64) -> Result<(), String> {
+    /// `start`에서 `goal`까지의 관절 이동([`move_joints`])을 `limits`에 빠르기 몫 `share`를 곱한 한계로 맡긴다.
+    pub fn request(
+        &mut self,
+        start: &[f64],
+        goal: &[f64],
+        limits: &MotionLimits,
+        share: Share,
+    ) -> Result<(), String> {
         if self.pending {
             return Err("앞서 맡긴 계산의 결과를 아직 받지 않았다".to_owned());
         }
-        if !(speed.is_finite() && speed > 0.0 && speed <= 1.0) {
-            return Err(format!("빠르기는 0보다 크고 1 이하다: {speed}"));
-        }
+        share.check()?;
+        let limits = limits.scaled(share);
         match &mut self.work {
-            Work::Inline {
-                limits,
-                period,
-                done,
-            } => *done = Some(move_joints(start, goal, &limits.scaled(speed), *period)),
+            Work::Inline { period, done } => {
+                *done = Some(move_joints(start, goal, &limits, *period));
+            }
             Work::Thread { requests, .. } => requests
-                .send((start.to_vec(), goal.to_vec(), speed))
+                .send((start.to_vec(), goal.to_vec(), limits))
                 .map_err(|_| "계획 스레드가 멈췄다".to_owned())?,
         }
         self.pending = true;
@@ -546,22 +615,49 @@ mod tests {
     fn the_planner_thread_gives_the_same_trajectory() {
         let limits = MotionLimits::same(2, 1.0, 2.0, 10.0);
         let (start, goal) = ([0.0, 0.5], [1.0, 0.0]);
+        let full = Share::uniform(1.0);
         let expected = move_joints(&start, &goal, &limits, PERIOD).unwrap();
-        let mut inline = Planner::inline(limits.clone(), PERIOD);
+        let mut inline = Planner::inline(PERIOD);
         assert!(inline.poll().is_none(), "맡긴 것이 없다");
-        inline.request(&start, &goal, 1.0).unwrap();
+        inline.request(&start, &goal, &limits, full).unwrap();
         assert_eq!(inline.poll().unwrap().unwrap(), expected);
-        let half = move_joints(&start, &goal, &limits.scaled(0.5), PERIOD).unwrap();
-        inline.request(&start, &goal, 0.5).unwrap();
+        let half = move_joints(&start, &goal, &limits.scaled(Share::uniform(0.5)), PERIOD).unwrap();
+        inline
+            .request(&start, &goal, &limits, Share::uniform(0.5))
+            .unwrap();
         assert_eq!(inline.poll().unwrap().unwrap(), half);
         assert!(
             half.points.len() > expected.points.len() * 3 / 2,
             "반 빠르기는 오래 걸린다"
         );
         for wrong in [0.0, 1.5, f64::NAN] {
-            assert!(inline.request(&start, &goal, wrong).is_err(), "{wrong}");
+            let shares = [
+                Share::uniform(wrong),
+                Share {
+                    speed: 1.0,
+                    accel: wrong,
+                },
+            ];
+            for share in shares {
+                assert!(
+                    inline.request(&start, &goal, &limits, share).is_err(),
+                    "{share:?}"
+                );
+            }
         }
-        let mut planner = Planner::spawn(limits, PERIOD).unwrap();
+        // 가속 몫만 낮추면 같은 속도로 가되 가속과 저크가 준다
+        let gentle = Share {
+            speed: 1.0,
+            accel: 0.25,
+        };
+        let scaled = limits.scaled(gentle);
+        assert_eq!(scaled.velocity, limits.velocity);
+        assert_eq!(scaled.acceleration, vec![0.5, 0.5]);
+        assert_eq!(scaled.jerk, vec![2.5, 2.5]);
+        inline.request(&start, &goal, &limits, gentle).unwrap();
+        let slow_start = inline.poll().unwrap().unwrap();
+        assert!(slow_start.points.len() > expected.points.len());
+        let mut planner = Planner::spawn(PERIOD).unwrap();
         let wait = |planner: &mut Planner| {
             let started = std::time::Instant::now();
             loop {
@@ -576,15 +672,17 @@ mod tests {
             }
         };
         for _ in 0..2 {
-            planner.request(&start, &goal, 1.0).unwrap();
-            assert!(planner.request(&start, &goal, 1.0).is_err());
+            planner.request(&start, &goal, &limits, full).unwrap();
+            assert!(planner.request(&start, &goal, &limits, full).is_err());
             assert_eq!(wait(&mut planner).unwrap(), expected);
             assert!(planner.poll().is_none());
         }
-        planner.request(&start, &goal, 0.5).unwrap();
+        planner
+            .request(&start, &goal, &limits, Share::uniform(0.5))
+            .unwrap();
         assert_eq!(wait(&mut planner).unwrap(), half);
         // 맡을 수 없는 이동은 오류가 돌아온다
-        planner.request(&[0.0], &goal, 1.0).unwrap();
+        planner.request(&[0.0], &goal, &limits, full).unwrap();
         let error = wait(&mut planner).unwrap_err();
         assert!(error.contains("관절 수"), "{error}");
     }

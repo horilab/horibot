@@ -576,7 +576,11 @@ async fn run(args: Args) -> Result<(), Failure> {
         }
         Command::MoveJoint(to) => {
             let speed_percent = Some(args.speed.unwrap_or(DEFAULT_JOINT_SPEED));
-            let command = ToController::MoveJoint(MoveJoint { to, speed_percent });
+            let command = ToController::MoveJoint(MoveJoint {
+                to,
+                speed_percent,
+                accel_percent: None,
+            });
             with_control(&mut robot, async |robot: &mut Robot| {
                 run_motion(robot, command).await
             })

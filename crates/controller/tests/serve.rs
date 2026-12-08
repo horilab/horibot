@@ -349,6 +349,7 @@ fn the_service_runs_a_day_on_the_simulation() {
                     name: "home".to_owned(),
                 },
                 speed_percent: Some(50.0),
+                accel_percent: None,
             }))
             .await
             .unwrap();
@@ -379,6 +380,7 @@ fn the_service_runs_a_day_on_the_simulation() {
             .command(ToController::MoveJoint(MoveJoint {
                 to: Target::Joints { q_deg: flat },
                 speed_percent: Some(50.0),
+                accel_percent: None,
             }))
             .await
         {
@@ -399,6 +401,7 @@ fn the_service_runs_a_day_on_the_simulation() {
                 q_deg: slow.map(|q| q.unwrap()),
             },
             speed_percent: Some(5.0),
+            accel_percent: None,
         }))
         .await
         .unwrap();

@@ -388,9 +388,15 @@ export interface MoveJoint {
    */
   to: JointsTarget | PoseTarget | NamedTarget | OffsetTarget;
   /**
-   * 빠르기 [%]: 실행 루프의 속도·가속·저크 한계에 곱한다 (1 ~ 100). 없으면 100
+   * 빠르기 [%]: 관절마다 속도 한계에 곱하고, `accel_percent`가 없으면 가속·저크 한계에도 곱한다 (1 ~ 100). 없으면
+   * 100
    */
   speed_percent?: number | null;
+  /**
+   * 가속 몫 [%]: 관절마다 가속·저크 한계에 곱한다 (1 ~ 100). 없으면 빠르기와 같다. 든 채 나르는 이동이 속도는 두고
+   * 가속만 낮춘다 (UR movej의 가속, 0032)
+   */
+  accel_percent?: number | null;
 }
 /**
  * 관절 각
@@ -741,6 +747,10 @@ export interface JointPlan {
    * 빠르기 [%] (1 ~ 100). 없으면 100
    */
   speed_percent?: number | null;
+  /**
+   * 가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다
+   */
+  accel_percent?: number | null;
 }
 /**
  * 직선 이동
@@ -771,6 +781,10 @@ export interface WaypointsPlan {
    * 빠르기 [%] (1 ~ 100). 없으면 100
    */
   speed_percent?: number | null;
+  /**
+   * 가속 몫 [%] (1 ~ 100). 없으면 빠르기와 같다
+   */
+  accel_percent?: number | null;
 }
 /**
  * 계획 실행: 계획만 받기로 받은 계획을 줄에 세운다. 끝은 이동처럼 이벤트로 온다. 계획한 뒤 출발 자세(줄의 끝,
@@ -2176,4 +2190,4 @@ export interface CameraDrawn {
 }
 
 /** 이 타입을 뽑은 API 판 (crates/api의 API_VERSION) */
-export const API_VERSION = "0.21";
+export const API_VERSION = "0.22";

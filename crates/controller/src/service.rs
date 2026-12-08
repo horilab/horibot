@@ -43,7 +43,7 @@ use crate::gamepad::{Buzz, Gamepad, PadShared, PadState};
 use crate::installation::Installation;
 use crate::jog::{self, JogKit};
 use crate::motion::{Context, Worker};
-use crate::plan::{MotionLimits, Planner};
+use crate::plan::Planner;
 use crate::poses;
 use crate::record;
 use crate::recorder::{self, Ending, Entry, Records, RecordsEnd, Segment, Tick};
@@ -340,7 +340,7 @@ impl Service {
         let worker = Worker::spawn(context)?;
         let mut kit = JogKit::from_settings(&settings, model, HOME_SPEED)?;
         kit.home = jog_home(kit.home, &installation);
-        let planner = Planner::spawn(MotionLimits::from_settings(&settings.run_loop, 6), period_s)?;
+        let planner = Planner::spawn(period_s)?;
         let parts = Parts {
             settings,
             installation,

@@ -32,7 +32,7 @@ use crate::check::Console;
 use crate::collision::{Model, WINDOW_MM};
 use crate::gamepad::{Buzz, PadState, button, button_names};
 use crate::kinematics::{Kinematics, Mat3, wrap};
-use crate::plan::Planner;
+use crate::plan::{MotionLimits, Planner, Share};
 use crate::runloop::{Grip, Mode, RunLoop};
 use crate::settings::JogSettings;
 
@@ -688,7 +688,7 @@ pub fn assess(
     model: &Model,
     q: &[f64; 6],
     qd: &[f64; 6],
-    acceleration: f64,
+    acceleration: &[f64; 6],
     window: f32,
     seq: u64,
 ) -> Watch {
@@ -752,7 +752,7 @@ pub fn assess(
     watch.approaching = closing.is_some();
     if nearest > margin || watch.approaching {
         let path: [f64; 6] = std::array::from_fn(|k| {
-            qd[k] * REACTION_S + qd[k] * qd[k].abs() / (2.0 * acceleration)
+            qd[k] * REACTION_S + qd[k] * qd[k].abs() / (2.0 * acceleration[k])
         });
         for i in 1..=STOP_SAMPLES {
             let share = i as f64 / STOP_SAMPLES as f64;
@@ -814,7 +814,7 @@ type Mailbox = Arc<Mutex<Option<(u64, [f64; 6], [f64; 6], f32)>>>;
 enum GuardWork {
     Inline {
         model: Box<Model>,
-        acceleration: f64,
+        acceleration: [f64; 6],
     },
     Thread {
         mailbox: Mailbox,
@@ -828,8 +828,9 @@ enum GuardWork {
 const GUARD_IDLE: Duration = Duration::from_millis(5);
 
 impl Guard {
-    /// 맡긴 자리에서 바로 계산한다 (시험과 시뮬레이션: 박자마다 같은 답).
-    pub fn inline(model: Model, acceleration: f64) -> Self {
+    /// 맡긴 자리에서 바로 계산한다 (시험과 시뮬레이션: 박자마다 같은 답). `acceleration`은 관절마다 조그의 가속
+    /// 한계 [rad/s²]다 (멈추는 길을 어림한다).
+    pub fn inline(model: Model, acceleration: [f64; 6]) -> Self {
         Self::with(GuardWork::Inline {
             model: Box::new(model),
             acceleration,
@@ -838,7 +839,7 @@ impl Guard {
 
     /// 계산 스레드를 띄운다. 실행 루프 스레드가 아닌 곳에서 부른다 (새 스레드는 부른 스레드의 실시간 설정을
     /// 물려받는다). 이 값이 사라지면 스레드도 끝난다.
-    pub fn spawn(model: Model, acceleration: f64) -> Result<Self, String> {
+    pub fn spawn(model: Model, acceleration: [f64; 6]) -> Result<Self, String> {
         let mailbox: Mailbox = Arc::new(Mutex::new(None));
         let watched = Arc::new(Mutex::new(None));
         let (paths, path_jobs) = mpsc::channel::<(u64, Vec<[f64; 6]>)>();
@@ -862,7 +863,7 @@ impl Guard {
                     let job = inbox.lock().ok().and_then(|mut slot| slot.take());
                     match job {
                         Some((seq, q, qd, window)) => {
-                            let watch = assess(&model, &q, &qd, acceleration, window, seq);
+                            let watch = assess(&model, &q, &qd, &acceleration, window, seq);
                             if let Ok(mut slot) = outbox.lock() {
                                 *slot = Some(watch);
                             }
@@ -898,7 +899,7 @@ impl Guard {
             GuardWork::Inline {
                 model,
                 acceleration,
-            } => self.latest = Some(assess(model, q, qd, *acceleration, window, self.seq)),
+            } => self.latest = Some(assess(model, q, qd, acceleration, window, self.seq)),
             GuardWork::Thread { mailbox, .. } => {
                 if let Ok(mut slot) = mailbox.try_lock() {
                     *slot = Some((self.seq, *q, *qd, window));
@@ -978,8 +979,10 @@ pub struct JogKit {
     pub home: [f64; 6],
     /// 선반에 앉았다고 보는 폭 [rad] (로봇 설정의 rest_contact.within_deg)
     pub seat_within: f64,
-    /// 홈 자세로 갈 빠르기 (실행 루프의 한계에 곱한다. 순서의 speed_percent)
+    /// 홈 자세로 갈 빠르기 (관절마다 사람 쪽 한계에 곱한다. 순서의 speed_percent)
     pub home_speed: f64,
+    /// 정밀 조그의 걸음과 홈 자세로 가기의 이동 한계: 사람 쪽 한계다 (0032의 관절마다 이동 한계 5)
+    pub limits: MotionLimits,
     pub guard: Guard,
 }
 
@@ -998,6 +1001,8 @@ impl JogKit {
                 .copied()
                 .ok_or_else(|| format!("조그에는 로봇 설정의 자세 {name}이 있어야 한다"))
         };
+        let limits = MotionLimits::arm(settings, true)?;
+        let acceleration = std::array::from_fn(|k| limits.acceleration[k]);
         Ok(Self {
             settings: settings.jog,
             kinematics: settings.kinematics.clone(),
@@ -1006,7 +1011,8 @@ impl JogKit {
             home: pose("home")?,
             seat_within: SEAT_WITHIN_DEG.to_radians(),
             home_speed,
-            guard: Guard::spawn(model, settings.run_loop.max_acceleration)?,
+            limits,
+            guard: Guard::spawn(model, acceleration)?,
         })
     }
 }
@@ -1359,7 +1365,12 @@ impl JogSession {
                     Some(Err(why)) => {
                         self.refuse_step(console, &format!("그 걸음은 막혀 있다: {why}"));
                     }
-                    Some(Ok(_)) => match planner.request(run.targets(), &goal, STEP_SPEED) {
+                    Some(Ok(_)) => match planner.request(
+                        run.targets(),
+                        &goal,
+                        &kit.limits,
+                        Share::uniform(STEP_SPEED),
+                    ) {
                         Ok(()) => self.doing = Doing::PlanningStep { goal },
                         Err(e) => {
                             self.refuse_step(console, &format!("걸음의 궤적을 맡기지 못했다: {e}"));
@@ -1622,7 +1633,8 @@ impl JogSession {
         waypoints: Vec<[f64; 6]>,
         index: usize,
     ) {
-        match planner.request(run.targets(), &waypoints[index], kit.home_speed) {
+        let share = Share::uniform(kit.home_speed);
+        match planner.request(run.targets(), &waypoints[index], &kit.limits, share) {
             Ok(()) => self.doing = Doing::PlanningHome { waypoints, index },
             Err(e) => {
                 self.buzz(console, Buzz::Refuse);

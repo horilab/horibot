@@ -140,9 +140,13 @@ pub struct GripperSettings {
 }
 
 /// 실행 루프의 기준값 (docs/decisions/0032-run-loop.md). 재기 전의 값은 로봇 설정에 시험값이라고 적는다.
+///
+/// 관절의 속도·가속·저크 한계, 빠를 때의 앞당김, 따라가기 기준은 관절마다 다르게 줄 수 있고(`[joints.<이름>]`,
+/// [`JointLimits`]), 여기 값은 적지 않은 관절의 값이자 사람 쪽(조그, 수동 모드)의 상한이다 ([`LoopSettings::human`],
+/// 0032의 관절마다 이동 한계).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopSettings {
-    /// 관절 속도 한계 [rad/s]
+    /// 관절 속도 한계 [rad/s]. 관절마다 다르게 줄 수 있다 ([`JointLimits`])
     pub max_speed: f64,
     /// 궤적의 첫 점이 지금 목표에서 이만큼까지 떨어져도 받는다 [rad]
     pub start_tolerance: f64,
@@ -159,17 +163,25 @@ pub struct LoopSettings {
     /// 출발 밀어 주기 [rad/s]: 움직이기 시작한 관절이 목표를 따라오지 못하면 보정을 그쪽으로 움직여 섰을 때의
     /// 보정까지 이 빠르기로 옮기고(아직 모르면 밀지 않는다), 관절이 움직이면 멈춘다. 0이면 끈다 (0032, 0042)
     pub sag_breakaway: f64,
-    /// 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다. 0이면 끈다 (0032, 0042)
+    /// 목표 앞당김 [s]: 궤적을 재생하는 동안 서보 목표를 궤적에서 이 시간 뒤의 자리로 쓴다 (0032, 0042). 관절의 목표
+    /// 속도가 [`LoopSettings::lead_slow_speed`] 이하일 때의 값이다 ([`Lead`]). 이것과 빠를 때의 값이 다 0이면 끈다
     pub lead: f64,
-    /// 관절의 가속 한계 [rad/s²] (관절 이동, 조그, 직선 이동, 정지)
+    /// 목표 앞당김 [s]: 관절의 목표 속도가 그 관절의 속도 한계일 때 (관절마다 다르게 줄 수 있다). 적지 않으면
+    /// [`LoopSettings::lead`]다 (0032의 관절마다 이동 한계 3)
+    pub lead_fast: f64,
+    /// 목표 앞당김이 [`LoopSettings::lead`]인 가장 큰 목표 속도 [rad/s]: 그 위로 그 관절의 속도 한계까지는 빠를 때의
+    /// 값과 곧게 잇는다. 앞당김이 빠르기와 상관없으면 없다
+    pub lead_slow_speed: Option<f64>,
+    /// 관절의 가속 한계 [rad/s²] (관절 이동, 조그, 직선 이동, 정지). 관절마다 다르게 줄 수 있다 ([`JointLimits`])
     pub max_acceleration: f64,
-    /// 관절의 저크 한계 [rad/s³] (관절 이동, 조그, 직선 이동, 정지)
+    /// 관절의 저크 한계 [rad/s³] (관절 이동, 조그, 직선 이동). 관절마다 다르게 줄 수 있다
     pub max_jerk: f64,
     /// 직교 조그와 직선 이동의 손끝 속도 한계 [m/s]
     pub max_tool_speed: f64,
     /// 직교 조그와 직선 이동의 손끝 회전 한계 [rad/s]
     pub max_tool_rotation: f64,
-    /// 관절이 쓴 목표에서 이만큼 넘게 벗어난 채 [`LoopSettings::following_time`]이 지나면 막힌 것으로 본다 [rad]
+    /// 관절이 쓴 목표에서 이만큼 넘게 벗어난 채 [`LoopSettings::following_time`]이 지나면 막힌 것으로 본다 [rad].
+    /// 관절마다 다르게 줄 수 있다
     pub following_error: f64,
     /// [s]
     pub following_time: f64,
@@ -201,8 +213,136 @@ pub struct Joint {
     pub calibration: Option<Calibration>,
     /// 토크 한도 [0.1 %] (RAM 48). 없으면 관절 층의 상한을 쓴다 (0027, 0032)
     pub torque_limit: Option<i32>,
+    /// 이 관절에 적은 이동 한계 (0032의 관절마다 이동 한계). 적지 않은 값은 실행 루프의 값이다
+    pub limits: JointLimits,
     /// 서보에 구울 EEPROM 값 (값 적용의 목표, 주소 순). ID와 통신 속도는 빠진다
     pub eeprom: Vec<(Register, i32)>,
+}
+
+/// 관절 하나에 적은 이동 한계 (docs/decisions/0032-run-loop.md의 관절마다 이동 한계): `[joints.<이름>]`에 적은 값만
+/// 있고, 없는 값은 실행 루프의 값([`LoopSettings`])이다. 실행 루프, 계획, 서보 안 상한은 둘을 합친 값
+/// ([`LoopSettings::motion`])을 쓴다.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct JointLimits {
+    /// 속도 [rad/s]
+    pub max_speed: Option<f64>,
+    /// 가속 [rad/s²]
+    pub max_acceleration: Option<f64>,
+    /// 저크 [rad/s³]
+    pub max_jerk: Option<f64>,
+    /// 목표 속도가 이 관절의 속도 한계일 때의 목표 앞당김 [s]
+    pub lead_fast: Option<f64>,
+    /// 따라가기 기준 [rad]
+    pub following_error: Option<f64>,
+}
+
+impl JointLimits {
+    /// 적은 값이 하나라도 있다.
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
+/// 관절 하나의 이동 한계: 관절에 적은 값과 실행 루프의 값을 합친 것 ([`LoopSettings::motion`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointMotion {
+    /// 속도 [rad/s]
+    pub speed: f64,
+    /// 가속 [rad/s²]
+    pub acceleration: f64,
+    /// 저크 [rad/s³]
+    pub jerk: f64,
+    pub lead: Lead,
+    /// 따라가기 기준 [rad]
+    pub following_error: f64,
+}
+
+/// 정지의 가속이 붙는 시간 [s] ([`JointMotion::stop_jerk`]).
+pub const STOP_JERK_S: f64 = 0.2;
+
+impl JointMotion {
+    /// 정지와 멈춤의 저크 [rad/s³]: 저크 한계와 가속 ÷ [`STOP_JERK_S`] 가운데 큰 것. 이동의 저크를 낮춰도 정지는 가속이
+    /// 0.2초에 붙어 30°/s에서 0.7초쯤에 선다 (0032의 관절마다 이동 한계 2). 정지는 가속 한계 그대로 감속한다.
+    pub fn stop_jerk(&self) -> f64 {
+        self.jerk.max(self.acceleration / STOP_JERK_S)
+    }
+}
+
+/// 목표 앞당김 (0032의 관절마다 이동 한계 3): 관절의 지금 목표 속도에 따라 고른다. 서보가 늦게 따라오는 시간이
+/// 빠를수록 길어서다 (2026-12-07 기록: 15°/s 아래 0.05 ~ 0.16 s, 2026-11-29 30°/s 0.17 ~ 0.24 s).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lead {
+    /// 목표 속도가 `slow_speed` 이하일 때 [s]
+    pub slow: f64,
+    /// 목표 속도가 `top_speed` 이상일 때 [s]
+    pub fast: f64,
+    /// [rad/s]
+    pub slow_speed: f64,
+    /// 그 관절의 속도 한계 [rad/s]
+    pub top_speed: f64,
+}
+
+impl Lead {
+    /// 빠르기와 상관없이 늘 이 시간 [s] (시험 값 `lead_s`).
+    pub fn constant(seconds: f64) -> Self {
+        Self {
+            slow: seconds,
+            fast: seconds,
+            slow_speed: 0.0,
+            top_speed: 0.0,
+        }
+    }
+
+    /// 목표 속도 `speed` [rad/s]에서의 앞당김 [s]: `slow_speed`와 `top_speed` 사이는 곧게 잇는다.
+    pub fn at(&self, speed: f64) -> f64 {
+        let speed = speed.abs();
+        if self.fast == self.slow || speed <= self.slow_speed || self.top_speed <= self.slow_speed {
+            self.slow
+        } else if speed >= self.top_speed {
+            self.fast
+        } else {
+            self.slow
+                + (self.fast - self.slow) * (speed - self.slow_speed)
+                    / (self.top_speed - self.slow_speed)
+        }
+    }
+
+    /// 빠르기와 상관없는가.
+    pub fn is_constant(&self) -> bool {
+        self.fast == self.slow
+    }
+}
+
+impl LoopSettings {
+    /// 관절 하나의 이동 한계: 관절에 적은 값, 없으면 이 값 (0032의 관절마다 이동 한계).
+    pub fn motion(&self, limits: &JointLimits) -> JointMotion {
+        let speed = limits.max_speed.unwrap_or(self.max_speed);
+        JointMotion {
+            speed,
+            acceleration: limits.max_acceleration.unwrap_or(self.max_acceleration),
+            jerk: limits.max_jerk.unwrap_or(self.max_jerk),
+            lead: Lead {
+                slow: self.lead,
+                fast: limits.lead_fast.unwrap_or(self.lead_fast),
+                slow_speed: self.lead_slow_speed.unwrap_or(0.0),
+                top_speed: speed,
+            },
+            following_error: limits.following_error.unwrap_or(self.following_error),
+        }
+    }
+
+    /// 사람 쪽(조그, 펜던트의 수동 모드)의 이동 한계: 속도·가속·저크가 관절 한계와 이 값 가운데 작은 것이다. 사람이
+    /// 곁에 있는 조작은 관절마다 올린 한계로 빨라지지 않는다 (0032의 관절마다 이동 한계 5). 앞당김과 따라가기 기준은
+    /// 관절의 것 그대로다.
+    pub fn human(&self, limits: &JointLimits) -> JointMotion {
+        let joint = self.motion(limits);
+        JointMotion {
+            speed: joint.speed.min(self.max_speed),
+            acceleration: joint.acceleration.min(self.max_acceleration),
+            jerk: joint.jerk.min(self.max_jerk),
+            ..joint
+        }
+    }
 }
 
 /// 서보 값과 관절 각 사이의 변환. 실물 백엔드 안에서만 쓴다 (0009).
@@ -455,6 +595,9 @@ impl Settings {
                 }
             },
         };
+        if let Some(run_loop) = &run_loop {
+            problems.extend(check_leads(run_loop, &joints));
+        }
         let poses = check_poses(&file.poses, &joints).unwrap_or_else(|found| {
             problems.extend(found);
             BTreeMap::new()
@@ -615,10 +758,15 @@ impl Settings {
         } else {
             "꺼짐".to_owned()
         };
-        let lead = if r.lead > 0.0 {
-            format!("{} s", r.lead)
-        } else {
-            "꺼짐".to_owned()
+        let lead = match r.lead_slow_speed {
+            Some(slow) if r.lead_fast != r.lead => format!(
+                "{} s ({}/s 아래) ~ {} s (관절의 속도 한계에서)",
+                r.lead,
+                deg(slow),
+                r.lead_fast
+            ),
+            _ if r.lead > 0.0 => format!("{} s", r.lead),
+            _ => "꺼짐".to_owned(),
         };
         lines.push(format!(
             "실행 루프: 속도 한계 {}/s, 가속 한계 {}/s², 저크 한계 {}/s³, 온도 알림 {}°C와 쉬기 {}°C, 전압 알림 {} V, 처짐 보정 {sag}, 목표 앞당김 {lead}",
@@ -647,8 +795,21 @@ impl Settings {
             let torque = joint.torque_limit.map_or_else(String::new, |limit| {
                 format!("  토크 한도 {}%", f64::from(limit) / 10.0)
             });
+            let motion = self.run_loop.motion(&joint.limits);
+            let limits = if joint.limits.any() {
+                format!(
+                    "  이동 한계 {}/s·{}/s²·{}/s³, 빠를 때 앞당김 {} s, 따라가기 {}",
+                    deg(motion.speed),
+                    deg(motion.acceleration),
+                    deg(motion.jerk),
+                    motion.lead.fast,
+                    deg(motion.following_error)
+                )
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "{}  ID {}  {}  소프트 한계 {}~{}  영점 핀 {}  {calibration}{torque}",
+                "{}  ID {}  {}  소프트 한계 {}~{}  영점 핀 {}  {calibration}{torque}{limits}",
                 joint.name,
                 joint.id,
                 joint.model,
@@ -864,6 +1025,38 @@ impl CollisionFile {
     }
 }
 
+/// 빠르기에 따라 바뀌는 앞당김 (0032의 관절마다 이동 한계 3): 어느 관절이든 빠를 때의 값이 `lead_s`와 다르면
+/// `run_loop.lead_slow_deg_s`가 있어야 하고, 그 관절의 속도 한계가 그보다 커야 한다 (아니면 빠를 때의 값을 쓰지
+/// 않는다).
+fn check_leads(run_loop: &LoopSettings, joints: &[Joint]) -> Vec<String> {
+    let varying: Vec<(&str, JointMotion)> = joints
+        .iter()
+        .map(|joint| (joint.name, run_loop.motion(&joint.limits)))
+        .filter(|(_, motion)| !motion.lead.is_constant())
+        .collect();
+    let Some(slow) = run_loop.lead_slow_speed else {
+        if varying.is_empty() {
+            return Vec::new();
+        }
+        let names: Vec<&str> = varying.iter().map(|(name, _)| *name).collect();
+        return vec![format!(
+            "{}: 빠를 때의 앞당김(lead_fast_s)이 lead_s와 다르면 run_loop.lead_slow_deg_s(그 아래는 lead_s)를 적는다",
+            names.join(", ")
+        )];
+    };
+    varying
+        .iter()
+        .filter(|(_, motion)| motion.speed <= slow)
+        .map(|(name, motion)| {
+            format!(
+                "{name}: 속도 한계 {}/s가 run_loop.lead_slow_deg_s {}/s보다 커야 빠를 때의 앞당김을 쓴다",
+                deg(motion.speed),
+                deg(slow)
+            )
+        })
+        .collect()
+}
+
 /// 이름 붙은 자세를 검사한다: 키는 `<이름>_deg`이고, 로봇 설정에 있는 관절의 각은 그 관절의 소프트 한계 안이다.
 fn check_poses(
     file: &BTreeMap<String, [f64; 6]>,
@@ -934,6 +1127,10 @@ struct LoopFile {
     sag_max_deg: f64,
     sag_breakaway_deg_s: f64,
     lead_s: f64,
+    /// 목표 속도가 관절의 속도 한계일 때의 앞당김 (0032의 관절마다 이동 한계 3). 적지 않으면 `lead_s`
+    lead_fast_s: Option<f64>,
+    /// 앞당김이 `lead_s`인 가장 큰 목표 속도. 앞당김이 빠르기에 따라 바뀌면 적는다
+    lead_slow_deg_s: Option<f64>,
     max_acceleration_deg_s2: f64,
     max_jerk_deg_s3: f64,
     max_tool_speed_mm_s: f64,
@@ -989,6 +1186,16 @@ impl LoopFile {
                 self.lead_s
             ));
         }
+        if let Some(fast) = self.lead_fast_s
+            && !(0.0..=MAX_LEAD_S).contains(&fast)
+        {
+            problems.push(format!("run_loop.lead_fast_s는 0 ~ {MAX_LEAD_S}다: {fast}"));
+        }
+        if let Some(slow) = self.lead_slow_deg_s
+            && !(slow.is_finite() && slow > 0.0)
+        {
+            problems.push(format!("run_loop.lead_slow_deg_s는 0보다 크다: {slow}"));
+        }
         if !(0.0..=MAX_SAG_BREAKAWAY_DEG_S).contains(&self.sag_breakaway_deg_s) {
             problems.push(format!(
                 "run_loop.sag_breakaway_deg_s는 0 ~ {MAX_SAG_BREAKAWAY_DEG_S}다: {}",
@@ -1014,6 +1221,8 @@ impl LoopFile {
             sag_max: self.sag_max_deg.to_radians(),
             sag_breakaway: self.sag_breakaway_deg_s.to_radians(),
             lead: self.lead_s,
+            lead_fast: self.lead_fast_s.unwrap_or(self.lead_s),
+            lead_slow_speed: self.lead_slow_deg_s.map(f64::to_radians),
             max_acceleration: self.max_acceleration_deg_s2.to_radians(),
             max_jerk: self.max_jerk_deg_s3.to_radians(),
             max_tool_speed: self.max_tool_speed_mm_s * 1e-3,
@@ -1077,6 +1286,11 @@ impl GripperFile {
             direction: self.direction,
             position_offset: self.position_offset,
             torque_limit_percent: Some(self.force_percent),
+            max_speed_deg_s: None,
+            max_acceleration_deg_s2: None,
+            max_jerk_deg_s3: None,
+            lead_fast_s: None,
+            following_error_deg: None,
             registers: self.registers.clone(),
         };
         let rule = format!("{}~{} 가운데 하나", GRIPPER_IDS.start(), GRIPPER_IDS.end());
@@ -1125,11 +1339,54 @@ struct JointFile {
     direction: Option<i8>,
     position_offset: Option<i32>,
     torque_limit_percent: Option<f64>,
+    /// 이 관절의 이동 한계 (0032의 관절마다 이동 한계). 적지 않으면 `[run_loop]`의 값
+    max_speed_deg_s: Option<f64>,
+    max_acceleration_deg_s2: Option<f64>,
+    max_jerk_deg_s3: Option<f64>,
+    lead_fast_s: Option<f64>,
+    following_error_deg: Option<f64>,
     #[serde(default)]
     registers: BTreeMap<String, i64>,
 }
 
 impl JointFile {
+    /// 적은 이동 한계를 검사한다 (0보다 큰 수, 앞당김은 0 ~ [`MAX_LEAD_S`]).
+    fn check_limits(&self, name: &str, problems: &mut Vec<String>) -> JointLimits {
+        let mut positive = |key: &str, value: Option<f64>, radians: bool| {
+            value.and_then(|v| {
+                if v.is_finite() && v > 0.0 {
+                    Some(if radians { v.to_radians() } else { v })
+                } else {
+                    problems.push(format!("{name}: {key}는 0보다 크다: {v}"));
+                    None
+                }
+            })
+        };
+        let max_speed = positive("max_speed_deg_s", self.max_speed_deg_s, true);
+        let max_acceleration = positive(
+            "max_acceleration_deg_s2",
+            self.max_acceleration_deg_s2,
+            true,
+        );
+        let max_jerk = positive("max_jerk_deg_s3", self.max_jerk_deg_s3, true);
+        let following_error = positive("following_error_deg", self.following_error_deg, true);
+        let lead_fast = self.lead_fast_s.and_then(|v| {
+            if (0.0..=MAX_LEAD_S).contains(&v) {
+                Some(v)
+            } else {
+                problems.push(format!("{name}: lead_fast_s는 0 ~ {MAX_LEAD_S}다: {v}"));
+                None
+            }
+        });
+        JointLimits {
+            max_speed,
+            max_acceleration,
+            max_jerk,
+            lead_fast,
+            following_error,
+        }
+    }
+
     fn check(
         &self,
         name: &str,
@@ -1273,6 +1530,8 @@ impl JointFile {
             }
         };
 
+        let limits = self.check_limits(name, &mut problems);
+
         let joint_values = check_registers(&format!("joints.{name}.registers"), &self.registers)
             .unwrap_or_else(|found| {
                 problems.extend(found);
@@ -1309,6 +1568,7 @@ impl JointFile {
             pin,
             calibration,
             torque_limit,
+            limits,
             eeprom,
         })
     }
@@ -1731,6 +1991,95 @@ mod tests {
         assert!(settings.summary().contains("토크 한도 45%"));
         let message = error(&j3_with("torque_limit_percent = 120"));
         assert!(message.contains("100 이하다: 120"), "{message}");
+    }
+
+    #[test]
+    fn joint_limits_take_the_place_of_the_run_loop_values() {
+        // 적지 않으면 실행 루프의 값이다
+        let settings = Settings::parse(J3).unwrap();
+        let (r, j3) = (settings.run_loop, settings.joint("j3").unwrap());
+        assert!(!j3.limits.any());
+        let base = r.motion(&j3.limits);
+        assert_eq!(
+            (
+                base.speed,
+                base.acceleration,
+                base.jerk,
+                base.following_error
+            ),
+            (
+                r.max_speed,
+                r.max_acceleration,
+                r.max_jerk,
+                r.following_error
+            )
+        );
+        assert!(base.lead.is_constant() && r.human(&j3.limits) == base);
+        // 관절에 적은 값이 그 관절의 값이고, 사람 쪽은 실행 루프의 값을 넘지 않는다
+        let leads = J3.replace(
+            "lead_s = 0",
+            "lead_s = 0.1\nlead_fast_s = 0.2\nlead_slow_deg_s = 15",
+        );
+        let settings = Settings::parse(&format!(
+            "{leads}max_speed_deg_s = 45\nmax_acceleration_deg_s2 = 90\nmax_jerk_deg_s3 = 450\n\
+             lead_fast_s = 0.25\nfollowing_error_deg = 5\n"
+        ))
+        .unwrap();
+        let (r, j3) = (settings.run_loop, settings.joint("j3").unwrap());
+        let motion = r.motion(&j3.limits);
+        assert!(close(motion.speed, 45f64.to_radians()));
+        assert!(close(motion.acceleration, 90f64.to_radians()));
+        assert!(close(motion.jerk, 450f64.to_radians()));
+        assert!(close(motion.following_error, 5f64.to_radians()));
+        // 앞당김: 15°/s 아래 0.1 s, 그 관절의 속도 한계 45°/s에서 0.25 s, 그 사이는 곧게
+        assert_eq!(motion.lead.at(10f64.to_radians()), 0.1);
+        assert!(close(motion.lead.at(30f64.to_radians()), 0.175));
+        assert_eq!(motion.lead.at(-50f64.to_radians()), 0.25);
+        let human = r.human(&j3.limits);
+        assert!(close(human.speed, 30f64.to_radians()));
+        assert!(close(human.acceleration, 60f64.to_radians()));
+        assert!(close(human.jerk, 300f64.to_radians()));
+        assert_eq!(human.lead, motion.lead);
+        // 정지는 이동의 저크를 낮춰도 가속이 0.2초에 붙는다
+        let soft = JointMotion {
+            jerk: motion.acceleration / 0.34,
+            ..motion
+        };
+        assert!(close(soft.stop_jerk(), motion.acceleration / 0.2));
+        assert!(close(motion.stop_jerk(), motion.jerk));
+        let summary = settings.summary();
+        assert!(
+            summary.contains("이동 한계 45°/s·90°/s²·450°/s³"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("목표 앞당김 0.1 s (15°/s 아래) ~ 0.2 s"),
+            "{summary}"
+        );
+        // 틀린 값
+        let message = error(&j3_with("max_speed_deg_s = 0\nlead_fast_s = 0.5"));
+        assert!(
+            message.contains("j3: max_speed_deg_s는 0보다 크다: 0"),
+            "{message}"
+        );
+        assert!(
+            message.contains("j3: lead_fast_s는 0 ~ 0.3다: 0.5"),
+            "{message}"
+        );
+        // 빠를 때의 앞당김을 쓰면 그 아래의 빠르기를 적고, 관절의 속도 한계가 그보다 크다
+        let message = error(&j3_with("lead_fast_s = 0.2"));
+        assert!(
+            message.contains("j3: 빠를 때의 앞당김(lead_fast_s)이 lead_s와 다르면"),
+            "{message}"
+        );
+        let message = error(&J3.replace(
+            "lead_s = 0",
+            "lead_s = 0\nlead_fast_s = 0.2\nlead_slow_deg_s = 40",
+        ));
+        assert!(
+            message.contains("j3: 속도 한계 30°/s가 run_loop.lead_slow_deg_s 40°/s보다 커야"),
+            "{message}"
+        );
     }
 
     #[test]

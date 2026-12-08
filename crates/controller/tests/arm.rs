@@ -84,6 +84,7 @@ fn the_wake_and_rest_routes_fit_each_pose() {
                 id: 1,
                 start,
                 routes,
+                human: false,
             },
         )
         .unwrap_or_else(|e| panic!("{:?}에서 막혔다: {e:?}", start.map(f64::to_degrees)));
@@ -139,6 +140,7 @@ fn the_rest_route_goes_through_the_jenga_ready_pose() {
                 id: 1,
                 start,
                 routes,
+                human: false,
             },
         )
         .unwrap_or_else(|e| panic!("{:?}에서 막혔다: {e:?}", start.map(f64::to_degrees)));
@@ -165,6 +167,7 @@ fn the_rest_route_goes_through_the_jenga_ready_pose() {
                 id: 1,
                 start: shelf,
                 routes: routes(shelf),
+                human: false,
             },
         )
         .is_err(),
@@ -345,6 +348,7 @@ fn the_arm_wakes_moves_and_rests_on_the_simulation() {
                 name: "home".to_owned(),
             },
             speed_percent: Some(50.0),
+            accel_percent: None,
         }),
     );
     sim.until(3000, "직선 이동과 관절 이동", |sim| {
@@ -407,6 +411,8 @@ fn a_person_jogs_a_hot_stopped_arm_out_and_sends_it_to_rest() {
         .collect();
     fakes.push(fake(&settings.gripper.as_ref().unwrap().joint, 0.0));
     let context = Context::from_settings(&settings, Some(model(&settings)), DT).unwrap();
+    let limits = MotionLimits::arm(&settings, true).unwrap();
+    let acceleration = std::array::from_fn(|k| limits.acceleration[k]);
     let kit = JogKit {
         settings: settings.jog,
         kinematics: settings.kinematics.clone(),
@@ -415,9 +421,10 @@ fn a_person_jogs_a_hot_stopped_arm_out_and_sends_it_to_rest() {
         home,
         seat_within: 5f64.to_radians(),
         home_speed: 0.5,
-        guard: Guard::inline(model(&settings), settings.run_loop.max_acceleration),
+        limits,
+        guard: Guard::inline(model(&settings), acceleration),
     };
-    let planner = Planner::inline(MotionLimits::from_settings(&settings.run_loop, 6), DT);
+    let planner = Planner::inline(DT);
     let parts = Parts {
         installation: Installation::load(&data().join("installation.toml")).unwrap(),
         worker: Worker::inline(context),
