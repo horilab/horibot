@@ -141,6 +141,10 @@ pub enum ToRobot {
     /// 같은 장면 검사로 본다. 움직이지 않고 장면도 바꾸지 않는다. 조종권 없이 묻는다. 첫 막힘에서 멈춘다 (0050의 4)
     #[schemars(title = "ChainMsg")]
     Chain(ChainQuery),
+    /// IK 물음 (request): 끝점 자세의 해를 기준 자세에 가까운 차례로 답한다. 관절 한계만 보고 장면은 보지 않는다.
+    /// 움직이지 않고 조종권 없이 묻는다 (UR의 `get_inverse_kin`, 0055)
+    #[schemars(title = "IkMsg")]
+    Ik(IkQuery),
     /// 그리퍼 (request)
     #[schemars(title = "GripperMsg")]
     Gripper(GripperCommand),
@@ -268,13 +272,19 @@ pub enum MoveTarget {
         /// 관절 각 [°], J1 ~ J6
         q_deg: [f64; 6],
     },
-    /// 끝점 자세 (셀 좌표계): 앞 자세에 가장 가까운 IK 해로 간다
+    /// 끝점 자세 (셀 좌표계): `near_deg`에 가장 가까운 IK 해로 가고, 없으면 앞 자세(줄의 앞 명령이 끝나는 자세, 줄이
+    /// 비었으면 지금 자세)에 가장 가까운 해다. 로봇 모듈은 팔 꼴을 스스로 바꾸지 않는다: 그 해의 길이 막히면 까닭과
+    /// 함께 거절하고, 다른 꼴로 다시 묻는 것은 응용이 한다 (UR의 `qnear`, 0055)
     #[schemars(title = "PoseGoal")]
     Pose {
         /// 자리 [mm]
         xyz_mm: [f64; 3],
         /// 방향: 단위 사원수 (x, y, z, w)
         quat_xyzw: [f64; 4],
+        /// 기준 자세 [°], J1 ~ J6: 이 관절 각에 가장 가까운 해를 쓴다. 직선 이동은 받지 않는다 (출발한 꼴을 지키며
+        /// 푼다)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        near_deg: Option<[f64; 6]>,
     },
     /// 이름 붙은 자세: 공통 자세(`rest`, `rest_above`, `home`, 설치 설정에 있으면 `ready`)나 응용 자세(`<응용>/<자세>`)
     #[schemars(title = "NamedGoal")]
@@ -346,6 +356,30 @@ pub struct PathQuery {
     pub fingers_mm: Option<f64>,
 }
 
+/// IK 물음: 끝점 자세(셀 좌표계)의 관절 각 해.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IkQuery {
+    /// 자리 [mm]
+    pub xyz_mm: [f64; 3],
+    /// 방향: 단위 사원수 (x, y, z, w)
+    pub quat_xyzw: [f64; 4],
+    /// 기준 자세 [°]. 없으면 지금 자세 (줄에 선 이동이 있으면 그 끝 자세)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_deg: Option<[f64; 6]>,
+    /// 관절 한계 안의 해를 모두 답한다. 거짓이면 가장 가까운 해 하나다 (UR과 같다)
+    pub all: bool,
+}
+
+/// IK 물음의 답.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IkAnswer {
+    /// 관절 한계 안의 해 [°]: 기준 자세에 가까운 차례 (관절마다 각 차의 제곱 합). 첫 해가 이동이 쓰는 해다. 닿지
+    /// 않으면 빈 목록
+    pub solutions_deg: Vec<[f64; 6]>,
+}
+
 /// 사슬 물음: 이동 여럿과 그 사이의 손가락 폭 바꾸기·붙이기·떼기를 차례로 본다. 이동마다 컨트롤러가 앞 걸음의 끝
 /// 자세에서 계획하고(로봇 자신·책상·벽과 쉬는 자세 선반은 컨트롤러가 본다), 로봇 모듈이 이동과 같은 장면 검사를 한다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -369,7 +403,8 @@ pub enum ChainStep {
     /// 이동: 버스의 이동과 같다 (`offset`은 앞 걸음의 끝 자세에서 옮긴다)
     #[schemars(title = "ChainMoveStep")]
     Move {
-        motion: MoveKind,
+        // 상자에 둔다: 손가락 폭·붙이기 걸음보다 크게 커지지 않게 (clippy::large_enum_variant)
+        motion: Box<MoveKind>,
         /// 이 이동 동안 닿아도 되는 짝
         touch: Vec<TouchPair>,
         /// 이 이동 동안 바꿀 여유
@@ -583,6 +618,9 @@ pub enum BusAnswer {
     /// 사슬 물음
     #[schemars(title = "ChainResult")]
     Chain { chain: ChainAnswer },
+    /// IK 물음
+    #[schemars(title = "IkResult")]
+    Ik { ik: IkAnswer },
     /// 자세 목록
     #[schemars(title = "PosesResult")]
     Poses { poses: Vec<NamedPose> },

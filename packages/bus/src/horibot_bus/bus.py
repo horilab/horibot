@@ -220,7 +220,9 @@ class JointsGoal(BaseModel):
 
 class PoseGoal(BaseModel):
     """
-    끝점 자세 (셀 좌표계): 앞 자세에 가장 가까운 IK 해로 간다
+    끝점 자세 (셀 좌표계): `near_deg`에 가장 가까운 IK 해로 가고, 없으면 앞 자세(줄의 앞 명령이 끝나는 자세, 줄이
+    비었으면 지금 자세)에 가장 가까운 해다. 로봇 모듈은 팔 꼴을 스스로 바꾸지 않는다: 그 해의 길이 막히면 까닭과
+    함께 거절하고, 다른 꼴로 다시 묻는 것은 응용이 한다 (UR의 `qnear`, 0055)
     """
 
     model_config = ConfigDict(
@@ -234,6 +236,11 @@ class PoseGoal(BaseModel):
     quat_xyzw: Annotated[list[float], Field(max_length=4, min_length=4)]
     """
     방향: 단위 사원수 (x, y, z, w)
+    """
+    near_deg: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
+    """
+    기준 자세 [°], J1 ~ J6: 이 관절 각에 가장 가까운 해를 쓴다. 직선 이동은 받지 않는다 (출발한 꼴을 지키며
+    푼다)
     """
 
 
@@ -364,6 +371,32 @@ class ChainDetachStep(BaseModel):
     )
     kind: Literal["detach"] = "detach"
     name: str
+
+
+class IkQuery(BaseModel):
+    """
+    IK 물음: 끝점 자세(셀 좌표계)의 관절 각 해.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    xyz_mm: Annotated[list[float], Field(max_length=3, min_length=3)]
+    """
+    자리 [mm]
+    """
+    quat_xyzw: Annotated[list[float], Field(max_length=4, min_length=4)]
+    """
+    방향: 단위 사원수 (x, y, z, w)
+    """
+    near_deg: Annotated[list[float] | None, Field(max_length=6, min_length=6)] = None
+    """
+    기준 자세 [°]. 없으면 지금 자세 (줄에 선 이동이 있으면 그 끝 자세)
+    """
+    all: bool
+    """
+    관절 한계 안의 해를 모두 답한다. 거짓이면 가장 가까운 해 하나다 (UR과 같다)
+    """
 
 
 class GripperOpenCmd(BaseModel):
@@ -863,6 +896,24 @@ class ChainStepAnswer(BaseModel):
     refused: str | None = None
     """
     받지 않은 까닭: 컨트롤러가 계획하지 않았거나(로봇 자신·책상·벽, 관절 한계 등) 걸음이 틀렸다 (사람이 읽는 글)
+    """
+
+
+type SolutionsDegItem = Annotated[list[float], Field(max_length=6, min_length=6)]
+
+
+class IkAnswer(BaseModel):
+    """
+    IK 물음의 답.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    solutions_deg: list[SolutionsDegItem]
+    """
+    관절 한계 안의 해 [°]: 기준 자세에 가까운 차례 (관절마다 각 차의 제곱 합). 첫 해가 이동이 쓰는 해다. 닿지
+    않으면 빈 목록
     """
 
 
@@ -1753,6 +1804,34 @@ class TakeControlMsg(BaseModel):
     body: TakeControl
 
 
+class IkMsg(BaseModel):
+    """
+    IK 물음 (request): 끝점 자세의 해를 기준 자세에 가까운 차례로 답한다. 관절 한계만 보고 장면은 보지 않는다.
+    움직이지 않고 조종권 없이 묻는다 (UR의 `get_inverse_kin`, 0055)
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["ik"] = "ik"
+    body: IkQuery
+
+
 class GripperMsg(BaseModel):
     """
     그리퍼 (request)
@@ -2209,6 +2288,18 @@ class PathResult(BaseModel):
     )
     kind: Literal["path"] = "path"
     path: PathAnswer
+
+
+class IkResult(BaseModel):
+    """
+    IK 물음
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["ik"] = "ik"
+    ik: IkAnswer
 
 
 class PosesResult(BaseModel):
@@ -3352,7 +3443,9 @@ class BusReply(BaseModel):
     """
     막힌 곳: 장면 검사에 막혔을 때 (컨트롤러의 검사에 막혔으면 `detail`의 글만 있다)
     """
-    result: MoveResult | PathResult | ChainResult | PosesResult | SceneResult | None = None
+    result: MoveResult | PathResult | ChainResult | IkResult | PosesResult | SceneResult | None = (
+        None
+    )
     """
     결과가 있는 명령의 결과
     """
@@ -3587,6 +3680,7 @@ class Record(BaseModel):
         | MoveMsg
         | PathMsg
         | ChainMsg
+        | IkMsg
         | GripperMsg
         | SetSpeedMsg
         | ClearQueueMsg
@@ -3654,6 +3748,7 @@ type BusMessage = Annotated[
     | MoveMsg
     | PathMsg
     | ChainMsg
+    | IkMsg
     | GripperMsg
     | SetSpeedMsg
     | ClearQueueMsg
@@ -3686,9 +3781,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.19"
+API_VERSION = "0.20"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "30e38f9e"
+SCHEMA_HASH = "7f3e0ead"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

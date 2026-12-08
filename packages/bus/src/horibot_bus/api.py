@@ -3492,5 +3492,5 @@ type Message = Annotated[
 """
 
 
-API_VERSION = "0.19"
+API_VERSION = "0.20"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""

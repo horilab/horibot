@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use horibot_api::bus::{
     Blocked, BusAnswer, BusReply, ChainAnswer, ChainQuery, ChainStep, ChainStepAnswer, GripEnd,
-    GripperCommand, MarginOverride, Move, MoveKind, MovePlan, MoveTarget, Nearness, OffsetFrame,
-    PathAnswer, PathQuery, RobotEvent, TouchPair,
+    GripperCommand, IkAnswer, IkQuery, MarginOverride, Move, MoveKind, MovePlan, MoveTarget,
+    Nearness, OffsetFrame, PathAnswer, PathQuery, RobotEvent, TouchPair,
 };
 use horibot_api::{
     Answer, Event, Frame, GripperGrasp, GripperOpen, GripperRelease, Plan, PlanMotion, PoseList,
@@ -59,11 +59,74 @@ fn deg(q: &[f64; 6]) -> [f64; 6] {
     q.map(|v| (v.to_degrees() * 1e4).round() / 1e4 + 0.0)
 }
 
-/// 버스의 갈 곳 → 컨트롤러의 갈 곳 (셀 좌표계 → 베이스 좌표계).
+/// 끝점 자세(셀 좌표계)의 IK 해 가운데 관절 한계 안인 것을 `near` [rad]에 가까운 차례로 (0055). 안 되면 답의 코드와
+/// 까닭.
+fn pose_solutions(
+    link: &Link,
+    xyz_mm: &[f64; 3],
+    quat_xyzw: &[f64; 4],
+    near: &[f64; 6],
+) -> Result<Vec<[f64; 6]>, (ReplyCode, String)> {
+    if !near.iter().all(|v| v.is_finite()) {
+        return Err((
+            ReplyCode::BadValue,
+            format!("기준 자세에 수가 아닌 값이 있다: {near:?}"),
+        ));
+    }
+    let base = link
+        .frame
+        .to_base(&horibot_api::Pose {
+            xyz_mm: *xyz_mm,
+            quat_xyzw: *quat_xyzw,
+        })
+        .ok_or_else(|| {
+            (
+                ReplyCode::BadValue,
+                format!("끝점 자세가 틀리다: {xyz_mm:?}, {quat_xyzw:?}"),
+            )
+        })?;
+    let turn = rotation(base.quat_xyzw).ok_or_else(|| {
+        (
+            ReplyCode::BadValue,
+            format!("사원수가 틀렸다: {quat_xyzw:?}"),
+        )
+    })?;
+    let kinematics = link
+        .model
+        .kinematics()
+        .map_err(|e| (ReplyCode::Failed, e))?;
+    let flange = kinematics.flange_for_tool(&horibot_kinematics::Pose {
+        rotation: turn,
+        position: base.xyz_mm.map(|v| v * 1e-3),
+    });
+    let limits = link.model.limits_rad.map(|[low, high]| (low, high));
+    Ok(kinematics.solutions_near(&flange, near, &limits))
+}
+
+/// 끝점 자세에 닿는 해가 없을 때의 까닭
+const NO_SOLUTION: &str = "끝점 자세에 닿는 해가 관절 한계 안에 없다";
+
+/// 버스의 갈 곳 → 컨트롤러의 갈 곳 (셀 좌표계 → 베이스 좌표계). 기준 자세가 있는 끝점 자세는 로봇 모듈이 그 기준에
+/// 가장 가까운 해로 풀어 관절 각으로 보낸다 (0055): 컨트롤러는 같은 로봇 모델로 앞 자세에 가장 가까운 해를 고르므로,
+/// 기준이 없으면 끝점 자세 그대로 넘긴다.
 fn target(link: &Link, to: &MoveTarget) -> Result<Target, String> {
     Ok(match to {
         MoveTarget::Joints { q_deg } => Target::Joints { q_deg: *q_deg },
-        MoveTarget::Pose { xyz_mm, quat_xyzw } => {
+        MoveTarget::Pose {
+            xyz_mm,
+            quat_xyzw,
+            near_deg: Some(near),
+        } => {
+            let solutions =
+                pose_solutions(link, xyz_mm, quat_xyzw, &rad(near)).map_err(|(_, why)| why)?;
+            let q = solutions.first().ok_or_else(|| NO_SOLUTION.to_owned())?;
+            Target::Joints { q_deg: deg(q) }
+        }
+        MoveTarget::Pose {
+            xyz_mm,
+            quat_xyzw,
+            near_deg: None,
+        } => {
             let base = link
                 .frame
                 .to_base(&horibot_api::Pose {
@@ -105,11 +168,22 @@ fn plan_motion(link: &Link, motion: &MoveKind) -> Result<PlanMotion, String> {
             to,
             speed_mm_s,
             guard,
-        } => PlanMotion::Line {
-            to: target(link, to)?,
-            speed_mm_s: *speed_mm_s,
-            guard: guard.clone(),
-        },
+        } => {
+            if let MoveTarget::Pose {
+                near_deg: Some(_), ..
+            } = to
+            {
+                return Err(
+                    "직선 이동은 기준 자세(near_deg)를 받지 않는다: 출발한 팔 꼴을 지키며 푼다"
+                        .to_owned(),
+                );
+            }
+            PlanMotion::Line {
+                to: target(link, to)?,
+                speed_mm_s: *speed_mm_s,
+                guard: guard.clone(),
+            }
+        }
         MoveKind::Waypoints {
             q_deg,
             speed_percent,
@@ -646,6 +720,44 @@ impl Core {
         }
     }
 
+    /// IK 물음 (0055): 끝점 자세의 해를 기준 자세(없으면 지금 자세, 줄에 선 이동이 있으면 그 끝)에 가까운 차례로
+    /// 답한다. 관절 한계만 보고 장면은 보지 않는다. 움직이지 않고 조종권 없이 묻는다.
+    pub async fn ik_request(&self, query: &IkQuery) -> BusReply {
+        let Some(link) = self.shared.link() else {
+            return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
+        };
+        let near = match query.near_deg {
+            Some(q) => rad(&q),
+            None => match self.shared.line_start() {
+                Some(q) => q,
+                None => {
+                    return answer(
+                        ReplyCode::BadState,
+                        "지금 자세를 모른다 (관절 각을 다 읽지 못했다)",
+                    );
+                }
+            },
+        };
+        match pose_solutions(&link, &query.xyz_mm, &query.quat_xyzw, &near) {
+            Ok(mut solutions) => {
+                if !query.all {
+                    solutions.truncate(1);
+                }
+                BusReply {
+                    code: ReplyCode::Ok,
+                    detail: solutions.is_empty().then(|| NO_SOLUTION.to_owned()),
+                    blocked: None,
+                    result: Some(BusAnswer::Ik {
+                        ik: IkAnswer {
+                            solutions_deg: solutions.iter().map(deg).collect(),
+                        },
+                    }),
+                }
+            }
+            Err((code, why)) => answer(code, why),
+        }
+    }
+
     /// 사슬 물음 (0050의 4): 걸음을 차례로, 이동마다 앞 걸음의 끝 자세에서 컨트롤러에 계획만 받고(시작 자세를 준
     /// 계획, 컨트롤러가 들지 않는다) 이동과 같은 장면 검사([`scene_check`], 같은 짝 규칙)로 본다. 로봇 자신·책상·벽과
     /// 쉬는 자세 선반은 컨트롤러가 계획할 때 본다. 손가락 폭·붙이기·떼기는 이 물음 안의 장면 사본에만 한다. 조종권
@@ -865,39 +977,26 @@ impl Core {
                     .map(|pose| rad(&pose.q_deg))
                     .ok_or_else(|| bad(format!("이름 붙은 자세 {name}가 없다")))
             }
-            MoveTarget::Pose { xyz_mm, quat_xyzw } => {
-                let Some(near) = near else {
-                    return Err(bad(
-                        "길의 시작은 관절 각이나 이름 붙은 자세로 준다 (끝점 자세는 앞 자세에 가장 가까운 IK 해다)"
-                            .to_owned(),
-                    ));
+            MoveTarget::Pose {
+                xyz_mm,
+                quat_xyzw,
+                near_deg,
+            } => {
+                let near = match (near_deg, near) {
+                    (Some(q), _) => rad(q),
+                    (None, Some(q)) => *q,
+                    (None, None) => {
+                        return Err(bad(
+                            "길의 시작은 관절 각, 이름 붙은 자세, 기준 자세(near_deg)를 준 끝점 자세로 준다 (기준이 없는 끝점 자세는 앞 자세에 가장 가까운 IK 해다)"
+                                .to_owned(),
+                        ));
+                    }
                 };
-                let base = link
-                    .frame
-                    .to_base(&horibot_api::Pose {
-                        xyz_mm: *xyz_mm,
-                        quat_xyzw: *quat_xyzw,
-                    })
-                    .ok_or_else(|| bad(format!("끝점 자세가 틀리다: {quat_xyzw:?}")))?;
-                let turn = rotation(base.quat_xyzw)
-                    .ok_or_else(|| bad(format!("사원수가 틀렸다: {quat_xyzw:?}")))?;
-                let kinematics = link
-                    .model
-                    .kinematics()
-                    .map_err(|e| Box::new(answer(ReplyCode::Failed, e)))?;
-                let flange = kinematics.flange_for_tool(&horibot_kinematics::Pose {
-                    rotation: turn,
-                    position: base.xyz_mm.map(|v| v * 1e-3),
-                });
-                let limits = link.model.limits_rad.map(|[low, high]| (low, high));
-                kinematics
-                    .closest_solution(&flange, near, &limits)
-                    .ok_or_else(|| {
-                        Box::new(answer(
-                            ReplyCode::Blocked,
-                            "끝점 자세에 닿는 해가 관절 한계 안에 없다",
-                        ))
-                    })
+                pose_solutions(link, xyz_mm, quat_xyzw, &near)
+                    .map_err(|(code, why)| Box::new(answer(code, why)))?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| Box::new(answer(ReplyCode::Blocked, NO_SOLUTION)))
             }
             MoveTarget::Offset { .. } => Err(bad(
                 "길 물음은 상대 이동을 받지 않는다: 끝점 자세나 관절 각으로 준다".to_owned(),

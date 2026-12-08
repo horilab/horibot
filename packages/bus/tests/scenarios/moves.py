@@ -3,6 +3,8 @@
 로봇 모듈 통합 시험(`crates/robot-module/tests/bus.rs`)이 돌린다. 응용처럼 버스로만 말한다. 팔을 깨우는 것만 시험의
 사람 쪽 손님에게 부탁한다 (버스의 일어나기는 아직 없다).
 
+- 기준 자세로 푸는 IK (0055): IK 물음의 해는 기준에 가까운 차례이고 첫 해는 지금 자세다. 다른 해를 기준으로 주면 그
+  해 하나다. 직선 이동은 기준을 받지 않고, 관절 이동은 기준에 가장 가까운 해로 간다.
 - 장면의 물체에 막힌 관절 이동은 무엇과 몇 mm, 길의 어디로 거절되고, 곧은 길 보기도 막혔다고 답한다. 길 찾기의 경유
   자세로 보내면 끝난다.
 - 지킴이 있는 직선은 걸린 까닭을 끝 이벤트에 싣는다 (시뮬레이션 서보의 엔코더 한 칸은 0.088°라, 뒤처짐 기준
@@ -81,6 +83,11 @@ def chain_move(motion: bus.JointMove | bus.LineMove | bus.WaypointsMove) -> bus.
     return bus.ChainMoveStep(motion=motion, touch=[], margins=[], precise=False)
 
 
+def close(a: list[float], b: list[float]) -> bool:
+    """관절 각 [°]이 0.01° 안에서 같다."""
+    return all(abs(x - y) < 0.01 for x, y in zip(a, b, strict=True))
+
+
 def refused(call) -> bus.BusReply:
     """막혀야 하는 이동: 그 답."""
     try:
@@ -110,15 +117,45 @@ def main() -> None:
             timeout=DONE,
         )
         robot.take_control("scenario")
-        settle(robot, HOME)
+        home = settle(robot, HOME).controller
+        assert home is not None and home.tcp is not None
         step("깨웠다")
+
+        # 기준 자세로 푸는 IK (0055, UR의 qnear): 해는 기준에 가까운 차례이고 첫 해는 지금 자세다 (상태의 끝점 자세는
+        # 읽은 관절 각으로 셈한 것이라 목표인 홈과는 처진 만큼 다르다). 다른 해를 기준으로 주면 그 해 하나다
+        home_xyz, home_quat = home.tcp.xyz_mm, home.tcp.quat_xyzw
+        read = [v for v in home.q_deg if v is not None]
+        assert len(read) == 6, home.q_deg
+        solutions = robot.ik(bus.Pose(xyz_mm=home_xyz, quat_xyzw=home_quat), every=True)
+        assert len(solutions) >= 2 and close(solutions[0], read), (solutions, read)
+        other = solutions[1]
+        only = robot.ik(bus.Pose(xyz_mm=home_xyz, quat_xyzw=home_quat), near_deg=other)
+        assert len(only) == 1 and close(only[0], other), only
+        step(
+            f"IK 해 {len(solutions)}개, 둘째 해를 기준으로 주면 그 해: {[round(v, 1) for v in other]}"
+        )
 
         # 상자: 홈과 AWAY 사이 가운데 자세의 끝점 (셀 좌표계)
         go(robot, bus.JointMove(to=joints(MIDDLE)))
         tcp = settle(robot, MIDDLE).controller
         assert tcp is not None and tcp.tcp is not None
         center = tcp.tcp.xyz_mm
-        go(robot, bus.JointMove(to=bus.NamedGoal(name="home")))
+        # 직선 이동은 기준 자세를 받지 않는다 (출발한 꼴을 지키며 푼다)
+        try:
+            robot.move(
+                bus.LineMove(to=bus.PoseGoal(xyz_mm=home_xyz, quat_xyzw=home_quat, near_deg=HOME))
+            )
+        except Refused as error:
+            assert error.reply.code == bus.ReplyCode.bad_value, error.reply
+        else:
+            raise AssertionError("직선 이동은 기준 자세를 받지 않는다")
+        # 관절 이동은 기준 자세에 가장 가까운 해로 간다: 홈에서 읽은 끝점 자세에 홈을 기준으로 주면 그 첫 해다
+        go(
+            robot,
+            bus.JointMove(to=bus.PoseGoal(xyz_mm=home_xyz, quat_xyzw=home_quat, near_deg=HOME)),
+        )
+        settle(robot, solutions[0])
+        go(robot, bus.JointMove(to=joints(HOME)))
         settle(robot, HOME)
         box = bus.SceneObject(
             name="상자",

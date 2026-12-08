@@ -428,6 +428,29 @@ class Robot:
         assert isinstance(result, bus.PathResult), reply
         return result.path, reply.detail
 
+    def ik(
+        self,
+        pose: bus.Pose,
+        *,
+        near_deg: list[float] | None = None,
+        every: bool = False,
+    ) -> list[list[float]]:
+        """IK 물음 (0055, UR의 `get_inverse_kin(x, qnear)`): 끝점 자세(셀 좌표계)의 관절 한계 안 해 [°]를 기준
+        자세(없으면 지금 자세, 줄에 선 이동이 있으면 그 끝)에 가까운 차례로. 첫 해가 그 기준으로 이동이 쓰는 해다.
+        `every`가 거짓이면 가장 가까운 해 하나다. 장면은 보지 않고, 움직이지 않으며 조종권 없이 묻는다. 닿지 않으면
+        빈 목록이다."""
+        fields: dict[str, object] = {
+            "xyz_mm": pose.xyz_mm,
+            "quat_xyzw": pose.quat_xyzw,
+            "all": every,
+        }
+        if near_deg is not None:
+            fields["near_deg"] = near_deg
+        _, reply = self.command(bus.IkMsg, bus.IkQuery.model_validate(fields))
+        result = reply.result
+        assert isinstance(result, bus.IkResult), reply
+        return result.ik.solutions_deg
+
     def chain(
         self,
         steps: list[

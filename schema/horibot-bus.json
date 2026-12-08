@@ -160,6 +160,25 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "ik",
+              "default": "ik"
+            },
+            "body": {
+              "$ref": "#/$defs/IkQuery"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "IkMsg",
+          "description": "IK 물음 (request): 끝점 자세의 해를 기준 자세에 가까운 차례로 답한다. 관절 한계만 보고 장면은 보지 않는다.\n움직이지 않고 조종권 없이 묻는다 (UR의 `get_inverse_kin`, 0055)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "gripper",
               "default": "gripper"
             },
@@ -705,6 +724,19 @@
               "minItems": 4,
               "maxItems": 4,
               "description": "방향: 단위 사원수 (x, y, z, w)"
+            },
+            "near_deg": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 6,
+              "maxItems": 6,
+              "description": "기준 자세 [°], J1 ~ J6: 이 관절 각에 가장 가까운 해를 쓴다. 직선 이동은 받지 않는다 (출발한 꼴을 지키며\n푼다)"
             }
           },
           "required": [
@@ -713,7 +745,7 @@
             "quat_xyzw"
           ],
           "title": "PoseGoal",
-          "description": "끝점 자세 (셀 좌표계): 앞 자세에 가장 가까운 IK 해로 간다"
+          "description": "끝점 자세 (셀 좌표계): `near_deg`에 가장 가까운 IK 해로 가고, 없으면 앞 자세(줄의 앞 명령이 끝나는 자세, 줄이\n비었으면 지금 자세)에 가장 가까운 해다. 로봇 모듈은 팔 꼴을 스스로 바꾸지 않는다: 그 해의 길이 막히면 까닭과\n함께 거절하고, 다른 꼴로 다시 묻는 것은 응용이 한다 (UR의 `qnear`, 0055)"
         },
         {
           "type": "object",
@@ -1110,6 +1142,55 @@
       "discriminator": {
         "propertyName": "kind"
       }
+    },
+    "IkQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "xyz_mm": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "자리 [mm]"
+        },
+        "quat_xyzw": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "방향: 단위 사원수 (x, y, z, w)"
+        },
+        "near_deg": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "기준 자세 [°]. 없으면 지금 자세 (줄에 선 이동이 있으면 그 끝 자세)"
+        },
+        "all": {
+          "type": "boolean",
+          "description": "관절 한계 안의 해를 모두 답한다. 거짓이면 가장 가까운 해 하나다 (UR과 같다)"
+        }
+      },
+      "required": [
+        "xyz_mm",
+        "quat_xyzw",
+        "all"
+      ],
+      "description": "IK 물음: 끝점 자세(셀 좌표계)의 관절 각 해."
     },
     "GripperCommand": {
       "oneOf": [
@@ -1958,6 +2039,26 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "ik",
+              "default": "ik"
+            },
+            "ik": {
+              "$ref": "#/$defs/IkAnswer"
+            }
+          },
+          "required": [
+            "kind",
+            "ik"
+          ],
+          "title": "IkResult",
+          "description": "IK 물음"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "poses",
               "default": "poses"
             },
@@ -2268,6 +2369,29 @@
         "ok"
       ],
       "description": "사슬의 걸음 하나의 답."
+    },
+    "IkAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "solutions_deg": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "description": "관절 한계 안의 해 [°]: 기준 자세에 가까운 차례 (관절마다 각 차의 제곱 합). 첫 해가 이동이 쓰는 해다. 닿지\n않으면 빈 목록"
+        }
+      },
+      "required": [
+        "solutions_deg"
+      ],
+      "description": "IK 물음의 답."
     },
     "NamedPose": {
       "type": "object",
@@ -4741,7 +4865,7 @@
       "description": "묻고 답한 것 하나: 기록기가 판 기록에 남긴다."
     }
   },
-  "x-api-version": "0.19",
+  "x-api-version": "0.20",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

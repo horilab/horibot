@@ -1,0 +1,38 @@
+{
+  "sender": "jenga-game",
+  "id": 10,
+  "seq": 9,
+  "t": 1796010003100,
+  "type": "move",
+  "body": {
+    "motion": {
+      "kind": "joint",
+      "to": {
+        "kind": "pose",
+        "xyz_mm": [
+          170.0,
+          120.0,
+          95.0
+        ],
+        "quat_xyzw": [
+          0.0,
+          0.707107,
+          0.0,
+          0.707107
+        ],
+        "near_deg": [
+          12.4,
+          38.1,
+          101.7,
+          220.2,
+          90.0,
+          2.4
+        ]
+      },
+      "speed_percent": 50.0
+    },
+    "touch": [],
+    "margins": [],
+    "precise": false
+  }
+}

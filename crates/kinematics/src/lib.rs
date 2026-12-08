@@ -399,21 +399,36 @@ impl Kinematics {
         solutions
     }
 
-    /// IK의 해 가운데 관절 한계 안이고 `current`에 가장 가까운 해. 한계가 ±π를 넘는 관절은 2π 차이 나는 각도 본다
-    /// (예: J4의 80° ~ 235°에서 -160°는 200°다). 컨트롤러의 자세로 가기와 로봇 모듈의 길 물음이 같이 쓴다.
+    /// IK의 해 가운데 관절 한계 안이고 `current`에 가장 가까운 해 ([`Self::solutions_near`]의 첫 해). 컨트롤러의
+    /// 자세로 가기와 로봇 모듈의 이동·길 물음이 같이 쓴다.
     pub fn closest_solution(
         &self,
         target: &Pose,
         current: &[f64; 6],
         limits: &[(f64, f64); 6],
     ) -> Option<[f64; 6]> {
+        self.solutions_near(target, current, limits)
+            .into_iter()
+            .next()
+    }
+
+    /// IK의 해 가운데 관절 한계 안인 것을 `near`에 가까운 차례로 (관절마다 각 차의 제곱 합). UR의
+    /// `get_inverse_kin(x, qnear)`의 `qnear`와 같다 (0055). 한계가 ±π를 넘는 관절은 2π 차이 나는 각도 보고 `near`에
+    /// 가까운 쪽을 쓴다 (예: J4의 80° ~ 235°에서 -160°는 200°다).
+    pub fn solutions_near(
+        &self,
+        target: &Pose,
+        near: &[f64; 6],
+        limits: &[(f64, f64); 6],
+    ) -> Vec<[f64; 6]> {
         let distance = |q: &[f64; 6]| {
             q.iter()
-                .zip(current)
+                .zip(near)
                 .map(|(a, b)| (a - b).powi(2))
                 .sum::<f64>()
         };
-        self.inverse(target)
+        let mut solutions: Vec<[f64; 6]> = self
+            .inverse(target)
             .into_iter()
             .filter_map(|solution| {
                 let mut chosen = [0.0; 6];
@@ -423,11 +438,14 @@ impl Kinematics {
                         .map(|turn| solution[i] + turn)
                         .into_iter()
                         .filter(|angle| (low..=high).contains(angle))
-                        .min_by(|a, b| (a - current[i]).abs().total_cmp(&(b - current[i]).abs()))?;
+                        .min_by(|a, b| (a - near[i]).abs().total_cmp(&(b - near[i]).abs()))?;
                 }
                 Some(chosen)
             })
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .collect();
+        // 같은 거리면 앞 해가 먼저다 (안정 정렬): 바꾸기 전 `min_by`가 고르던 해와 같다
+        solutions.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        solutions
     }
 
     /// 설계 모형의 닫힌 해에서 기운 모형의 해로 뉴턴 걸음을 간다. 닿지 않으면 없다.
@@ -968,6 +986,35 @@ mod tests {
                 .iter()
                 .any(|s| s.iter().zip(&q).all(|(a, b)| wrap(a - b).abs() < 1e-9))
         );
+    }
+
+    #[test]
+    fn solutions_come_nearest_first_and_the_nearest_is_the_closest_solution() {
+        let arm = arm();
+        let limits = [(-PI, PI); 6];
+        let q = [0.3, -0.5, 1.1, 0.4, 0.8, -1.2];
+        let target = arm.forward(&q);
+        let distance =
+            |a: &[f64; 6], b: &[f64; 6]| a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>();
+        for near in [q, [0.0; 6], [-1.0, 0.5, -0.5, 2.0, -1.0, 1.0]] {
+            let solutions = arm.solutions_near(&target, &near, &limits);
+            assert_eq!(solutions.len(), 4, "{solutions:?}");
+            for pair in solutions.windows(2) {
+                assert!(distance(&pair[0], &near) <= distance(&pair[1], &near));
+            }
+            assert_eq!(
+                arm.closest_solution(&target, &near, &limits),
+                solutions.first().copied()
+            );
+        }
+        // 기준이 그 해면 그 해가 첫 해다 (UR의 qnear)
+        for solution in arm.solutions_near(&target, &[0.0; 6], &limits) {
+            let first = arm.solutions_near(&target, &solution, &limits)[0];
+            assert!(
+                distance(&first, &solution) < 1e-18,
+                "{first:?} {solution:?}"
+            );
+        }
     }
 
     #[test]
