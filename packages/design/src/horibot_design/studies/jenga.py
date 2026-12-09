@@ -35,6 +35,9 @@
     uv run python -m horibot_design.studies.jenga oldgauge       # 옛 관절 시험대의 게이지 받침으로 재는 자리와 자세, 틈
     uv run python -m horibot_design.studies.jenga search [fine]   # 탑 자리와 방향 후보 훑기 (8분쯤, 결과는 build/jenga/)
     uv run python -m horibot_design.studies.jenga at 200 150 -7.5 # 탑 자리 (x mm, y mm, 돌림 °)를 바꿔 보기 (다른 명령도 같다)
+    uv run python -m horibot_design.studies.jenga poses 9 ../jenga/params/poses.json 0 171 182 1.5 tops=6-13
+                                                                  # 자세 표 (jenga 0003의 3): 9층, 틈 0 mm, 잰 탑 자리 (x, y, 돌림 °),
+                                                                  # 맨 위 보기는 6 ~ 13층 (사람이 쌓은 탑을 재는 자세)
 """
 
 from __future__ import annotations
@@ -119,15 +122,23 @@ J5_LOWER = -145.0  # 로봇 설정의 J5 소프트 한계 [°] (설계 범위 -1
 
 @dataclass(frozen=True)
 class Tower:
-    """탑의 자리 [mm]와 돌림 [rad]. 홀수 층의 블록은 u = (cos, sin) 방향으로 길고, 짝수 층은 그와 직각이다."""
+    """탑의 자리 [mm]와 돌림 [rad]. 홀수 층의 블록은 u = (cos, sin) 방향으로 길고, 짝수 층은 그와 직각이다.
+    gap은 같은 층 블록 사이 틈 [mm]이다: 설계 검토는 0(맞닿음)이고, 실제로 쌓은 탑은 틈을 두어 그만큼 넓다
+    (2026-12-08 첫 쌓기 판은 3 mm, 자세 표는 그 탑으로 셈한다)."""
 
     x: float
     y: float
     yaw: float
+    gap: float = 0.0
 
     @property
     def center(self) -> np.ndarray:
         return np.array([self.x, self.y, 0.0])
+
+    @property
+    def half(self) -> float:
+        """탑 둘레의 반폭 [mm]: 층마다 길이 방향은 BLOCK_L / 2, 늘어선 방향은 블록 셋과 틈 둘의 반이다."""
+        return max(BLOCK_L, 3 * BLOCK_W + 2 * self.gap) / 2
 
     def axis(self, layer: int) -> np.ndarray:
         """그 층 블록의 길이 방향."""
@@ -142,12 +153,12 @@ class Tower:
         """블록 (층, 자리 -1·0·1)의 가운데 [mm]."""
         return (
             self.center
-            + self.across(layer) * BLOCK_W * i
+            + self.across(layer) * (BLOCK_W + self.gap) * i
             + np.array([0.0, 0.0, BLOCK_T * (layer - 0.5)])
         )
 
     def corners(self) -> np.ndarray:
-        h = BLOCK_L / 2
+        h = self.half
         r = rotation(Z, self.yaw)[:2, :2]
         return np.array(
             [self.center[:2] + r @ np.array(p) for p in ((h, h), (h, -h), (-h, h), (-h, -h))]
@@ -189,7 +200,7 @@ def tower_prims(
     stub = (층, 자리, 옮긴 거리)면 그 블록이 길이 방향으로 그만큼 나와 있다."""
     b = pk.Builder()
     f = (t.center * MM, rotation(Z, t.yaw))
-    h = BLOCK_L / 2 * MM
+    h = t.half * MM
 
     def slab(name: str, z0: float, z1: float) -> None:
         if z1 > z0:
@@ -968,7 +979,7 @@ def module_check(
     - inside: (이름, 시작, 끝)의 짧은 곧은 길 (미는 줄의 토막). 미는 손가락이 블록 자리에 들어 탑 상자로는 볼 수
       없다. 로봇 자신·책상·벽만 컨트롤러의 여유(덧여유 없이)로 본다: 컨트롤러가 그 길을 막는지다.
     손가락은 OPEN_PUSH. 로봇 모델 파일을 먼저 다시 쓴다."""
-    half = BLOCK_L / 2
+    half = t.half
     tower = solid(
         Pos(t.x, t.y, 0.0)
         * (Rot(0, 0, math.degrees(t.yaw)) * box(-half, half, -half, half, 0.0, BLOCK_T * layers))
@@ -1206,6 +1217,193 @@ def print_push_view(t: Tower, check: bool = True) -> None:
         encoding="utf-8",
     )
     print(f"썼다: {PUSH_VIEW_FILE.relative_to(REPO_ROOT)}")
+
+
+# ------------------------------------------------------------------------------------------------
+# 자세 표: 지금 탑에서 하는 밀기·옆에서 잡아 빼기·탑 위에 놓기의 출발 자세 (jenga params/poses.json, 2026-12-09)
+
+_SIGN = {1: "+", -1: "-"}
+_INDEX = {-1: "-1", 0: "0", 1: "+1"}
+
+
+def _segments(name: str, path: Sequence[np.ndarray]) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    """줄의 곧은 토막 (이름 [n], 앞 자세, 뒤 자세)."""
+    return [(f"{name} [{n}]", path[n - 1], path[n]) for n in range(1, len(path))]
+
+
+def _passed(answers: dict[str, dict], name: str, path: Sequence[np.ndarray]) -> list[float] | None:
+    """로봇 모듈 검사를 다 지났으면 출발 자세의 로봇 모델 관절 각 [°]. 아니면 None."""
+    parts = [answers.get(name)] + [answers.get(f"{name} [{n}]") for n in range(1, len(path))]
+    if any(a is None or not a["ok"] for a in parts):
+        return None
+    first = parts[0]
+    assert first is not None
+    return first["q_deg"]
+
+
+def export_poses(t: Tower, layers: int, out: Path, tops: Sequence[int] = ()) -> None:
+    """jenga 자세 표 (`jenga_msgs.PoseTable`, jenga 0003의 3): layers층 탑에서 하는 동작의 출발 자세를 로봇 모델의
+    기구학으로 푼 관절 각으로 쓴다. 이름의 꼴은 jenga `jenga_skills.names`다.
+
+    - 밀기 `jenga/밀기/{층}/{자리}/{쪽}`: SKIP_LAYERS + 1 ~ layers층. 줄은 print_push_view처럼 모든 후보를 로봇 모듈로
+      보고 pick_push로 고른다. 출발 자세는 끝면 앞 STANDOFF.
+    - 옆에서 잡기 `jenga/잡기/{층}/{자리}/{쪽}/옆{eta}`: 밀 줄이 있는 자리와 쪽마다 도구 축 eta 둘. 출발 자세는 무는
+      자리에서 도구 축으로 50 mm 뒤.
+    - 탑 위에 놓기 `jenga/놓기/{층}/{자리}/{쪽}/{eta}`: layers + 1층과 layers + 2층 (놓으며 탑이 자란다). 출발 자세는
+      놓는 자리 LIFT 위.
+
+    검사는 print_push_view와 같다: 출발 자세는 그 동작 때의 탑 상자(여유 MODULE_MARGIN)와, 동작의 곧은 토막은 로봇
+    자신·책상·벽만 컨트롤러의 여유로 본다 (손가락이 블록 자리에 들거나 블록을 쥐어 탑 상자로는 볼 수 없다). 설계
+    탑은 블록 사이 틈이 없고 층 높이가 BLOCK_T라, 실제 탑과 몇 mm 다르다: 출발 자세는 다가가기 시작하는 곳이고 끝점은
+    jenga가 본 블록 자세로 셈한다."""
+    sc = Scenes(t, layers)
+    poses: dict[str, list[float]] = {}
+    report_rows: list[str] = []
+
+    # 밀기와 옆에서 잡기 (layers층 탑)
+    stands: list[tuple[str, np.ndarray]] = []
+    inside: list[tuple[str, np.ndarray, np.ndarray]] = []
+    push_found: dict[tuple[int, int, int], list[Push]] = {}
+    grab_found: dict[tuple[int, int, int, int], list[np.ndarray]] = {}
+    for k in range(SKIP_LAYERS + 1, layers + 1):
+        for i in (-1, 0, 1):
+            for s in (1, -1):
+                ps = pushes(sc, k, i, s)
+                push_found[(k, i, s)] = ps
+                for n, p in enumerate(ps):
+                    name = f"밀기 {k} {i} {s} #{n}"
+                    stands.append((name, p.path[0]))
+                    inside.extend(_segments(name, p.path))
+                if not ps:
+                    continue
+                h = arm(OPEN_SIDE, BLOCK_G)
+                near = sc.get(
+                    h,
+                    ("stub", k, i, s),
+                    lambda k=k, i=i, s=s: tower_prims(t, layers, stub=(k, i, s * PUSH_DEPTH)),
+                )
+                gone = sc.get(
+                    h, ("slot", k, i), lambda k=k, i=i: tower_prims(t, layers, slot=(k, i))
+                )
+                for eta in (1, -1):
+                    a, b, c = side_grab_poses(t, k, i, s, eta)
+                    path = chain(h, [(near, a), (near, b), (gone, c)])
+                    if path is None:
+                        continue
+                    grab_found[(k, i, s, eta)] = path
+                    name = f"잡기 {k} {i} {s} {eta}"
+                    stands.append((name, path[0]))
+                    inside.extend(_segments(name, path))
+    answers, kinematics_hash = module_check(t, stands, layers=layers, inside=inside)
+    for (k, i, s), ps in push_found.items():
+        by_id = {id(p): f"밀기 {k} {i} {s} #{n}" for n, p in enumerate(ps)}
+
+        # jenga의 밀기 솜씨(`jenga_tower.T_block_push`)는 도구 +x 손가락으로 민다: 그 줄(finger 1)만 쓴다. 먼 손가락
+        # 줄(finger -1, 카메라 쪽 J6 -90°)은 jenga가 도구 x로 옆을 정할 때 그리퍼 가운데를 블록 반대편으로 셈한다
+        # (2026-12-09 리허설: 끝면 앞 고쳐 서기가 "팔이 닿지 않는다"로 막힘)
+        def usable(p: Push, by_id: dict[int, str] = by_id) -> bool:
+            return p.finger == 1 and _passed(answers, by_id[id(p)], p.path) is not None
+
+        pick = pick_push(ps, usable)
+        where = f"{k}층 {i:+d} {_SIGN[s]}"
+        if pick is None:
+            report_rows.append(
+                f"- 밀기 {where}: {'밀 줄 없음' if not ps else '검사를 지난 줄 없음'}"
+            )
+            continue
+        q = _passed(answers, by_id[id(pick)], pick.path)
+        assert q is not None
+        poses[f"jenga/밀기/{k:02d}/{_INDEX[i]}/{_SIGN[s]}"] = q
+        report_rows.append(f"- 밀기 {where}: 됨 ({'카메라 쪽' if pick.watched else '먼'} 손가락)")
+        for eta in (1, -1):
+            path = grab_found.get((k, i, s, eta))
+            q = None if path is None else _passed(answers, f"잡기 {k} {i} {s} {eta}", path)
+            if q is not None:
+                poses[f"jenga/잡기/{k:02d}/{_INDEX[i]}/{_SIGN[s]}/옆{_SIGN[eta]}"] = q
+            report_rows.append(
+                f"  - 옆에서 잡기 eta {_SIGN[eta]}: {'됨' if q is not None else '안 됨'}"
+            )
+
+    # 탑 위에 놓기 (탑이 top층일 때 top + 1층에)
+    for top in (layers, layers + 1):
+        h = arm(OPEN_SIDE, BLOCK_G)
+        scene = sc.get(h, ("full", top), lambda top=top: tower_prims(t, top))
+        place_stands: list[tuple[str, np.ndarray]] = []
+        place_inside: list[tuple[str, np.ndarray, np.ndarray]] = []
+        place_found: dict[tuple[int, int, int], list[np.ndarray]] = {}
+        for i in (-1, 0, 1):
+            for s in (1, -1):
+                for eta in (1, -1):
+                    path = chain(h, [(scene, T) for T in top_place_poses(t, top, i, s, eta)])
+                    if path is None:
+                        continue
+                    place_found[(i, s, eta)] = path
+                    name = f"놓기 {top + 1} {i} {s} {eta}"
+                    place_stands.append((name, path[0]))
+                    place_inside.extend(_segments(name, path))
+        got, _ = (
+            module_check(t, place_stands, layers=top, inside=place_inside)
+            if place_stands
+            else ({}, "")
+        )
+        for (i, s, eta), path in place_found.items():
+            q = _passed(got, f"놓기 {top + 1} {i} {s} {eta}", path)
+            if q is not None:
+                poses[f"jenga/놓기/{top + 1:02d}/{_INDEX[i]}/{_SIGN[s]}/{_SIGN[eta]}"] = q
+        n_ok = sum(1 for name in poses if name.startswith(f"jenga/놓기/{top + 1:02d}/"))
+        report_rows.append(
+            f"- 탑 위에 놓기 {top + 1}층: 설계 줄 {len(place_found)}개 가운데 검사를 지난 {n_ok}개"
+        )
+
+    # 맨 위를 보는 자세 `jenga/보기/위/{층}` (탑 재기, 2026-12-09): 사람이 쌓은 탑의 자리·방향·높이를 판 맨 앞에 사진으로
+    # 잰다. 탑이 n층일 때 맨 위 가운데를 D405로 보는 자세(look)를 그 높이 탑 상자와 로봇 모듈로 본다
+    h = arm(OPEN_PUSH, 0.0)
+    for n in tops:
+        scene = scene_of(h, tower_prims(t, n))
+        found = look(h, scene, t.center + np.array([0.0, 0.0, BLOCK_T * n]), np.asarray(Z, float))
+        if found is None:
+            report_rows.append(f"- 맨 위 보기 {n}층: 보는 자세 없음")
+            continue
+        q, dist, inc = found
+        got, _ = module_check(t, [(f"위 {n}", q)], layers=n)
+        a = got.get(f"위 {n}")
+        if a is None or not a["ok"]:
+            report_rows.append(
+                f"- 맨 위 보기 {n}층: 검사에 걸림 ({None if a is None else a['what']})"
+            )
+            continue
+        poses[f"jenga/보기/위/{n:02d}"] = a["q_deg"]
+        report_rows.append(
+            f"- 맨 위 보기 {n}층: 됨 (거리 {dist * 100:.0f} cm, 시선이 면에서 {inc / DEG:.0f}° 기움)"
+        )
+
+    commit = subprocess.run(
+        ["git", "describe", "--always", "--dirty"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    table = {
+        "made": {
+            "commit": commit,
+            "command": (
+                f"uv run python -m horibot_design.studies.jenga poses {layers} {out} {t.gap:g} "
+                f"{t.x:g} {t.y:g} {math.degrees(t.yaw):g}"
+                + (f" tops={tops[0]}-{tops[-1]}" if tops else "")
+            ),
+            "tower": f"{t.x:g} {t.y:g} {math.degrees(t.yaw):g}, 틈 {t.gap:g} mm",
+            "kinematics_hash": kinematics_hash,
+        },
+        "poses_deg": {name: [round(float(v), 3) for v in q] for name, q in sorted(poses.items())},
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(table, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(
+        f"## 자세 표: 탑 ({t.x:.0f}, {t.y:.0f}) mm, 돌림 {math.degrees(t.yaw):.0f}°, {layers}층, 자세 {len(poses)}개"
+    )
+    print("\n".join(report_rows))
+    print(f"썼다: {out}")
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1957,6 +2155,21 @@ def main() -> None:
     if args[:1] == ["layers"]:
         first, last = int(args[1]), int(args[2])
         print_layers(TOWER, first, last, int(args[3]) if len(args) > 3 else None)
+        return
+    if args[:1] == ["poses"]:
+        # poses <층> <파일> [틈 mm] [x mm y mm 돌림 °] [tops=<낮은 층>-<높은 층>]
+        rest = [a for a in args[1:] if not a.startswith("tops=")]
+        span = next((a.removeprefix("tops=") for a in args[1:] if a.startswith("tops=")), None)
+        tops = (
+            []
+            if span is None
+            else list(range(int(span.split("-")[0]), int(span.split("-")[1]) + 1))
+        )
+        gap = float(rest[2]) if len(rest) > 2 else 0.0
+        t = replace(TOWER, gap=gap)
+        if len(rest) > 5:
+            t = Tower(float(rest[3]), float(rest[4]), float(rest[5]) * DEG, gap)
+        export_poses(t, int(rest[0]), Path(rest[1]), tops)
         return
     t = TOWER
     if len(args) >= 4:
