@@ -1251,6 +1251,9 @@ def export_poses(t: Tower, layers: int, out: Path, tops: Sequence[int] = ()) -> 
       자리에서 도구 축으로 50 mm 뒤.
     - 탑 위에 놓기 `jenga/놓기/{층}/{자리}/{쪽}/{eta}`: layers + 1층과 layers + 2층 (놓으며 탑이 자란다). 출발 자세는
       놓는 자리 LIFT 위.
+    - 맨 위 보기 `jenga/보기/위/{층}`: tops의 층마다.
+    - 대기 `jenga/대기`와 집는 자리 보기 `jenga/보기/집는자리`: 실물에서 간 R1 관절 각(READY_DEG, PICK_VIEW_DEG)을 그대로
+      둔다 (처음 쌓기, jenga 걸음 3). 처음 쌓기의 놓을 자리는 jenga가 잰 블록에서 셈해 끝점 자세로 가므로 표에 없다.
 
     검사는 print_push_view와 같다: 출발 자세는 그 동작 때의 탑 상자(여유 MODULE_MARGIN)와, 동작의 곧은 토막은 로봇
     자신·책상·벽만 컨트롤러의 여유로 본다 (손가락이 블록 자리에 들거나 블록을 쥐어 탑 상자로는 볼 수 없다). 설계
@@ -1377,6 +1380,13 @@ def export_poses(t: Tower, layers: int, out: Path, tops: Sequence[int] = ()) -> 
             f"- 맨 위 보기 {n}층: 됨 (거리 {dist * 100:.0f} cm, 시선이 면에서 {inc / DEG:.0f}° 기움)"
         )
 
+    # 대기와 집는 자리 보기 (jenga 0003의 9의 걸음 3, 처음 쌓기): 12-07·12-08 실물 판에서 R1 도구로 간 관절 각을 그대로
+    # 쓴다. module_check는 플랜지 자세로 다시 푸는데, 준비 자세는 J5 0°(손목 특이 자세)라 다른 해로 넘어가 견줄 수 없다
+    # (2026-12-09, 109°). 그 자세로 가는 길은 판 중에 로봇 모듈이 장면과 본다
+    for name, q in (("jenga/대기", READY_DEG), ("jenga/보기/집는자리", PICK_VIEW_DEG)):
+        poses[name] = list(q)
+        report_rows.append(f"- {name}: R1 관절 각 그대로")
+
     commit = subprocess.run(
         ["git", "describe", "--always", "--dirty"],
         cwd=REPO_ROOT,
@@ -1414,6 +1424,9 @@ BENCH_MOTIONS = PUSH_VIEW_FILE.parent / "bench-motions.json"
 BENCH_OUT = PUSH_VIEW_FILE.parent / "bench.json"
 # 젠가 날의 준비 자세 [°] (0050의 10): 동작마다 여기서 그 길의 처음으로 가고 끝에서 여기로 오는 길을 같이 본다
 READY_DEG = (-35.0, 20.0, 140.0, 329.0, 0.0, 0.0)
+# 집는 자리를 보는 자세 [°]: 12-06 view-plan의 pick-9. 12-07·12-08 실물 판에서 R1 도구가 이 관절 각으로 가서 먼 보기를 했다
+# (build/jenga-r1/stack_run.py의 PICK9)
+PICK_VIEW_DEG = (-53.021, -1.984, 147.979, 287.793, -101.873, 0.0)
 # 집는 자리에 늘어놓은 블록의 가운데 (x, y) [mm]: jenga의 params/jenga.toml [pick](x 100 ~ 240, y -235 ~ -95 mm)과
 # jenga_tower.pick_spots(가운데 줄에 길이를 y로 두고 27 mm 간격)로 시뮬레이션이 처음 쌓기를 시작하는 다섯 자리
 PICK_ROW = tuple((100.0 + BLOCK_W / 2 + 2.0 + 27.0 * n, -165.0) for n in range(5))
