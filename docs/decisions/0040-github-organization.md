@@ -26,13 +26,14 @@
 
 ## 결정
 
-GitHub 조직 `horilab` 아래에 레포 셋을 둔다. 모두 공개다.
+GitHub 조직 `horilab` 아래에 레포 넷을 둔다. 모두 공개다.
 
 | 레포 | 주소 | 담는 것 |
 |---|---|---|
 | horibot | github.com/horilab/horibot | 로봇: 부품 설계, 컨트롤러, 펜던트, 서보·카메라 프로그램, 응용이 쓰는 모듈과 버스 패키지, 시뮬레이션, 작업 안내. 지금 이 레포다 |
 | palletizing | github.com/horilab/palletizing | 다음 응용: 미니 랜덤 팔레타이징 |
 | jenga | github.com/horilab/jenga | 첫 응용: 사람과 번갈아 하는 젠가 ([jenga 0001](https://github.com/horilab/jenga/blob/main/docs/decisions/0001-jenga.md)). 블록과 그 출력, 게임 진행, 비전, 정책과 학습. 여러 응용이 같이 쓸 바탕(`horilab_*`)도 처음에는 여기에 둔다 |
+| horibee | github.com/horilab/horibee | 둘째 로봇: 방 안을 나는 작은 드론. 작은 카메라를 달고 와이파이로 horibot과 데이터를 주고받는다. 아직 논의 단계다 (2026-12-10, [horibee status](https://github.com/horilab/horibee/blob/main/docs/status.md)) |
 
 - 응용끼리 같이 쓸 바탕은 처음에 jenga 안에 `horilab_*`로 따로 묶어 젠가를 부르지 못하게 검사로 막고, 팔레타이징을 시작할 때 떼어 낸다 ([0046](0046-software-foundation.md)). 이름을 처음부터 `horilab_*`로 지어 떼어 낼 때 import가 바뀌지 않는다.
 - 응용이 받아 쓰는 것(아래)은 컨트롤러와 같이 horibot에 둔다. 응용은 git 태그로 받는다. 패키지 레지스트리는 쓰지 않는다.
