@@ -106,6 +106,16 @@ class PendingFrames:
     early: bool = False
     sent: list[int] = field(default_factory=list)
     heads: list[bus.PlaneHead] = field(default_factory=list)
+    after_pc: float | None = None
+    """때를 주지 않은 물음(지금 뒤)을 받은 PC 시각 [s]: 장의 찍은 PC 시각과 견준다 (`after`)"""
+
+    def after(self, entry: Entry) -> bool:
+        """그 장이 물은 때 뒤에 찍혔다. "지금 뒤"는 PC 시계로 견준다: 셀 시계로 바꾼 버스 시각은 표본마다 흔들려
+        (시뮬레이션 셀 시계에서 ±10 ms, 2026-12-10 jenga 톡 리허설) 물은 직후의 장을 앞으로 셀 수 있고, 물은 수만큼만
+        장을 내는 원천(기록 재생)은 그 장을 다시 내지 않는다."""
+        if self.after_pc is not None:
+            return entry.frame.captured_pc > self.after_pc
+        return entry.captured_ms > self.after_ms
 
 
 @dataclass
@@ -442,7 +452,7 @@ class CameraModule:
         if self.writer is not None and self.lossless == bus.LosslessPolicy.all and allowed:
             self.writer.write(frame, entry.number, captured_ms, None)
         for item in pending:
-            if entry.captured_ms > item.after_ms and fits(entry, item.condition):
+            if item.after(entry) and fits(entry, item.condition):
                 self._send_frame(item, entry)
         for preview in previews:
             self._send_preview(preview, entry)
@@ -520,15 +530,14 @@ class CameraModule:
             condition=body.exposure,
             deadline=now_pc + wait_ms / 1000,
             tag=body.tag,
+            after_pc=now_pc if body.after_ms is None else None,
         )
         # 버퍼에 이미 맞는 장은 잠금 안에서 먼저 번호를 매긴다: 그사이 새 장이 앞 차례를 가져가지 않는다
         with self._lock:
             buffered = list(self._buffer)
-            if buffered and after_ms < buffered[0].captured_ms:
+            if buffered and item.after(buffered[0]):
                 item.early = True
-            ready = [e for e in buffered if e.captured_ms > after_ms and fits(e, item.condition)][
-                : item.count
-            ]
+            ready = [e for e in buffered if item.after(e) and fits(e, item.condition)][: item.count]
             item.sent.extend(e.number for e in ready)
             finished = len(item.sent) >= item.count
             if not finished:

@@ -6,6 +6,8 @@ import threading
 import time
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 import simplejpeg
 import zenoh
@@ -14,7 +16,7 @@ from horibot_bus.camera import Camera, CameraError, unpack
 from horibot_bus.session import config
 
 from horibot_camera_module.module import CameraModule
-from horibot_camera_module.source import FakeSource
+from horibot_camera_module.source import FakeSource, ReplaySource, SourceFrame
 
 REPO = Path(__file__).resolve().parents[3]
 FPS = 20.0
@@ -198,3 +200,41 @@ def test_recording_pauses_while_the_arm_is_off_or_locked(
     with (folder / "frames.csv").open(encoding="utf-8", newline="") as f:
         tags = [row["tag"] for row in csv.DictReader(f)]
     assert tags == ["ready"], "무손실 장은 팔이 일어나 있을 때 답한 장만 남는다"
+
+
+class JumpyReplay(ReplaySource):
+    """기록 재생인데 장을 낼 때마다 모듈의 셀 시계가 50 ms 뒤로 뛴다: 시뮬레이션 셀 시계를 받아 바꾼 버스 시각이
+    표본마다 ±10 ms쯤 흔들리는 것(2026-12-10 jenga 톡 리허설)을 키운 것이다."""
+
+    module: CameraModule | None = None
+
+    def read(self, timeout_s: float) -> SourceFrame | None:
+        frame = super().read(timeout_s)
+        if frame is not None and self.module is not None:
+            self.module.clock.heard(self.module.clock.now() - 50.0)
+        return frame
+
+
+def test_asking_for_frames_after_now_counts_them_by_the_module_clock(
+    router: str, client: zenoh.Session, tmp_path: Path
+) -> None:
+    """ "지금 뒤"의 장은 받은 때의 PC 시각으로 센다: 기록 재생은 물은 수만큼만 장을 내서, 셀 시계로 바꾼 시각이 흔들려
+    물은 직후의 장을 앞으로 세면 모자란 장을 끝내 못 채운다 (12-10 리허설: 두 번째 물음마다 장 하나가 빠져 실패)."""
+    depth = np.zeros((H, W), np.uint16)
+    with (tmp_path / "frames.csv").open("w", encoding="utf-8", newline="") as f:
+        f.write("depth\n")
+        for k in range(8):
+            cv2.imwrite(str(tmp_path / f"{k}_depth.png"), depth)
+            f.write(f"{k}_depth.png\n")
+    session = zenoh.open(config(connect=router))
+    source = JumpyReplay(tmp_path, period_s=0.01)
+    module = CameraModule(session, "wrist", source, pause_when_idle=False)  # type: ignore[arg-type]
+    source.module = module
+    module.start()
+    try:
+        camera = Camera(client, "wrist", sender="test")
+        for _ in range(3):
+            got = camera.frames(2, streams=["depth"], timeout_ms=1500)
+            assert len(got) == 2
+    finally:
+        stop(session, module)
