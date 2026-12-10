@@ -174,7 +174,8 @@ pub enum Mode {
     /// 토크를 끈 채 식힌다 ([`RunLoop::cool_off`]): 서보를 읽어 온도만 보고, 목표를 쓰지 않고 꺼진 토크를 고장으로
     /// 보지 않는다. 팔은 쉬는 자세의 선반에 앉아 있다. [`RunLoop::cool_on`]으로 다시 켜고 붙잡는다
     Cooling,
-    /// 고장: 새 목표를 쓰지 않는다. 사람이 풀기 전에는 궤적을 받지 않는다
+    /// 고장: 팔 관절을 앞당김 없이 읽은 자리에 세우는 목표를 한 번 쓴 뒤로는 새 목표를 쓰지 않는다. 사람이 풀기
+    /// 전에는 궤적을 받지 않는다
     Fault(String),
 }
 
@@ -1563,22 +1564,14 @@ impl<B: ServoBus> RunLoop<B> {
                 continue;
             };
             if let Some(measured) = self.angle_now(id) {
-                let error = (measured - (self.following[index] + self.corrections[index])).abs();
-                self.lagging[index] = if error > self.motions[index].following_error {
+                let off = measured - (self.following[index] + self.corrections[index]);
+                self.lagging[index] = if off.abs() > self.motions[index].following_error {
                     self.lagging[index] + dt
                 } else {
                     0.0
                 };
                 if self.lagging[index] >= settings.following_time {
-                    return Some((
-                        index,
-                        format!(
-                            "{}: 목표에서 {:.1}° 벗어난 채 {:.2}초가 지났다 (막혔거나 부딪혔을 수 있다)",
-                            self.name(id),
-                            error.to_degrees(),
-                            self.lagging[index]
-                        ),
-                    ));
+                    return Some((index, self.following_reason(index, off)));
                 }
             }
             let strained = state.torque_limit > 0
@@ -1606,24 +1599,61 @@ impl<B: ServoBus> RunLoop<B> {
         None
     }
 
-    /// 막힌 관절이 더 밀지 않게, 그 관절의 목표를 읽은 위치(소프트 한계 안)로 옮겨 한 번 쓴다. 보정은 0으로 두고,
-    /// 다른 관절은 지난 목표 그대로다.
+    /// 따라가기 정지의 까닭 글 (`off`는 읽은 위치 - 쓴 목표에서 앞당김을 뺀 것 [rad]). 움직이는 중(지난 박자에
+    /// 쓴 목표에 앞당김이 있다)이면 앞선 것과 뒤처진 것을 가른다: 앞당긴 서보 목표 안에서 앞섰으면 서보의 실제 늦음이
+    /// 앞당김보다 작은 것이고(2026-12-10 J4), 뒤처졌으면 막혔거나 부딪힌 것이다.
+    fn following_reason(&self, index: usize, off: f64) -> String {
+        let (name, lagging) = (self.name(self.ids[index]), self.lagging[index]);
+        let (error, lead) = (off.abs().to_degrees(), self.leads[index]);
+        let ahead = lead.abs().to_degrees();
+        if lead == 0.0 {
+            format!(
+                "{name}: 목표에서 {error:.1}° 벗어난 채 {lagging:.2}초가 지났다 (막혔거나 부딪혔을 수 있다)"
+            )
+        } else if off.signum() != lead.signum() {
+            format!(
+                "{name}: 목표보다 {error:.1}° 뒤처진 채 {lagging:.2}초가 지났다 (막혔거나 부딪혔을 수 있다)"
+            )
+        } else if off.abs() <= lead.abs() {
+            format!(
+                "{name}: 움직이는 쪽으로 목표보다 {error:.1}° 앞선 채 {lagging:.2}초가 지났다 (서보 목표는 앞당김으로 \
+                 {ahead:.1}° 앞이다: 이 짐과 방향에서는 앞당김이 서보의 실제 늦음보다 크다)"
+            )
+        } else {
+            format!(
+                "{name}: 움직이는 쪽으로 목표보다 {error:.1}° 앞선 채 {lagging:.2}초가 지났다 (앞당긴 서보 목표 \
+                 {ahead:.1}°보다도 앞섰다: 밀렸을 수 있다)"
+            )
+        }
+    }
+
+    /// 막힌 관절이 더 밀지 않게 그 관절의 처짐 보정을 0으로 둔다. 목표는 이어 부르는 고장이 모든 팔 관절과 같이
+    /// 읽은 자리로 옮겨 쓴다 ([`RunLoop::hold_where_measured`]).
     fn relax(&mut self, index: usize) {
-        let id = self.ids[index];
-        let (Some(measured), Ok(limits)) = (self.angle_now(id), self.angle_limits()) else {
-            return;
-        };
-        let (low, high) = limits[index];
-        self.following[index] = measured.clamp(low, high);
-        self.refresh_joint_targets();
         self.corrections[index] = 0.0;
         self.pushed[index] = 0.0;
         self.moved_side[index] = 0.0;
         self.edges[index] = [None, None];
         self.breaking[index] = None;
         self.crossing[index] = Crossing::Ready;
-        self.playing = None;
-        self.jog = None;
+    }
+
+    /// 고장으로 설 때 팔 관절마다 목표를 마지막에 읽은 자리(소프트 한계 안)로 옮기고 앞당김을 빼서 한 번 쓴다
+    /// (0047의 2: 멈추면 토크를 켠 채 버틴다). 앞당김을 남기면 서보는 선 궤적보다 앞당김만큼 앞선 목표까지 더 간다:
+    /// 2026-12-10 J4가 따라가기 검사에 걸려 선 뒤 앞당김으로 11°, 걸리지 않은 J6도 6.7° 더 갔다. 처짐 보정은 두어
+    /// 짐에 눌려 처지지 않게 한다 (막힌 관절은 [`RunLoop::relax`]가 먼저 뺀다). 읽은 자리가 없는 관절은 지난 목표다.
+    /// 쓰지 못하면(통신 고장) 서보는 마지막에 쓴 목표를 잡고 있다.
+    fn hold_where_measured(&mut self) {
+        let Ok(limits) = self.angle_limits() else {
+            return;
+        };
+        for (index, &(low, high)) in limits.iter().enumerate() {
+            if let Some(measured) = self.angle_now(self.ids[index]) {
+                self.following[index] = measured.clamp(low, high);
+            }
+        }
+        self.leads.iter_mut().for_each(|lead| *lead = 0.0);
+        self.refresh_joint_targets();
         if let Ok(goals) = self.goals() {
             let _ = self.joints.write_goals(&goals);
         }
@@ -2225,12 +2255,18 @@ impl<B: ServoBus> RunLoop<B> {
             .collect()
     }
 
+    /// 고장으로 멈춘다: 궤적과 조그를 버리고 팔 관절을 읽은 자리에 세운다 ([`RunLoop::hold_where_measured`]). 토크를
+    /// 끄고 식히던 중이면 목표를 쓰지 않는다.
     fn fault(&mut self, kind: FaultKind, servo: Option<u8>, reason: String) {
         self.playing = None;
         self.jog = None;
         if !matches!(self.mode, Mode::Fault(_)) {
+            let cooling = self.mode == Mode::Cooling;
             self.mode = Mode::Fault(reason);
             self.fault_kind = Some((kind, servo));
+            if !cooling {
+                self.hold_where_measured();
+            }
         }
     }
 
@@ -2915,6 +2951,73 @@ mod tests {
         // 오차가 0.2 rad를 넘기까지 0.2초, 넘은 채 0.3초
         assert!((45..=55).contains(&ticks), "{ticks}");
         // 막힌 관절은 읽은 자리를 목표로 두어 더 밀지 않는다
+        let servo = fake(&mut run, 0);
+        assert_eq!(
+            servo.get(reg::GOAL_POSITION),
+            servo.get(reg::PRESENT_POSITION)
+        );
+    }
+
+    /// 고장 날 때까지 박자를 돌린다 (`most` 박자까지). 고장의 까닭.
+    fn until_fault(run: &mut RunLoop<Bus<FakePort>>, most: usize) -> String {
+        for _ in 0..most {
+            if let Mode::Fault(reason) = run.tick(DT) {
+                return reason.clone();
+            }
+        }
+        panic!("고장 나지 않았다: {:?}", run.mode());
+    }
+
+    /// 2026-12-10 J4: 앞당김(45°/s에서 11.7°)이 서보의 실제 늦음보다 커서 궤적보다 6.9° 앞서 따라가기 검사에
+    /// 걸렸고, 선 뒤에도 서보 목표에 앞당김이 남아 J4가 11°, 걸리지 않은 J6도 6.7° 더 갔다.
+    #[test]
+    fn a_fault_holds_every_joint_where_it_was_read_without_the_lead() {
+        let mut run = two_joints();
+        run.set_lead(0.3);
+        // 서보가 쓴 목표를 5박자 늦게 따른다: j3는 앞당김 0.3 rad보다 덜 늦어 목표보다 0.25 rad 앞선다
+        for index in 0..2 {
+            fake(&mut run, index).response_delay = 5;
+        }
+        run.submit(line([1.0, 0.5], 1.0)).unwrap();
+        let reason = until_fault(&mut run, 100);
+        assert!(reason.contains("j3: 움직이는 쪽으로 목표보다"), "{reason}");
+        assert!(
+            reason.contains("앞당김이 서보의 실제 늦음보다 크다"),
+            "{reason}"
+        );
+        // 걸린 j3도 걸리지 않은 j4도 앞당김 없이 이 박자에 읽은 자리를 목표로 쓴다
+        let read: Vec<i32> = run
+            .states()
+            .iter()
+            .map(|(_, state)| state.position)
+            .collect();
+        for (index, position) in read.into_iter().enumerate() {
+            assert_eq!(
+                fake(&mut run, index).get(reg::GOAL_POSITION),
+                position,
+                "{index}"
+            );
+        }
+        assert_eq!(run.leads(), &[0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_joint_falling_behind_its_led_goal_is_reported_as_blocked() {
+        let mut run = two_joints();
+        // 앞당김(j3 0.1 rad)이 따라가기 기준(0.2 rad)보다 작아 따라가는 동안은 걸리지 않는다
+        run.set_lead(0.1);
+        run.submit(line([1.0, 0.5], 1.0)).unwrap();
+        for _ in 0..20 {
+            run.tick(DT);
+        }
+        assert_eq!(run.mode(), &Mode::Moving);
+        fake(&mut run, 0).held = true;
+        let reason = until_fault(&mut run, 200);
+        assert!(
+            reason.contains("j3: 목표보다") && reason.contains("뒤처진"),
+            "{reason}"
+        );
+        assert!(reason.contains("막혔거나 부딪혔을 수 있다"), "{reason}");
         let servo = fake(&mut run, 0);
         assert_eq!(
             servo.get(reg::GOAL_POSITION),
