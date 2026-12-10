@@ -67,10 +67,11 @@ FRAME_COLUMNS = [
 ]
 
 
-def view_folder(started: datetime, host: str) -> Path:
-    """저장 폴더: records/camera/<날짜>_<시각>_d405-view-<파이>. 파이가 알리는 이름의 .local은 뺀다."""
+def view_folder(started: datetime, host: str, root: Path | None = None) -> Path:
+    """저장 폴더: <root, 기본 records/camera>/<날짜>_<시각>_d405-view-<파이>. 파이가 알리는 이름의 .local은 뺀다."""
     label = host.removesuffix(".local")
-    return ROOT / "records" / "camera" / f"{started:%Y-%m-%d_%H%M%S}_d405-view-{label}"
+    base = ROOT / "records" / "camera" if root is None else root
+    return base / f"{started:%Y-%m-%d_%H%M%S}_d405-view-{label}"
 
 
 def to_bgr(color_yuyv: np.ndarray) -> np.ndarray:
@@ -232,6 +233,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-window", action="store_true", help="창 없이 받고 저장만 한다")
     parser.add_argument(
+        "--out-root",
+        type=Path,
+        default=None,
+        help="저장 폴더를 만들 곳 (기본 records/camera). 무손실 모두 저장은 1280x720 · 5장/s에 초당 10 MB쯤이라"
+        " 레포 드라이브가 모자라면 다른 드라이브로 (2026-12-09 밤 D 드라이브가 찼다)",
+    )
+    parser.add_argument(
         "--stop-file",
         type=Path,
         default=None,
@@ -252,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         notes[key] = value
 
     started = datetime.now()
-    folder = view_folder(started, args.host)
+    folder = view_folder(started, args.host, args.out_root)
     saving = args.all or args.every > 0
     snapshots = Snapshots(folder, args.quality, args.lossless) if saving else None
     print(
