@@ -254,6 +254,41 @@ def room(b: pk.Builder) -> None:
     )
 
 
+# 탑 재기의 덩어리 (jenga `jenga_skills.scene.stale_tower`, 값은 jenga params의 [scene] stale_margin_mm·stale_above_mm와
+# [stack] gap_mm): 사람이 손댄 탑은 다시 재기 전까지 이 덩어리로 장면에 들어가고, 탑 재기는 그 장면에서 맨 위 보기 자세로
+# 간다. 그래서 맨 위 보기는 이 덩어리와 견주어 고른다 (2026-12-09 밤: 설계 탑과만 견준 10층 위 보기가 실물 판에서 덩어리에
+# 위팔이 걸려 막혔다)
+STALE_MARGIN = 20.0
+STALE_ABOVE = 75.0
+STALE_GAP = 1.0
+# 맨 위 보기 자세가 가장 가까운 것(덩어리, 팔 자신)과 떨어질 거리 [mm]: 로봇 모듈 serve가 끝 자세에 두는 여유 5.0 mm
+# (2026-12-09 밤 시뮬레이션: 아래팔 ↔ 그리퍼 몸통 3.7 mm에서 "여유를 1.3 mm 넘었다")에 1 mm를 더한 어림이다. 표 내기의
+# check는 그 쌍을 4 mm 안팎에서도 지나게 해서 serve와 다르다
+TOP_VIEW_CLEAR = 6.0
+
+
+def stale_half() -> float:
+    """탑 재기 덩어리의 반폭 [mm] (jenga `stale_tower`와 같은 셈)."""
+    return max(BLOCK_L, 3 * BLOCK_W + 2 * STALE_GAP) / 2 + STALE_MARGIN
+
+
+def stale_prims(t: Tower, layers: int) -> list[pk.Prim]:
+    """탑 재기 때 layers층 탑을 덮는 덩어리의 형상."""
+    b = pk.Builder()
+    h = stale_half() * MM
+    b.box(
+        0,
+        "tower",
+        (-h, -h, 0.0),
+        (h, h, (BLOCK_T * layers + STALE_ABOVE) * MM),
+        material="tool",
+        mass=0.0,
+        group="탑",
+        frame=(t.center * MM, rotation(Z, t.yaw)),
+    )
+    return b.prims
+
+
 def scene_of(h: uc.Hori, fixed: list[pk.Prim]) -> pk.Scene:
     """팔과 책상에 고정된 것들의 장면. 그리퍼의 무게 덩어리(ur_arm.GRIPPER_LUMPS)는 형상이 아니라서 뺀다: 손가락의
     덩어리가 두 손가락 사이의 빈 곳에 있어, 밀 때 그 사이로 들어오는 탑 면과 겹친다."""
@@ -513,6 +548,133 @@ def pick_push(found: Sequence[Push], accept: Callable[[Push], bool] | None = Non
             if rest:
                 return min(rest, key=lambda p: p.load)
     return None
+
+
+# 톡 치기 (jenga `build/push-2026-12-09/analysis-2026-12-10.md`의 "톡 치고 보기", 2026-12-10): 도구 축을 탑 옆에서 끝면을
+# 따라 들이밀고 미는 손가락의 바깥 면을 끝면 앞에 둔 채, 팔은 서 있고 그리퍼를 벌려 블록을 민다. 몸통은 탑 옆 밖이다.
+# 손가락 끝 쪽이 끝면에 가까워지게 도구 축을 수평으로 TAP_TILTS만큼 돌린다: 손가락 뿌리(두께 10)가 줄기(8)·끝(5.4)보다
+# 두꺼워 곧게 대면 몸통 쪽 뿌리가 끝면 가장자리에 먼저 닿는다. 카메라(링크 5)는 이 자세에서 탑 옆면을 본다:
+# 위아래 층 끝면 여섯과 옆 블록 긴 옆면이 보이면 미는 쪽 움직임이 장에서 옆으로 보인다 (jenga
+# `build/tap-2026-12-10` 셈: 옆 블록은 5·7 ~ 12층에서 일곱 면이 다 보인다)
+TAP_OPEN = 32.0  # 톡 출발 자세의 열림 폭 [mm] (jenga params [tap] open_mm와 같아야 한다)
+TAP_GAP = 6.0  # 출발 자세에서 닿을 곳과 설계 끝면 사이 [mm]: 탑 재기·기구학 오차를 덮고 그리퍼를 벌려 다가간다
+TAP_OPEN_MAX = 50.0  # 톡에서 벌릴 수 있는 폭 [mm]: 32 + 2 × (6 + 3)
+TAP_TILTS = (6.0, 9.0, 12.0, 16.0)
+TAP_EDGE = 2.0  # 닿는 자리가 블록 끝면 가장자리에서 들어온 거리 [mm]
+_KNEE = gp.H_ROOT + gp.ROOT_H + (gp.LC - gp.SHANK_U)
+TAP_PROFILE = ((gp.LC, _KNEE), (gp.SHANK_U, gp.H_SHOULDER), (gp.BARB_U, gp.H_TIP))
+"""손가락 바깥 면: (두께 [mm], 그 두께가 끝나는 높이 H [mm]) - 뿌리, 줄기, 끝 (ur_arm.draw_gripper와 같다)"""
+
+
+def tap_contact(tilt: float) -> tuple[float, float]:
+    """기울기 tilt [rad]에서 미는 쪽으로 가장 나온 손가락 겉의 (두께, 높이 H)."""
+    return max(TAP_PROFILE, key=lambda p: p[0] * math.cos(tilt) + p[1] * math.sin(tilt))
+
+
+def tap_pose(
+    t: Tower, layer: int, i: int, sign: int, s: int, f: int, tilt: float, wc: float, gap: float
+) -> Mat:
+    """블록 (층, 자리)를 sign 쪽으로 미는 그리퍼 톡 자세: 몸통은 층의 늘어선 방향 s 쪽 탑 옆, 미는 손가락은 도구 f·x,
+    닿는 곳은 끝면 위 탑 가운데 줄에서 wc [mm] 자리이고 끝면에서 gap [mm] 앞."""
+    a, w = t.axis(layer), t.across(layer)
+    dpush = sign * a
+    d_tool = -s * w * math.cos(tilt) + dpush * math.sin(tilt)
+    n_push = dpush * math.cos(tilt) + s * w * math.sin(tilt)
+    thick, hc = tap_contact(tilt)
+    face_mid = t.block(layer, 0) - dpush * BLOCK_L / 2
+    point = face_mid + w * wc - dpush * gap
+    return flange_pose(point, f * n_push, d_tool, (f * (TAP_OPEN / 2 + thick), hc, 0.0))
+
+
+def tap_seen(h: uc.Hori, scene: pk.Scene, q: np.ndarray, t: Tower, layer: int, s: int) -> int:
+    """톡 자세에서 D405 컬러 눈이 FACE_SEEN 넘게 보는 이웃 면 수 (위아래 층의 s 쪽 끝면 여섯, 과녁 층 s 쪽 옆 블록의
+    긴 옆면). 시선이 팔·그리퍼·탑에 막히지 않고 화면 안인 점의 몫이다."""
+    w = t.across(layer)
+    faces = []
+    for k in (layer + 1, layer - 1):
+        if 1 <= k <= LAYERS:
+            for j in (-1, 0, 1):
+                faces.append((t.block(k, j) + s * w * BLOCK_L / 2, t.across(k), FACE_GRID))
+    long_grid = tuple((a, v) for v in (-7.0, 0.0, 7.0) for a in (-30.0, -15.0, 0.0, 15.0, 30.0))
+    faces.append((t.block(layer, s) + s * w * BLOCK_W / 2, t.axis(layer), long_grid))
+    color, _right, rot = eyes(h, q)
+    m, d = scene.model, scene.data
+    d.qpos[:] = q
+    mujoco.mj_forward(m, d)
+    link5 = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "link5")
+    geomid = np.zeros(1, dtype=np.int32)
+    up = np.asarray(Z, dtype=np.float64)
+    count = 0
+    for center, across, grid in faces:
+        seen = 0
+        for a_, v in grid:
+            p = (center + across * a_ + up * v + s * w * 1.0) * MM
+            vec = p - color
+            depth = float(vec @ rot[:, 2])
+            inside = (
+                depth > 0
+                and abs(math.atan2(float(vec @ rot[:, 1]), depth)) <= FOV_HALF[0]
+                and abs(math.atan2(float(vec @ rot[:, 0]), depth)) <= FOV_HALF[1]
+            )
+            hit = mujoco.mj_ray(m, d, color, vec, None, 1, link5, geomid)
+            seen += int(inside and not 0 <= hit < 0.999)
+        count += int(seen / len(grid) >= FACE_SEEN)
+    return count
+
+
+@dataclass(frozen=True, eq=False)
+class Tap:
+    """그리퍼 톡 자세 하나 (tap_pose): 출발 자세(끝면 TAP_GAP 앞, TAP_OPEN)의 관절 각과 고른 값."""
+
+    q: np.ndarray
+    s: int
+    f: int
+    tilt_deg: float
+    wc: float
+    off_center: float  # 닿는 자리가 블록 끝면 가운데에서 떨어진 거리 [mm]
+    seen: int  # tap_seen
+
+
+def taps(sc: Scenes, layer: int, i: int, sign: int) -> list[Tap]:
+    """블록 (층, 자리)를 sign 쪽으로 미는 그리퍼 톡 출발 자세 모두: 몸통 쪽 s(먼 옆 블록 쪽은 손가락이 못 닿는다) ×
+    미는 손가락 둘 × TAP_TILTS × 닿는 자리 다섯 × IK 해. 출발 자세는 손가락이 끝면에서 TAP_GAP 떨어져 있어 도구까지
+    탑과 장면의 닿음 여유(2 mm) 밖이어야 한다. 벌리는 동안은 미는 손가락만 탑 쪽으로 가고, 다른 손가락은 탑 밖으로
+    나가며 몸통은 서 있다."""
+    # 가운데 블록은 옆에서 보면 과녁이 옆 블록 뒤에 가려, 그리퍼를 벌리며 과녁이 움직였는지 볼 수 없다 (jenga는 팔 톡으로
+    # 친다, 2026-12-10). 옆 블록은 과녁의 긴 옆면이 보인다 (tap_seen의 일곱째 면)
+    if i == 0:
+        return []
+    h0 = arm(TAP_OPEN, 0.0)
+    s0 = sc.get(h0, ("full", sc.layers), lambda: tower_prims(sc.t, sc.layers))
+    out = []
+    for s in (1, -1):
+        if i == -s:
+            continue
+        lo = i * BLOCK_W - BLOCK_W / 2 + TAP_EDGE
+        hi = i * BLOCK_W + BLOCK_W / 2 - TAP_EDGE
+        for tilt_deg in TAP_TILTS:
+            tilt = tilt_deg * DEG
+            for wc in np.linspace(lo, hi, 5):
+                for f in (1, -1):
+                    start = tap_pose(sc.t, layer, i, sign, s, f, tilt, float(wc), TAP_GAP)
+                    for path in chains(h0, [(s0, start)]):
+                        out.append(
+                            Tap(
+                                path[0],
+                                s,
+                                f,
+                                tilt_deg,
+                                float(wc),
+                                abs(float(wc) - i * BLOCK_W),
+                                tap_seen(h0, s0, path[0], sc.t, layer, s),
+                            )
+                        )
+    return out
+
+
+def tap_rank(p: Tap) -> tuple[int, float]:
+    """톡 고르기: 이웃 면이 많이 보이고, 옆으로 미는 몫(sin 기울기)과 가운데에서 비킨 거리가 작은 것."""
+    return (p.seen, -(p.off_center + 25.0 * math.sin(p.tilt_deg * DEG)))
 
 
 def push_ok(sc: Scenes, layer: int, i: int, sign: int) -> list[np.ndarray] | None:
@@ -826,13 +988,16 @@ def look(
     point: np.ndarray,
     normal: np.ndarray,
     near: np.ndarray | None = None,
+    sight: pk.Scene | None = None,
 ) -> tuple[np.ndarray, float, float] | None:
     """면 위의 점을 D405로 보는 자세 하나: (관절 각, 거리, 시선 각). 손가락은 다 벌려 둔다.
 
     도구 축을 면 쪽으로 두고, 렌즈에서 그 점까지 도구 축을 따라 VIEW_DEPTHS만큼 떨어진다.
-    near를 주면 보는 자세 가운데 J1 ~ J5가 near와 가장 가까운 것을 고르고, 없으면 시선이 면에 가장 곧은 것을 고른다."""
+    near를 주면 보는 자세 가운데 J1 ~ J5가 near와 가장 가까운 것을 고르고, 없으면 시선이 면에 가장 곧은 것을 고른다.
+    sight를 주면 시선이 가리는지는 그 장면으로 보고, scene으로는 팔이 부딪히는지만 본다 (탑 재기의 덩어리는 팔이 피할
+    부피이고 보는 점이 그 안에 있다)."""
     best: tuple[float, np.ndarray, float, float] | None = None
-    for group in look_all(h, scene, point, normal):
+    for group in look_all(h, scene, point, normal, sight):
         for q, dist, inc in group:
             cost = inc if near is None else float(np.abs(q[:5] - near[:5]).max())
             if best is None or cost < best[0]:
@@ -843,10 +1008,14 @@ def look(
 
 
 def look_all(
-    h: uc.Hori, scene: pk.Scene, point: np.ndarray, normal: np.ndarray
+    h: uc.Hori,
+    scene: pk.Scene,
+    point: np.ndarray,
+    normal: np.ndarray,
+    sight: pk.Scene | None = None,
 ) -> Iterator[list[tuple[np.ndarray, float, float]]]:
     """면 위의 점을 D405로 보는 자세들 ([`look`]의 후보): 도구 축 방향과 보는 거리마다 찾은 (관절 각, 거리, 시선 각)의
-    묶음."""
+    묶음. sight는 [`look`]과 같다."""
     for a in _directions(normal):
         helper = np.array([0.0, 0.0, 1.0]) if abs(a[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
         u = np.cross(helper, a)
@@ -858,7 +1027,7 @@ def look_all(
             for k in range(4):
                 x_t = u * math.cos(k * 45 * DEG) + w * math.sin(k * 45 * DEG)
                 for q in free(h, scene, flange_pose(tcp, x_t, a, (0.0, gp.H_TCP, 0.0))):
-                    seen = sees(h, scene, q, point, normal)
+                    seen = sees(h, scene if sight is None else sight, q, point, normal)
                     if seen is not None:
                         group.append((q, *seen))
             yield group
@@ -928,10 +1097,13 @@ def _flange_m(q: np.ndarray) -> list[list[float]]:
 
 
 def _run_check(
-    stem: str, moves: Sequence[tuple[str, np.ndarray, np.ndarray]], extra: Sequence[str]
+    stem: str,
+    moves: Sequence[tuple[str, np.ndarray, np.ndarray]],
+    extra: Sequence[str],
+    fingers: float = OPEN_PUSH,
 ) -> tuple[dict[str, dict], str]:
     """로봇 모듈 check에 (이름, 시작, 끝) 곧은 길을 플랜지 자세로 묻는다 (시작과 끝이 같으면 그 자리에 서는 물음):
-    이름 → 답과 기구학 지문."""
+    이름 → 답과 기구학 지문. fingers는 손가락의 열림 폭 [mm]이다."""
     out = PUSH_VIEW_FILE.parent
     queries, answers = out / f"{stem}-queries.json", out / f"{stem}-answers.json"
     body = {"queries": []}
@@ -948,7 +1120,7 @@ def _run_check(
         [
             *("cargo", "run", "-q", "--release", "-p", "horibot-robot-module", "--", "check"),
             *("--model", str(MODEL_FILE), *extra),
-            *("--fingers", f"{OPEN_PUSH:g}", "--queries", str(queries), "--out", str(answers)),
+            *("--fingers", f"{fingers:g}", "--queries", str(queries), "--out", str(answers)),
         ],
         cwd=REPO_ROOT,
         check=False,
@@ -967,6 +1139,8 @@ def module_check(
     named: Sequence[tuple[str, np.ndarray]],
     layers: int = LAYERS,
     inside: Sequence[tuple[str, np.ndarray, np.ndarray]] = (),
+    stale: bool = False,
+    fingers: float = OPEN_PUSH,
 ) -> tuple[dict[str, dict], str]:
     """로봇 모듈 check로 되는지: 이름 → 답(ok, distance_mm, what, q_deg)과 로봇 모델의 기구학 지문.
 
@@ -975,25 +1149,28 @@ def module_check(
     각으로 서므로 q_deg(끝 자세)가 그것이다. 설계 관절 각에서 BRANCH_DEG 넘게 돈 관절이 있으면 다른 해라 막힌 것으로
     본다.
     - named: 그 자세에 선다. 컨트롤러와 같은 형상과 여유(길 찾기의 덧여유 포함)로 layers층 탑 상자 하나(여유
-      MODULE_MARGIN)와 견준다.
+      MODULE_MARGIN)와 견준다. stale이면 탑 상자 대신 탑 재기의 덩어리(STALE_*)다.
     - inside: (이름, 시작, 끝)의 짧은 곧은 길 (미는 줄의 토막). 미는 손가락이 블록 자리에 들어 탑 상자로는 볼 수
       없다. 로봇 자신·책상·벽만 컨트롤러의 여유(덧여유 없이)로 본다: 컨트롤러가 그 길을 막는지다.
-    손가락은 OPEN_PUSH. 로봇 모델 파일을 먼저 다시 쓴다."""
-    half = t.half
+    손가락은 fingers [mm] 벌린다 (밀기는 OPEN_PUSH, 그리퍼 톡은 TAP_OPEN). 로봇 모델 파일을 먼저 다시 쓴다."""
+    half = stale_half() if stale else t.half
+    top = BLOCK_T * layers + (STALE_ABOVE if stale else 0.0)
     tower = solid(
         Pos(t.x, t.y, 0.0)
-        * (Rot(0, 0, math.degrees(t.yaw)) * box(-half, half, -half, half, 0.0, BLOCK_T * layers))
+        * (Rot(0, 0, math.degrees(t.yaw)) * box(-half, half, -half, half, 0.0, top))
     )
     scene_file = scn.write(
         PUSH_VIEW_FILE.parent / "push-view-scene.json",
-        f"젠가 {layers}층 탑",
+        f"젠가 {layers}층 탑" + (" 덩어리 (탑 재기)" if stale else ""),
         [scn.SceneObject("탑", tower, MODULE_MARGIN)],
     )
     _write_model_file()
     stands = [(name, q, q) for name, q in named]
-    answers, kinematics_hash = _run_check("push-view", stands, ("--scene", str(scene_file)))
+    answers, kinematics_hash = _run_check(
+        "push-view", stands, ("--scene", str(scene_file)), fingers
+    )
     if inside:
-        more, _ = _run_check("push-inside", inside, ("--extra-margin", "0"))
+        more, _ = _run_check("push-inside", inside, ("--extra-margin", "0"), fingers)
         answers |= more
     design = {name: (_deg(a), _deg(b)) for name, a, b in [*stands, *inside]}
     for name, a in answers.items():
@@ -1251,7 +1428,9 @@ def export_poses(t: Tower, layers: int, out: Path, tops: Sequence[int] = ()) -> 
       자리에서 도구 축으로 50 mm 뒤.
     - 탑 위에 놓기 `jenga/놓기/{층}/{자리}/{쪽}/{eta}`: layers + 1층과 layers + 2층 (놓으며 탑이 자란다). 출발 자세는
       놓는 자리 LIFT 위.
-    - 맨 위 보기 `jenga/보기/위/{층}`: tops의 층마다.
+    - 그리퍼 톡 `jenga/톡/{층}/{자리}/{쪽}`: 블록마다 taps 가운데 이웃 면이 다섯 넘게 보이는 것을 tap_rank 차례로
+      앞 다섯까지 보고, 로봇 모듈을 지난 첫 것. 출발 자세는 손가락이 끝면 TAP_GAP 앞, 열림 TAP_OPEN이다.
+    - 맨 위 보기 `jenga/보기/위/{층}`: tops의 층마다. 탑 재기가 장면에 넣는 덩어리(STALE_*)와 견준다.
     - 대기 `jenga/대기`와 집는 자리 보기 `jenga/보기/집는자리`: 실물에서 간 R1 관절 각(READY_DEG, PICK_VIEW_DEG)을 그대로
       둔다 (처음 쌓기, jenga 걸음 3). 처음 쌓기의 놓을 자리는 jenga가 잰 블록에서 셈해 끝점 자세로 가므로 표에 없다.
 
@@ -1327,6 +1506,41 @@ def export_poses(t: Tower, layers: int, out: Path, tops: Sequence[int] = ()) -> 
                 f"  - 옆에서 잡기 eta {_SIGN[eta]}: {'됨' if q is not None else '안 됨'}"
             )
 
+    # 그리퍼 톡 `jenga/톡/{층}/{자리}/{쪽}` (2026-12-10, jenga "톡 치고 보기"): 블록마다 이웃 면이 다섯 넘게 보이는
+    # 후보를 tap_rank 차례로 앞 다섯까지 로봇 모듈로 보고(그 탑 상자, 여유 MODULE_MARGIN) 지난 첫 것을 쓴다. 없으면 jenga는
+    # 그 블록을 팔 톡(밀기 자세)으로 친다
+    tap_stands: list[tuple[str, np.ndarray]] = []
+    tap_cands: dict[tuple[int, int, int], list[Tap]] = {}
+    for k in range(SKIP_LAYERS + 1, layers + 1):
+        for i in (-1, 0, 1):
+            for s in (1, -1):
+                found = sorted(
+                    (p for p in taps(sc, k, i, s) if p.seen >= 5), key=tap_rank, reverse=True
+                )[:5]
+                tap_cands[(k, i, s)] = found
+                tap_stands.extend((f"톡 {k} {i} {s} #{n}", p.q) for n, p in enumerate(found))
+    tap_got, _ = (
+        module_check(t, tap_stands, layers=layers, fingers=TAP_OPEN) if tap_stands else ({}, "")
+    )
+    for (k, i, s), found in tap_cands.items():
+        where = f"{k}층 {i:+d} {_SIGN[s]}"
+        passed = [
+            (n, p)
+            for n, p in enumerate(found)
+            if (a := tap_got.get(f"톡 {k} {i} {s} #{n}")) is not None and a["ok"]
+        ]
+        if not passed:
+            report_rows.append(
+                f"- 그리퍼 톡 {where}: {'보는 자세 없음' if not found else '검사를 지난 자세 없음'}"
+            )
+            continue
+        n, p = passed[0]
+        poses[f"jenga/톡/{k:02d}/{_INDEX[i]}/{_SIGN[s]}"] = tap_got[f"톡 {k} {i} {s} #{n}"]["q_deg"]
+        report_rows.append(
+            f"- 그리퍼 톡 {where}: 됨 (기울기 {p.tilt_deg:g}°, 가운데에서 {p.off_center:.1f} mm,"
+            f" 보이는 이웃 면 {p.seen}/7)"
+        )
+
     # 탑 위에 놓기 (탑이 top층일 때 top + 1층에)
     for top in (layers, layers + 1):
         h = arm(OPEN_SIDE, BLOCK_G)
@@ -1359,25 +1573,37 @@ def export_poses(t: Tower, layers: int, out: Path, tops: Sequence[int] = ()) -> 
         )
 
     # 맨 위를 보는 자세 `jenga/보기/위/{층}` (탑 재기, 2026-12-09): 사람이 쌓은 탑의 자리·방향·높이를 판 맨 앞에 사진으로
-    # 잰다. 탑이 n층일 때 맨 위 가운데를 D405로 보는 자세(look)를 그 높이 탑 상자와 로봇 모듈로 본다
+    # 잰다. 탑이 n층일 때 맨 위 가운데를 D405로 보는 자세(look)를, 탑 재기가 그때 장면에 넣는 덩어리(STALE_*)와 로봇
+    # 모듈로 본다. 시선이 가리는지는 n층 탑으로 본다 (보는 점이 덩어리 안이다)
     h = arm(OPEN_PUSH, 0.0)
     for n in tops:
-        scene = scene_of(h, tower_prims(t, n))
-        found = look(h, scene, t.center + np.array([0.0, 0.0, BLOCK_T * n]), np.asarray(Z, float))
-        if found is None:
-            report_rows.append(f"- 맨 위 보기 {n}층: 보는 자세 없음")
-            continue
-        q, dist, inc = found
-        got, _ = module_check(t, [(f"위 {n}", q)], layers=n)
-        a = got.get(f"위 {n}")
-        if a is None or not a["ok"]:
+        scene = scene_of(h, stale_prims(t, n))
+        sight = scene_of(h, tower_prims(t, n))
+        top = t.center + np.array([0.0, 0.0, BLOCK_T * n])
+        # 후보를 다 모아 한 번에 로봇 모듈로 보고, 시선이 곧은 차례로 TOP_VIEW_CLEAR 넘게 떨어진 첫 자세를 쓴다
+        cands = sorted(
+            (c for group in look_all(h, scene, top, np.asarray(Z, float), sight) for c in group),
+            key=lambda c: c[2],
+        )
+        named = [(f"위 {n} #{k}", c[0]) for k, c in enumerate(cands)]
+        got, _ = module_check(t, named, layers=n, stale=True) if named else ({}, "")
+        pick = None
+        for k, (_, dist, inc) in enumerate(cands):
+            a = got.get(f"위 {n} #{k}")
+            if a is not None and a["ok"] and a["distance_mm"] >= TOP_VIEW_CLEAR:
+                pick = (a, dist, inc)
+                break
+        if pick is None:
             report_rows.append(
-                f"- 맨 위 보기 {n}층: 검사에 걸림 ({None if a is None else a['what']})"
+                f"- 맨 위 보기 {n}층: 후보 {len(cands)}개 가운데 {TOP_VIEW_CLEAR:g} mm 넘게 떨어져 검사를"
+                " 지난 것 없음"
             )
             continue
+        a, dist, inc = pick
         poses[f"jenga/보기/위/{n:02d}"] = a["q_deg"]
         report_rows.append(
-            f"- 맨 위 보기 {n}층: 됨 (거리 {dist * 100:.0f} cm, 시선이 면에서 {inc / DEG:.0f}° 기움)"
+            f"- 맨 위 보기 {n}층: 됨 (거리 {dist * 100:.0f} cm, 시선이 면에서 {inc / DEG:.0f}° 기움,"
+            f" 후보 {len(cands)}개, 가장 가까운 것 {a['what']})"
         )
 
     # 대기와 집는 자리 보기 (jenga 0003의 9의 걸음 3, 처음 쌓기): 12-07·12-08 실물 판에서 R1 도구로 간 관절 각을 그대로
