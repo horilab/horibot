@@ -1116,6 +1116,9 @@ def _run_check(
             }
         )
     queries.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    # 지난 답이 남아 있으면 check가 돌지 못해도 그 답을 읽는다: 2026-12-10 밤 도는 로봇 모듈이 실행 파일을 잡고
+    # 있어 cargo가 다시 짓지 못했는데(종료 코드 101) 지난 답을 읽어 자세 표가 없는 이름으로 멈췄다
+    answers.unlink(missing_ok=True)
     run = subprocess.run(
         [
             *("cargo", "run", "-q", "--release", "-p", "horibot-robot-module", "--", "check"),
@@ -1128,8 +1131,11 @@ def _run_check(
         text=True,
         encoding="utf-8",
     )
-    if run.returncode == 2:
-        raise RuntimeError(f"로봇 모듈의 check를 돌리지 못했다: {run.stderr.strip()}")
+    # check는 다 지나면 0, 막힌 물음이 있으면 1(답은 썼다), 돌지 못하면 2다. 그 밖(cargo가 짓지 못함)도 돌지 못한 것이다
+    if run.returncode not in (0, 1):
+        raise RuntimeError(
+            f"로봇 모듈의 check를 돌리지 못했다 (종료 코드 {run.returncode}): {run.stderr.strip()}"
+        )
     data = json.loads(answers.read_text(encoding="utf-8"))
     return {a["name"]: a for a in data["answers"]}, data["kinematics_hash"]
 

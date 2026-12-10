@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -166,3 +169,29 @@ def test_layer_three_is_skipped_because_the_gripper_body_meets_the_desk() -> Non
     assert jg.SKIP_LAYERS == 3
     assert jg.BLOCK_T * 2.5 - gp.HOUSE_HL < jg.DESK_GAP
     assert jg.BLOCK_T * 3.5 - gp.HOUSE_HL > jg.DESK_GAP + 10.0
+
+
+def test_module_check_that_did_not_run_is_not_read_from_an_old_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """로봇 모듈 check가 0(다 지남)과 1(막힌 물음이 있고 답은 썼다) 밖으로 끝나면 멈추고, 지난 답을 읽지 않는다.
+    2026-12-10 밤 도는 로봇 모듈이 실행 파일을 잡고 있어 cargo가 다시 짓지 못했는데(101) 지난 답을 읽었다."""
+    monkeypatch.setattr(jg, "PUSH_VIEW_FILE", tmp_path / "push_view.json")
+    old = tmp_path / "t-answers.json"
+    old.write_text('{"answers": [], "kinematics_hash": "old"}', encoding="utf-8")
+
+    def locked(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 101, "", "error: failed to remove file")
+
+    monkeypatch.setattr(subprocess, "run", locked)
+    with pytest.raises(RuntimeError, match="종료 코드 101"):
+        jg._run_check("t", [], ())
+    assert not old.exists()
+
+    def blocked(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        out = Path(args[args.index("--out") + 1])
+        out.write_text('{"answers": [{"name": "a"}], "kinematics_hash": "h"}', encoding="utf-8")
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    monkeypatch.setattr(subprocess, "run", blocked)
+    assert jg._run_check("t", [], ()) == ({"a": {"name": "a"}}, "h")
