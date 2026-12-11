@@ -12,7 +12,7 @@
 
 ### 2026-12-12 jenga 실물 묶음 (기록은 jenga `build/real-stack-2026-12-12/plan.md`)
 
-- 로봇 모듈에 FK 물음을 더했다 (`FkQuery` → `FkAnswer`, 관절 각 → 셀 좌표 끝점, 조종권 없이, [0055](decisions/0055-robot-module-paths.md)). API 판이 0.26 → 0.27이라 hori1 컨트롤러도 다시 깐다 (로봇 모듈과 컨트롤러는 판이 같아야 붙는다).
+- 로봇 모듈에 FK 물음을 더했다 (`FkQuery` → `FkAnswer`, 관절 각 → 셀 좌표 끝점, 조종권 없이, [0055](decisions/0055-robot-module-paths.md)). API 판이 0.26 → 0.27이라 hori1 컨트롤러도 다시 깔았다 (로봇 모듈과 컨트롤러는 판이 같아야 붙는다): 2026-12-12 07:04 새 판 `20261212-070401-fcddd9e` (자가 점검 통과, 올린 뒤 속도 비율 100 %를 다시 50 %로).
 - 확인할 것: 설계 검토(`studies/jenga.py`)는 옆 잡기·탑 위 놓기를 다 "손가락이 위로 벌어짐"(`flange_pose(..., UP, ...)`)으로 셈하는데, 내보낸 자세 표(jenga `params/poses.json`)의 관절 각을 로봇 모듈 FK로 보면 도구 축이 셀 −x 쪽인 자세는 손가락이 아래로 벌어진다 (잡기 28개 가운데 25개, 놓기 15개 가운데 6개, jenga `build/real-stack-2026-12-12/flip-check.json`). 설계 기구학과 로봇 모델 기구학이 도구 좌표를 다르게 두는 것으로 보인다. jenga는 로봇 모듈 FK만 믿어 판에는 상관없게 고쳤다.
 
 ### 2026-12-10 밤 jenga 톡 판에서 나온 것 (기록은 jenga `build/tap-2026-12-10/run-plan.md`의 "판 진행")
