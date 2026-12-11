@@ -130,7 +130,11 @@ pub fn receive(core: &Arc<Core>, lane: &mpsc::UnboundedSender<Incoming>, query: 
     };
     if matches!(
         incoming.request.msg,
-        ToRobot::Path(_) | ToRobot::Chain(_) | ToRobot::Ik(_) | ToRobot::PoseList(_)
+        ToRobot::Path(_)
+            | ToRobot::Chain(_)
+            | ToRobot::Ik(_)
+            | ToRobot::Fk(_)
+            | ToRobot::PoseList(_)
     ) {
         let core = Arc::clone(core);
         tokio::spawn(async move { core.handle(incoming).await });
@@ -218,6 +222,7 @@ impl Core {
             ToRobot::Path(query) => self.path_request(query).await,
             ToRobot::Chain(query) => self.chain_request(query).await,
             ToRobot::Ik(query) => self.ik_request(query).await,
+            ToRobot::Fk(query) => self.fk_request(query).await,
             ToRobot::Gripper(command) => self.gripper_request(sender, request.id, command).await,
             ToRobot::PoseSet(set) => self.pose_set(sender, set).await,
             ToRobot::PoseDelete(name) => self.pose_delete(sender, name).await,

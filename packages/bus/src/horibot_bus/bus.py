@@ -437,6 +437,20 @@ class IkQuery(BaseModel):
     """
 
 
+class FkQuery(BaseModel):
+    """
+    FK 물음: 관절 각의 끝점 자세.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    q_deg: Annotated[list[float], Field(max_length=6, min_length=6)]
+    """
+    관절 각 [°]
+    """
+
+
 class GripperOpenCmd(BaseModel):
     """
     열기: 이 폭으로 연다
@@ -987,6 +1001,20 @@ class IkAnswer(BaseModel):
     """
     관절 한계 안의 해 [°]: 기준 자세에 가까운 차례 (관절마다 각 차의 제곱 합). 첫 해가 이동이 쓰는 해다. 닿지
     않으면 빈 목록
+    """
+
+
+class FkAnswer(BaseModel):
+    """
+    FK 물음의 답.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    pose: Pose
+    """
+    끝점 자세 (셀 좌표계): IK 물음과 이동이 받는 끝점 자세와 같은 약속
     """
 
 
@@ -2661,6 +2689,35 @@ class IkMsg(BaseModel):
     body: IkQuery
 
 
+class FkMsg(BaseModel):
+    """
+    FK 물음 (request): 관절 각의 끝점 자세(셀 좌표계)를 IK와 같은 기구학(보정한 축 기울기, 도구)으로 답한다.
+    움직이지 않고 조종권 없이 묻는다 (UR의 `get_forward_kin`, 0055). 응용이 셈한 자세의 끝점을 알아 탑을 따라
+    옮길 때 쓴다 (jenga 2026-12-12)
+    """
+
+    sender: str
+    """
+    보낸 모듈의 이름: 응용 모듈은 띄울 때 정한 이름(`jenga-game` 등), 로봇 모듈은 `robot-module/<로봇>`. 조종권(임대)을
+    쥔 쪽과 기록의 "누가"다. (`from`은 Python의 예약어라 쓰지 않는다)
+    """
+    id: Annotated[int | None, Field(ge=0)] = None
+    """
+    명령의 번호: 보내는 모듈이 매긴다. 끝 이벤트의 `request`가 이 번호다. 시간이 걸리는 명령(이동, 그리퍼, 쉬러
+    보내기, 일어나기)은 번호가 있어야 받는다
+    """
+    seq: Annotated[int, Field(ge=0)]
+    """
+    보내는 쪽이 키마다 0부터 하나씩 매기는 차례 번호. 건너뛴 수로 빠진 메시지를 안다
+    """
+    t: Annotated[int, Field(ge=0)]
+    """
+    버스 시각 [ms]: 실물은 PC 벽시계의 유닉스 시각, 시뮬레이션은 시뮬레이션 시각
+    """
+    type: Literal["fk"] = "fk"
+    body: FkQuery
+
+
 class GripperMsg(BaseModel):
     """
     그리퍼 (request)
@@ -3133,6 +3190,18 @@ class IkResult(BaseModel):
     )
     kind: Literal["ik"] = "ik"
     ik: IkAnswer
+
+
+class FkResult(BaseModel):
+    """
+    FK 물음
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["fk"] = "fk"
+    fk: FkAnswer
 
 
 class PosesResult(BaseModel):
@@ -5060,9 +5129,16 @@ class BusReply(BaseModel):
     """
     방향 조건에 막혔을 때 길에서 가장 기운 곳
     """
-    result: MoveResult | PathResult | ChainResult | IkResult | PosesResult | SceneResult | None = (
-        None
-    )
+    result: (
+        MoveResult
+        | PathResult
+        | ChainResult
+        | IkResult
+        | FkResult
+        | PosesResult
+        | SceneResult
+        | None
+    ) = None
     """
     결과가 있는 명령의 결과
     """
@@ -5432,6 +5508,7 @@ class Record(BaseModel):
         | PathMsg
         | ChainMsg
         | IkMsg
+        | FkMsg
         | GripperMsg
         | SetSpeedMsg
         | ClearQueueMsg
@@ -5527,6 +5604,7 @@ type BusMessage = Annotated[
     | PathMsg
     | ChainMsg
     | IkMsg
+    | FkMsg
     | GripperMsg
     | SetSpeedMsg
     | ClearQueueMsg
@@ -5574,9 +5652,9 @@ type BusMessage = Annotated[
 """
 
 
-API_VERSION = "0.26"
+API_VERSION = "0.27"
 """이 타입을 뽑은 API 판 (crates/api의 API_VERSION)"""
-SCHEMA_HASH = "baf523e7"
+SCHEMA_HASH = "fb9217f2"
 """버스 정의 파일의 지문: 로봇 정보의 schema_hash와 견준다"""
 KEYS: dict[str, str] = {
     "info": "robot/{robot}/info",

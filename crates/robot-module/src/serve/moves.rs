@@ -26,9 +26,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use horibot_api::bus::{
-    Blocked, BusAnswer, BusReply, ChainAnswer, ChainQuery, ChainStep, ChainStepAnswer, GripEnd,
-    GripperCommand, IkAnswer, IkQuery, Keep, MarginOverride, Move, MoveKind, MovePlan, MoveTarget,
-    Nearness, OffsetFrame, PathAnswer, PathQuery, RobotEvent, Tilt, TouchPair,
+    Blocked, BusAnswer, BusReply, ChainAnswer, ChainQuery, ChainStep, ChainStepAnswer, FkAnswer,
+    FkQuery, GripEnd, GripperCommand, IkAnswer, IkQuery, Keep, MarginOverride, Move, MoveKind,
+    MovePlan, MoveTarget, Nearness, OffsetFrame, PathAnswer, PathQuery, RobotEvent, Tilt,
+    TouchPair,
 };
 use horibot_api::{
     Answer, Event, Frame, GripperGrasp, GripperOpen, GripperRelease, Plan, PlanMotion, PoseList,
@@ -1016,6 +1017,40 @@ impl Core {
                 }
             }
             Err((code, why)) => answer(code, why),
+        }
+    }
+
+    /// FK 물음 (0055): 관절 각의 끝점 자세(셀 좌표계)를 IK와 같은 기구학으로 답한다. 움직이지 않고 조종권 없이
+    /// 묻는다.
+    pub async fn fk_request(&self, query: &FkQuery) -> BusReply {
+        let Some(link) = self.shared.link() else {
+            return answer(ReplyCode::BadState, "컨트롤러에 붙지 않았다");
+        };
+        if !query.q_deg.iter().all(|v| v.is_finite()) {
+            return answer(
+                ReplyCode::BadValue,
+                format!("관절 각에 수가 아닌 값이 있다: {:?}", query.q_deg),
+            );
+        }
+        let kinematics = match link.model.kinematics() {
+            Ok(kinematics) => kinematics,
+            Err(why) => return answer(ReplyCode::Failed, why),
+        };
+        let tool = kinematics.tool_pose(&rad(&query.q_deg));
+        let base = horibot_api::Pose {
+            xyz_mm: tool.position.map(|v| v * 1e3),
+            quat_xyzw: horibot_kinematics::quaternion(&tool.rotation),
+        };
+        BusReply {
+            code: ReplyCode::Ok,
+            detail: None,
+            blocked: None,
+            tilt: None,
+            result: Some(BusAnswer::Fk {
+                fk: FkAnswer {
+                    pose: link.frame.to_cell(&base),
+                },
+            }),
         }
     }
 

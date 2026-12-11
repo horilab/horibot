@@ -199,6 +199,11 @@ pub enum ToRobot {
     /// 움직이지 않고 조종권 없이 묻는다 (UR의 `get_inverse_kin`, 0055)
     #[schemars(title = "IkMsg")]
     Ik(IkQuery),
+    /// FK 물음 (request): 관절 각의 끝점 자세(셀 좌표계)를 IK와 같은 기구학(보정한 축 기울기, 도구)으로 답한다.
+    /// 움직이지 않고 조종권 없이 묻는다 (UR의 `get_forward_kin`, 0055). 응용이 셈한 자세의 끝점을 알아 탑을 따라
+    /// 옮길 때 쓴다 (jenga 2026-12-12)
+    #[schemars(title = "FkMsg")]
+    Fk(FkQuery),
     /// 그리퍼 (request)
     #[schemars(title = "GripperMsg")]
     Gripper(GripperCommand),
@@ -476,6 +481,22 @@ pub struct IkQuery {
     pub all: bool,
 }
 
+/// FK 물음: 관절 각의 끝점 자세.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FkQuery {
+    /// 관절 각 [°]
+    pub q_deg: [f64; 6],
+}
+
+/// FK 물음의 답.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FkAnswer {
+    /// 끝점 자세 (셀 좌표계): IK 물음과 이동이 받는 끝점 자세와 같은 약속
+    pub pose: Pose,
+}
+
 /// IK 물음의 답.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -732,6 +753,9 @@ pub enum BusAnswer {
     /// IK 물음
     #[schemars(title = "IkResult")]
     Ik { ik: IkAnswer },
+    /// FK 물음
+    #[schemars(title = "FkResult")]
+    Fk { fk: FkAnswer },
     /// 자세 목록
     #[schemars(title = "PosesResult")]
     Poses { poses: Vec<NamedPose> },

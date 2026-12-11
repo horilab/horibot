@@ -191,6 +191,25 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "fk",
+              "default": "fk"
+            },
+            "body": {
+              "$ref": "#/$defs/FkQuery"
+            }
+          },
+          "required": [
+            "type",
+            "body"
+          ],
+          "title": "FkMsg",
+          "description": "FK 물음 (request): 관절 각의 끝점 자세(셀 좌표계)를 IK와 같은 기구학(보정한 축 기울기, 도구)으로 답한다.\n움직이지 않고 조종권 없이 묻는다 (UR의 `get_forward_kin`, 0055). 응용이 셈한 자세의 끝점을 알아 탑을 따라\n옮길 때 쓴다 (jenga 2026-12-12)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "gripper",
               "default": "gripper"
             },
@@ -1307,6 +1326,26 @@
       ],
       "description": "IK 물음: 끝점 자세(셀 좌표계)의 관절 각 해."
     },
+    "FkQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "q_deg": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "관절 각 [°]"
+        }
+      },
+      "required": [
+        "q_deg"
+      ],
+      "description": "FK 물음: 관절 각의 끝점 자세."
+    },
     "GripperCommand": {
       "oneOf": [
         {
@@ -2223,6 +2262,26 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "fk",
+              "default": "fk"
+            },
+            "fk": {
+              "$ref": "#/$defs/FkAnswer"
+            }
+          },
+          "required": [
+            "kind",
+            "fk"
+          ],
+          "title": "FkResult",
+          "description": "FK 물음"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "poses",
               "default": "poses"
             },
@@ -2589,6 +2648,20 @@
         "solutions_deg"
       ],
       "description": "IK 물음의 답."
+    },
+    "FkAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pose": {
+          "$ref": "#/$defs/Pose",
+          "description": "끝점 자세 (셀 좌표계): IK 물음과 이동이 받는 끝점 자세와 같은 약속"
+        }
+      },
+      "required": [
+        "pose"
+      ],
+      "description": "FK 물음의 답."
     },
     "NamedPose": {
       "type": "object",
@@ -7499,7 +7572,7 @@
       "description": "묻고 답한 것 (기록)."
     }
   },
-  "x-api-version": "0.26",
+  "x-api-version": "0.27",
   "x-bus-keys": {
     "info": "robot/{robot}/info",
     "state": "robot/{robot}/state",

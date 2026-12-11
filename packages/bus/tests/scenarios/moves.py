@@ -143,6 +143,13 @@ def main() -> None:
         step(
             f"IK 해 {len(solutions)}개, 둘째 해를 기준으로 주면 그 해: {[round(v, 1) for v in other]}"
         )
+        # FK는 IK와 같은 기구학이다: 해마다 물은 끝점 자세로 돌아온다 (jenga가 표의 자세를 탑을 따라 옮길 때 쓴다)
+        for q in solutions:
+            back = robot.fk(q)
+            assert max(abs(a - b) for a, b in zip(back.xyz_mm, home_xyz, strict=True)) < 1e-3, back
+            dot = abs(sum(a * b for a, b in zip(back.quat_xyzw, home_quat, strict=True)))
+            assert dot > 1.0 - 1e-9, (back, home_quat)
+        step(f"FK: IK 해 {len(solutions)}개가 다 물은 끝점 자세로 돌아온다")
 
         # 상자: 홈과 AWAY 사이 가운데 자세의 끝점 (셀 좌표계)
         go(robot, bus.JointMove(to=joints(MIDDLE)))

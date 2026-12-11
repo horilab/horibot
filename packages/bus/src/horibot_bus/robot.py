@@ -459,6 +459,14 @@ class Robot:
         assert isinstance(result, bus.IkResult), reply
         return result.ik.solutions_deg
 
+    def fk(self, q_deg: list[float]) -> bus.Pose:
+        """FK 물음 (0055, UR의 `get_forward_kin(q)`): 관절 각 [°]의 끝점 자세(셀 좌표계)를 IK와 같은 기구학으로.
+        움직이지 않고 조종권 없이 묻는다."""
+        _, reply = self.command(bus.FkMsg, bus.FkQuery(q_deg=list(q_deg)))
+        result = reply.result
+        assert isinstance(result, bus.FkResult), reply
+        return result.fk.pose
+
     def chain(
         self,
         steps: list[
