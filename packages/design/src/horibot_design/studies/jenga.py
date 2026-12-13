@@ -124,12 +124,15 @@ J5_LOWER = -145.0  # 로봇 설정의 J5 소프트 한계 [°] (설계 범위 -1
 class Tower:
     """탑의 자리 [mm]와 돌림 [rad]. 홀수 층의 블록은 u = (cos, sin) 방향으로 길고, 짝수 층은 그와 직각이다.
     gap은 같은 층 블록 사이 틈 [mm]이다: 설계 검토는 0(맞닿음)이고, 실제로 쌓은 탑은 틈을 두어 그만큼 넓다
-    (2026-12-08 첫 쌓기 판은 3 mm, 자세 표는 그 탑으로 셈한다)."""
+    (2026-12-08 첫 쌓기 판은 3 mm, 자세 표는 그 탑으로 셈한다). base는 탑 밑의 높이 [mm]다: 탑을 돌림판에 얹으면 판
+    윗면의 높이이고(parts/turntable.py), pedestal은 그 밑을 받치는 것의 반폭 [mm]이다 (0이면 형상에 넣지 않는다)."""
 
     x: float
     y: float
     yaw: float
     gap: float = 0.0
+    base: float = 0.0
+    pedestal: float = 0.0
 
     @property
     def center(self) -> np.ndarray:
@@ -154,7 +157,7 @@ class Tower:
         return (
             self.center
             + self.across(layer) * (BLOCK_W + self.gap) * i
-            + np.array([0.0, 0.0, BLOCK_T * (layer - 0.5)])
+            + np.array([0.0, 0.0, self.base + BLOCK_T * (layer - 0.5)])
         )
 
     def corners(self) -> np.ndarray:
@@ -207,14 +210,26 @@ def tower_prims(
             b.box(
                 0,
                 name,
-                (-h, -h, z0 * MM),
-                (h, h, z1 * MM),
+                (-h, -h, (t.base + z0) * MM),
+                (h, h, (t.base + z1) * MM),
                 material="tool",
                 mass=0.0,
                 group="탑",
                 frame=f,
             )
 
+    if t.base > 0.0 and t.pedestal > 0.0:
+        p = t.pedestal * MM
+        b.box(
+            0,
+            "tower_pedestal",
+            (-p, -p, 0.0),
+            (p, p, t.base * MM),
+            material="tool",
+            mass=0.0,
+            group="탑",
+            frame=f,
+        )
     if slot is None:
         slab("tower", 0.0, BLOCK_T * layers)
     else:
@@ -280,7 +295,7 @@ def stale_prims(t: Tower, layers: int) -> list[pk.Prim]:
         0,
         "tower",
         (-h, -h, 0.0),
-        (h, h, (BLOCK_T * layers + STALE_ABOVE) * MM),
+        (h, h, (t.base + BLOCK_T * layers + STALE_ABOVE) * MM),
         material="tool",
         mass=0.0,
         group="탑",
@@ -1040,7 +1055,7 @@ def view_targets(t: Tower, layers: int = LAYERS) -> dict[str, tuple[np.ndarray, 
         for sign in (1, -1):
             a = sign * t.axis(k)
             out[f"{k}층 {'+' if sign > 0 else '-'} 쪽 끝면"] = (t.block(k, 0) + a * BLOCK_L / 2, a)
-    top = t.center + np.array([0.0, 0.0, BLOCK_T * layers])
+    top = t.center + np.array([0.0, 0.0, t.base + BLOCK_T * layers])
     out[f"탑 맨 위 ({layers}층)"] = (top, np.asarray(Z, float))
     return out
 
@@ -1160,7 +1175,7 @@ def module_check(
       없다. 로봇 자신·책상·벽만 컨트롤러의 여유(덧여유 없이)로 본다: 컨트롤러가 그 길을 막는지다.
     손가락은 fingers [mm] 벌린다 (밀기는 OPEN_PUSH, 그리퍼 톡은 TAP_OPEN). 로봇 모델 파일을 먼저 다시 쓴다."""
     half = stale_half() if stale else t.half
-    top = BLOCK_T * layers + (STALE_ABOVE if stale else 0.0)
+    top = t.base + BLOCK_T * layers + (STALE_ABOVE if stale else 0.0)
     tower = solid(
         Pos(t.x, t.y, 0.0)
         * (Rot(0, 0, math.degrees(t.yaw)) * box(-half, half, -half, half, 0.0, top))
@@ -1585,7 +1600,7 @@ def export_poses(t: Tower, layers: int, out: Path, tops: Sequence[int] = ()) -> 
     for n in tops:
         scene = scene_of(h, stale_prims(t, n))
         sight = scene_of(h, tower_prims(t, n))
-        top = t.center + np.array([0.0, 0.0, BLOCK_T * n])
+        top = t.center + np.array([0.0, 0.0, t.base + BLOCK_T * n])
         # 후보를 다 모아 한 번에 로봇 모듈로 보고, 시선이 곧은 차례로 TOP_VIEW_CLEAR 넘게 떨어진 첫 자세를 쓴다
         cands = sorted(
             (c for group in look_all(h, scene, top, np.asarray(Z, float), sight) for c in group),
@@ -2047,7 +2062,7 @@ def _tower_solids(
     stub: tuple[int, int, float] | None = None,
 ) -> list[Compound]:
     """tower_prims와 같은 탑을 설계 형상(mm)으로."""
-    turn = Pos(t.x, t.y, 0.0) * Rot(0, 0, t.yaw / DEG)
+    turn = Pos(t.x, t.y, t.base) * Rot(0, 0, t.yaw / DEG)
     h = BLOCK_L / 2
     one = _block_in_tower
 
@@ -2157,7 +2172,7 @@ def print_layers(t: Tower, first: int, last: int, tower_layers: int | None = Non
         ways = [" ".join(remove_ways(sc, k, i)) for i in (-1, 0, 1)]
         done += sum(removable(w) for w in ways)
         total += 3
-        low = BLOCK_T * (k - 0.5) - gp.HOUSE_HL
+        low = t.base + BLOCK_T * (k - 0.5) - gp.HOUSE_HL
         print(
             f"- {k:2d}층: "
             + " | ".join(f"{w or '안 됨':12s}" for w in ways)
