@@ -1,0 +1,118 @@
+{
+ "name": "turntable-white-1",
+ "made": "2026-12-13T18:06:11",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-1c8507.3mf",
+   "image": "01-white-1c8507.png",
+   "color": "white",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 191,
+   "grams": 94.9,
+   "parts": [
+    {
+     "file": "turntable_base.stl",
+     "label": "돌림판 받침",
+     "module": "turntable",
+     "count": 1,
+     "sha": "3939e7060989",
+     "height_mm": 33.4,
+     "base_mm2": 7244,
+     "overhang_mm2": 47,
+     "slender": false
+    },
+    {
+     "file": "turntable_ring.stl",
+     "label": "돌림판 테",
+     "module": "turntable",
+     "count": 1,
+     "sha": "31bc540f6814",
+     "height_mm": 36.8,
+     "base_mm2": 2521,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "turntable_pedestal.stl",
+     "label": "돌림판 받침대 (OpenRB 칸)",
+     "module": "turntable",
+     "count": 1,
+     "sha": "be48772e065b",
+     "height_mm": 17.4,
+     "base_mm2": 7854,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "turntable_drum.stl",
+     "label": "돌림판 통 (서보 혼)",
+     "module": "turntable",
+     "count": 1,
+     "sha": "648e44d0835b",
+     "height_mm": 5.4,
+     "base_mm2": 1317,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "turntable_knob.stl",
+     "label": "잠금 손잡이",
+     "module": "turntable",
+     "count": 1,
+     "sha": "59e224a7922c",
+     "height_mm": 7.0,
+     "base_mm2": 176,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "turntable_clip.stl",
+     "label": "돌림판 누름쇠",
+     "module": "turntable",
+     "count": 3,
+     "sha": "5d67864e75e7",
+     "height_mm": 2.4,
+     "base_mm2": 128,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "turntable_sleeve.stl",
+     "label": "굴림대 통",
+     "module": "turntable",
+     "count": 5,
+     "sha": "984b884506d8",
+     "height_mm": 5.6,
+     "base_mm2": 29,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "turntable_pin.stl",
+     "label": "돌림판 테이퍼 핀",
+     "module": "turntable",
+     "count": 1,
+     "sha": "bcd1128070d5",
+     "height_mm": 5.8,
+     "base_mm2": 32,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "turntable_plug.stl",
+     "label": "돌림판 핀 구멍 마개",
+     "module": "turntable",
+     "count": 1,
+     "sha": "83d0abbbff16",
+     "height_mm": 2.6,
+     "base_mm2": 32,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

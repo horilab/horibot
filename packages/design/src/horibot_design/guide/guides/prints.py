@@ -8,6 +8,16 @@ from __future__ import annotations
 
 from horibot_design.guide.model import PrintGuide
 
+TURNTABLE = PrintGuide(
+    id="turntable-print",
+    title="돌림판 출력",
+    sub=(
+        "검정 판 하나(젠가 상판, 12-13에 뽑음)와 흰 판 하나(받침대, 받침, 테, 통, 작은 것들). 흰 판은 3시간 남짓이라 "
+        "밤 10시 전에 끝나게 저녁 7시 전에 건다"
+    ),
+    bundles=("turntable-black-1", "turntable-white-1"),
+)
+
 ARM = PrintGuide(
     id="arm-print",
     title="팔 출력",

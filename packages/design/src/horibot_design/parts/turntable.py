@@ -552,11 +552,16 @@ def pedestal() -> Compound:
 
 
 def openrb() -> Compound:
-    """OpenRB-150 모형 (돌림판 좌표, 그림과 겹침 검사용): 보드, 가장 높은 부품까지의 덩어리, USB 단자."""
+    """OpenRB-150 모형 (돌림판 좌표, 그림과 겹침 검사용): 보드, 가장 높은 부품까지의 덩어리(나사 구멍 둘레는 비운다),
+    USB 단자."""
     z = ORB_BOARD_Z
     hx, hy = ORB[1] / 2, ORB[0] / 2
     b = box(-hx, hx, -hy, hy, z, z + ORB[2])
-    b += box(-hx + 8.0, hx + ORB_OVER, -hy + 1.0, hy - 1.0, z + ORB[2] - 0.01, z + ORB_TALL)
+    tall = box(-hx + 8.0, hx + ORB_OVER, -hy + 1.0, hy - 1.0, z + ORB[2] - 0.01, z + ORB_TALL)
+    for sx in (1.0, -1.0):
+        for sy in (1.0, -1.0):
+            tall -= cyl_z(3.5, z, z + ORB_TALL + 1.0, sx * ORB_HOLES[1] / 2, sy * ORB_HOLES[0] / 2)
+    b += tall
     usb = ORB_USB[0] / 2
     b += box(-hx - 0.1, -hx + 8.0, -usb, usb, z + ORB[2] - 0.01, z + ORB[2] + ORB_USB[1])
     return solid(Pos(ORB_AT[0], ORB_AT[1], 0.0) * solid(b))
