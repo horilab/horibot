@@ -1,19 +1,15 @@
-"""젠가 돌림판 한 벌을 책상에 놓은 배치: 고정 카메라 둘의 자리와 시야, 로봇 장면에 넣을 물체.
+"""젠가 돌림판 한 벌을 책상에 놓은 배치: 로봇 장면에 넣을 물체, 판 위 탑에서 로봇 면으로 되는 것, 고정 카메라가 설
+자리의 셈.
 
-부품 형상은 parts/turntable.py에 있다. 돌림판은 돌림판 좌표(판 축이 원점, x 앞, y 왼쪽), 카메라 받침은 받침 좌표(책상
-뒤 가장자리 윗모서리가 원점)다. 여기서는 탑 자리(jenga 검토의 TOWER)에 놓아 로봇 베이스 좌표로 옮기고, 카메라가 무엇을
-어떻게 보는지 셈한다.
+부품 형상은 parts/turntable.py에 있다. 돌림판은 돌림판 좌표(판 축이 원점, x 앞, y 왼쪽)다. 여기서는 탑 자리(jenga
+검토의 TOWER)에 놓아 로봇 베이스 좌표로 옮긴다.
 
 - 화각은 실물로 쟀다 (2026-12-13, 거리를 잰 A4 종이): 셀 카메라 Innomaker U20CAM-720P는 긴 변 74° (±4°, 1280 × 720),
-  HBVCAM은 긴 변 54° (50.6 ~ 57.9°, 1280 × 800)다. 둘 다 긴 변을 세로로 세워 단다 (탑이 세로로 길다).
-- 카메라는 둘 다 책상 뒤 가장자리의 받침 하나에 단다 (2026-12-13 사용자: 카메라는 클램프로 물고 돌림판과 따로. 책상의
-  왼쪽 변은 책장 옆판이 막아 클램프를 못 문다, horibot 0014).
-  - 카메라 1 (cam1): 셀 카메라. 탑의 뒷면(-x)을 정면으로 본다. 로봇이 -y에서 +y로 미니 미는 방향이 화면의 좌우다.
-    책상에서 16층 꼭대기까지 한 장에 들려면 렌즈가 탑 면에서 226 mm라, 책상 뒤 가장자리 밖으로 34 mm 나간다.
-  - 카메라 2 (cam2): HBVCAM. 받침의 가로대로 왼쪽 70 mm에 달아, 민 블록이 나오는 면(+y)을 뒤에서 비스듬히 본다
-    (미는 쪽 끝은 손가락이 가리고, 가운데 블록은 옆면이 이웃에 가려 움직임이 양 끝에서만 보인다). 나오는 끝면은 80°
-    넘게 스쳐 봐서 무늬는 못 읽지만, 1 mm 나올 때 4화소 넘게 움직인다. 앞 가장자리는 탑에서 72 mm라 HBVCAM으로는
-    미는 층이 한 장에 다 들지 않는다 (2026-12-13 셈, jenga 갈래 006 log.md).
+  HBVCAM은 긴 변 54° (50.6 ~ 57.9°, 1280 × 800)다. 긴 변을 세로로 세워 단다 (탑이 세로로 길다).
+- 고정 카메라는 하나다 (2026-12-13 오후: 둘째 카메라는 같은 면을 봐서 접었다). 받침은 아직 없다: 기둥에 달지, 기둥
+  없이 둘지는 따로 정한다 (jenga 갈래 006 spec.md). back_cam은 그 카메라가 설 자리의 셈이다: 셀 카메라가 탑의 뒷면(-x)을
+  정면으로 보고, 로봇이 -y에서 +y로 미는 방향이 화면의 좌우다. 책상에서 16층 꼭대기까지 한 장에 들려면 렌즈가 탑 면에서
+  226 mm라, 책상 뒤 가장자리 밖으로 33 mm 나간다.
 - 로봇 면은 -y로 둔다. -x로 바꾸면 나오는 면이 +x(사람 쪽, 책상 72 mm)가 되고, 미는 방향에 수직인 옆면(±y)을 볼
   카메라가 책상 가운데(팔이 다니는 길)나 왼쪽 끝 57 mm에 서야 한다. 닿는 블록은 -x가 36개 가운데 31개, -y가 29개로
   비슷하다 (reach).
@@ -75,14 +71,14 @@ HBV = Lens("HBVCAM", 54.0, (1280.0, 800.0))  # 긴 변 54° (50.6 ~ 57.9°)
 
 @dataclass(frozen=True)
 class Layout:
-    """책상 위의 자리 (로봇 베이스 좌표 mm): 판 축이 선 곳. 카메라 받침은 책상 뒤 가장자리, 판 축 바로 뒤에 문다."""
+    """책상 위의 자리 (로봇 베이스 좌표 mm): 판 축이 선 곳."""
 
     x: float = jg.TOWER.x
     y: float = jg.TOWER.y
 
     @property
     def edge(self) -> float:
-        """판 축에서 책상 뒤 가장자리까지 [mm] (카메라 받침이 앉는 곳)."""
+        """판 축에서 책상 뒤 가장자리까지 [mm]."""
         return self.x - jg.DESK_X[0]
 
     @property
@@ -96,14 +92,6 @@ class Layout:
     def to_base(self, shape: Compound) -> Compound:
         """돌림판 좌표의 형상을 로봇 베이스 좌표로."""
         return solid(Pos(self.x, self.y, 0.0) * shape)
-
-    def from_stand(self, shape: Compound) -> Compound:
-        """받침 좌표의 형상을 돌림판 좌표로."""
-        return solid(Pos(-self.edge, 0.0, 0.0) * shape)
-
-    def stand_point(self, p: tuple[float, float, float]) -> tuple[float, float, float]:
-        """받침 좌표의 점을 돌림판 좌표로."""
-        return (p[0] - self.edge, p[1], p[2])
 
 
 def view_distance(lens: Lens, portrait: bool = True) -> float:
@@ -168,26 +156,11 @@ def _pushed_mid() -> float:
     return tt.PLATE_TOP + jg.BLOCK_T * ((lo + hi) / 2 - 0.5)
 
 
-def cam1(lay: Layout | None = None) -> Cam:
-    """카메라 1 (셀 카메라): 받침 팔의 기본 자리에서 탑 뒷면(-x)을 정면으로, 수평으로 본다."""
-    lay = lay or Layout()
-    pos = lay.stand_point(tt.lens_tip(tt.PAN_X, 0.0))
-    return Cam(f"카메라 1 ({CELL.name})", pos, (-tt.TOWER_HALF, 0.0, pos[2]), CELL)
-
-
-def cam2_yaw(lay: Layout | None = None) -> float:
-    """카메라 2를 좌우로 돌린 각 [°] (0이면 +x를 본다): 좌우 축에서 +y 면 가운데를 보게."""
-    lay = lay or Layout()
-    px, py, _ = lay.stand_point((tt.PAN_X, tt.CAM2_Y[-1], 0.0))
-    return math.degrees(math.atan2(tt.TOWER_HALF - py, 0.0 - px))
-
-
-def cam2(lay: Layout | None = None) -> Cam:
-    """카메라 2 (HBVCAM): 받침 가로대의 기본 자리에서 +y 면(민 블록이 나오는 면)의 미는 층 가운데를 본다. 렌즈 자리는
-    셀 카메라의 U자 받침과 판으로 셈한다 (HBVCAM의 판은 기판을 잰 뒤에 그린다)."""
-    lay = lay or Layout()
-    pos = lay.stand_point(tt.lens_tip(tt.PAN_X, tt.CAM2_Y[-1], cam2_yaw(lay)))
-    return Cam(f"카메라 2 ({HBV.name})", pos, (0.0, tt.TOWER_HALF, _pushed_mid()), HBV)
+def back_cam(lens: Lens = CELL) -> Cam:
+    """고정 카메라가 설 자리 (받침은 아직 없다): 탑 뒷면(-x)을 정면으로, 담을 높이의 가운데에서 수평으로 보며, 책상에서
+    꼭대기까지 한 장에 드는 가장 가까운 자리."""
+    x = -(tt.TOWER_HALF + view_distance(lens))
+    return Cam(f"고정 카메라 ({lens.name})", (x, 0.0, _mid()), (-tt.TOWER_HALF, 0.0, _mid()), lens)
 
 
 def top_view(cam: Cam, layers: int) -> dict[str, float]:
@@ -275,41 +248,17 @@ def face_view(cam: Cam, face: str) -> dict[str, float]:
     return out
 
 
-def stand_in_view(cam: Cam, lay: Layout | None = None, step: float = 2.0) -> list[str]:
-    """카메라 받침의 덩어리 가운데 그 카메라 화면에 드는 것 (윤곽의 변을 step mm마다 짚어 본다). 비어야 한다."""
-    lay = lay or Layout()
-    found = []
-    for name, (pts, y0, y1) in tt.stand_members().items():
-        ring = list(pts)
-        hit = False
-        for (xa, za), (xb, zb) in zip(ring, ring[1:] + ring[:1], strict=True):
-            n = max(1, math.ceil(math.hypot(xb - xa, zb - za) / step))
-            for k in range(n + 1):
-                x, z = xa + (xb - xa) * k / n, za + (zb - za) * k / n
-                if any(cam.sees(lay.stand_point((x, y, z))) for y in (y0, y1)):
-                    hit = True
-                    break
-            if hit:
-                break
-        if hit:
-            found.append(name)
-    return found
-
-
 def placed(plate_az: float = 0.0, lay: Layout | None = None) -> list[tuple[str, Compound, bool]]:
-    """3D 페이지에 놓을 것 (로봇 베이스 좌표): 이름, 형상, 뽑는 부품인지. 조립한 돌림판과 카메라 받침(카메라 둘과 클램프
-    모형)이다."""
+    """3D 페이지에 놓을 것 (로봇 베이스 좌표): 이름, 형상, 뽑는 부품인지. 조립한 돌림판이다 (OpenRB 케이스는 놓는 자리를
+    정하지 않아 페이지가 따로 놓는다)."""
     lay = lay or Layout()
-    out = [(p.name, lay.to_base(p.shape), p.printed) for p in tt.assembly(plate_az)]
-    for p in tt.stand_assembly(cam2_yaw(lay)):
-        out.append((p.name, lay.to_base(lay.from_stand(p.shape)), p.printed))
-    return out
+    return [(p.name, lay.to_base(p.shape), p.printed) for p in tt.assembly(plate_az)]
 
 
-def scene_shapes(lay: Layout | None = None) -> dict[str, Compound]:
+def scene_shapes() -> dict[str, Compound]:
     """로봇 장면에 넣을 물체 (돌림판 좌표). 길 찾기가 볼록 조각으로 나누므로 덩어리로 단순하게 준다: 돌림판은 턱까지
-    감싼 원기둥, 받침의 귀는 돌린 상자, 잠금은 손잡이까지의 상자, 카메라 받침은 덩어리마다, 카메라는 감싸는 상자다."""
-    lay = lay or Layout()
+    감싼 원기둥, 받침의 귀는 돌린 상자, 잠금은 손잡이까지의 상자다. OpenRB 케이스는 팔이 닿지 않는 곳(책상 밑이나
+    책상 뒤 가장자리 밖)에 둔다고 보고 넣지 않는다."""
     c = math.cos(math.radians(tt.LOCK_AZ))
     lock0 = (tt.LOCK_POST[0] - tt.LOCK_HW) * c  # 잠금 기둥의 안쪽 모서리
     lock1 = (
@@ -323,12 +272,6 @@ def scene_shapes(lay: Layout | None = None) -> dict[str, Compound]:
     for az in tt.CLIP_AZ:
         ear = box(tt.FLOOR_R - 4.0, tt.CLIP_POST[1], -tt.CLIP_POST_HW, tt.CLIP_POST_HW, 0.0, low)
         out[f"누름쇠 귀 {az:.0f}"] = tt._turn(ear, az)
-    for name, (pts, y0, y1) in tt.stand_members().items():
-        out[f"카메라 받침 {name}"] = lay.from_stand(tt._prism_y(pts, y0, y1))
-    for k, (y, yaw) in enumerate(((0.0, 0.0), (tt.CAM2_Y[-1], cam2_yaw(lay))), start=1):
-        b = Compound([s for _, s in tt.camera_head(tt.PAN_X, y, yaw)]).bounding_box()
-        head = box(b.min.X, b.max.X, b.min.Y, b.max.Y, b.min.Z, b.max.Z)
-        out[f"카메라 {k}"] = lay.from_stand(head)
     return {name: solid(shape) for name, shape in out.items()}
 
 
@@ -337,12 +280,12 @@ def scene_objects(lay: Layout | None = None) -> list[scn.SceneObject]:
     lay = lay or Layout()
     return [
         scn.SceneObject(name, shape, SCENE_MARGIN, (lay.x, lay.y, 0.0))
-        for name, shape in scene_shapes(lay).items()
+        for name, shape in scene_shapes().items()
     ]
 
 
 def write_scene(path: Path = SCENE_FILE, lay: Layout | None = None) -> Path:
-    """장면 파일을 쓴다 (돌림판과 카메라 받침. 탑은 jenga가 본 대로 따로 넣는다)."""
+    """장면 파일을 쓴다 (돌림판. 탑은 jenga가 본 대로 따로 넣는다)."""
     return scn.write(path, "젠가 돌림판", scene_objects(lay))
 
 
@@ -376,8 +319,8 @@ def report() -> None:
         f"탑 전체를 정면으로 담는 렌즈 ↔ 탑 면 거리 (세워 달기): {CELL.name} {view_distance(CELL):.0f} mm, "
         f"{HBV.name} {view_distance(HBV):.0f} mm"
     )
-    print(f"카메라 2를 좌우로 돌린 각: {cam2_yaw(lay):.1f}°")
-    for cam, face in ((cam1(lay), "-x"), (cam2(lay), "+y")):
+    print("고정 카메라가 설 자리 (받침은 아직 없다)")
+    for cam, face in ((back_cam(CELL), "-x"), (back_cam(HBV), "-x")):
         v = face_view(cam, face)
         x, y, z = cam.pos
         print(
@@ -395,7 +338,6 @@ def report() -> None:
         print(
             "    이웃이 1 mm 끌려 나올 때: " + ", ".join(f"{k} {v:.1f}화소" for k, v in nb.items())
         )
-        print(f"    화면에 든 받침 덩어리: {', '.join(stand_in_view(cam, lay)) or '없음'}")
 
 
 def raised_tower(

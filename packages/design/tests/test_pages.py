@@ -167,7 +167,8 @@ def test_turntable_page_shows_every_scene_on_the_raised_tower() -> None:
     단계에서 블록이 튀지 않는다. 젠가 페이지의 틀을 같이 쓰므로 머리말과 제목만 바꾼다."""
     data = turntable_page.page_data()
     keys = [s["key"] for s in data["scenes"]]
-    assert len(keys) == len(set(keys)) and {"layout", "stand", "cam1", "cam2", "grab"} <= set(keys)
+    assert len(keys) == len(set(keys))
+    assert {"layout", "body", "inside", "seat", "seat-print", "case", "grab"} <= set(keys)
     for s in data["scenes"]:
         assert set(s["extra"]) <= set(data["extras"]), s["key"]
         assert all(f"{k},{i}" in data["blocks"] for k, i in s["tower"]), s["key"]
