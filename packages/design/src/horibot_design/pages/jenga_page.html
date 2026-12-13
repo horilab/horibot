@@ -169,9 +169,9 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; line-height: 1.15; le
 
 <div class="wrap">
   <header class="head">
-    <p class="eyebrow">HORIBOT · 젠가 · jenga 결정 0001</p>
-    <h1>젠가 탑과 팔 자세</h1>
-    <p class="lede">첫 작업인 젠가에서 팔이 블록을 집어 탑을 쌓고, 손가락 하나로 밀어 반대편으로 나온 끝을 물어 빼고, 탑 위에 놓는 자세예요. 관절 각은 설계 코드가 푼 값이에요. 맨 위 "제안" 세 장면은 확인받을 것이에요: 뽑을 블록의 모양과, 정밀도를 잴 때 그대로 쓸 옛 게이지 받침의 자리 둘. 팔은 검토용으로 원통과 상자로 줄인 모양이에요. 오른쪽에서 장면을 고르면 그 동작을 천천히 보여 줘요.</p>
+    <p class="eyebrow" id="page-eyebrow">HORIBOT · 젠가 · jenga 결정 0001</p>
+    <h1 id="page-title">젠가 탑과 팔 자세</h1>
+    <p class="lede" id="page-lede">첫 작업인 젠가에서 팔이 블록을 집어 탑을 쌓고, 손가락 하나로 밀어 반대편으로 나온 끝을 물어 빼고, 탑 위에 놓는 자세예요. 관절 각은 설계 코드가 푼 값이에요. 맨 위 "제안" 세 장면은 확인받을 것이에요: 뽑을 블록의 모양과, 정밀도를 잴 때 그대로 쓸 옛 게이지 받침의 자리 둘. 팔은 검토용으로 원통과 상자로 줄인 모양이에요. 오른쪽에서 장면을 고르면 그 동작을 천천히 보여 줘요.</p>
   </header>
 
   <div class="main">
@@ -212,7 +212,7 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; line-height: 1.15; le
 
       <section class="block" aria-labelledby="h-nums">
         <h2 id="h-nums">숫자</h2>
-        <dl class="spec">
+        <dl class="spec" id="page-spec">
           <dt>탑 가운데</dt><dd>앞 170 · 왼쪽 180 (면이 책상 변과 나란히)</dd>
           <dt>집는 자리</dt><dd>앞 100~240 · 오른쪽 95~235</dd>
           <dt>처음 쌓기</dt><dd>39개 다 (모두 위에서)</dd>
@@ -251,12 +251,28 @@ const DATA = __DATA__;
   const deg = (r) => (r * 180) / Math.PI;
   const fmt = (d) => (d < -0.5 ? '−' : '') + Math.abs(Math.round(d)) + '°';
 
+  // Another page on the same template (the turntable) brings its own heading and numbers.
+  if (DATA.page) {
+    const P = DATA.page;
+    document.title = P.title;
+    $('page-eyebrow').textContent = P.eyebrow;
+    $('page-title').textContent = P.title;
+    $('page-lede').textContent = P.lede;
+    const spec = $('page-spec');
+    spec.textContent = '';
+    for (const [dt, dd] of P.spec) {
+      const a = document.createElement('dt'), b = document.createElement('dd');
+      a.textContent = dt; b.textContent = dd;
+      spec.append(a, b);
+    }
+  }
+
   // Scene list: what the robot does in a game, then the two things it does not do.
   const scenesEl = $('scenes');
   const sceneBtns = [];
   let lastGroup = null;
   DATA.scenes.forEach((s, i) => {
-    const group = s.key === 'block' || s.key.startsWith('gauge') ? '제안 (확인 부탁)' : s.warn ? '쓰지 않는 것' : s.key.startsWith('pick') || s.key.startsWith('stack') ? '처음 탑 쌓기' : s.key === 'wait' ? '사람 차례' : '블록 빼기';
+    const group = s.group ? s.group : s.key === 'block' || s.key.startsWith('gauge') ? '제안 (확인 부탁)' : s.warn ? '쓰지 않는 것' : s.key.startsWith('pick') || s.key.startsWith('stack') ? '처음 탑 쌓기' : s.key === 'wait' ? '사람 차례' : '블록 빼기';
     if (group !== lastGroup) {
       const g = document.createElement('p');
       g.className = 'group-label';
@@ -358,6 +374,9 @@ const DATA = __DATA__;
     gauge: new THREE.MeshStandardMaterial({ color: lin('#8d9399'), roughness: 0.35, metalness: 0.45 }),
     clamp: new THREE.MeshStandardMaterial({ color: lin('#e07a2e'), roughness: 0.7, transparent: true, opacity: 0.28, depthWrite: false }),
     ok: new THREE.MeshStandardMaterial({ color: lin('#2e9e5b'), roughness: 0.7, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }),
+    // Fixed cameras' fields of view (turntable page): camera 1 blue like the D405 wedge, camera 2 violet.
+    view: new THREE.MeshBasicMaterial({ color: lin('#4f8de8'), transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }),
+    view2: new THREE.MeshBasicMaterial({ color: lin('#a15ad6'), transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }),
   };
   const edgeWhite = new THREE.LineBasicMaterial({ color: lin('#8f948f'), transparent: true, opacity: 0.4 });
   const edgeBlock = new THREE.LineBasicMaterial({ color: lin('#7d7a70'), transparent: true, opacity: 0.75 });
@@ -506,7 +525,8 @@ const DATA = __DATA__;
     g.setIndex(e.i);
     g.computeVertexNormals();
     const mat = M[e.c] || M.gauge;
-    const m = add(R, g, mat, { edges: e.c === 'white' ? edgeBlock : null, cast: e.c !== 'clamp' && e.c !== 'ok' });
+    const see = e.c === 'clamp' || e.c === 'ok' || e.c === 'view' || e.c === 'view2';
+    const m = add(R, g, mat, { edges: e.c === 'white' ? edgeBlock : e.c === 'cap' ? edgeWhite : null, cast: !see });
     m.visible = false;
     extras[k] = m;
   }

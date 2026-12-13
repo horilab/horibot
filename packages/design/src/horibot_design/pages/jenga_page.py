@@ -587,7 +587,8 @@ def block_mesh() -> dict:
     }
 
 
-def page_data() -> dict:
+def arm_data() -> dict:
+    """팔 (팔 전체 페이지와 같은 검토 모델)과 따로 움직이는 손가락. 돌림판 페이지도 같이 쓴다."""
     c = ur_arm.Concept()
     arm = ap.arm_variant(c, {"fov": [84, 58]})
     arm["prims"] = [p for p in arm["prims"] if not p["n"].startswith("finger")]
@@ -599,6 +600,11 @@ def page_data() -> dict:
                 d["sg"] = 1 if p.name.startswith("finger+") else -1
                 fingers.append(d)
     arm["fingers"] = fingers
+    return arm
+
+
+def page_data() -> dict:
+    arm = arm_data()
     t = jg.TOWER
     gauge, extras = gauge_scenes(t)
     return {

@@ -7,8 +7,8 @@ import json
 import numpy as np
 import pytest
 
-from horibot_design.pages import HERE, arm_page, jenga_page, joint_page
-from horibot_design.parts import camera_mount, gripper
+from horibot_design.pages import HERE, arm_page, jenga_page, joint_page, turntable_page
+from horibot_design.parts import camera_mount, gripper, turntable
 from horibot_design.statics import frame_poses
 from horibot_design.studies import jenga as jg
 from horibot_design.studies.packaging import MM
@@ -158,3 +158,34 @@ def test_jenga_page_solves_every_scene_and_keeps_carried_blocks_in_place() -> No
                 # 관절 각을 1e-5 rad로 줄여 적은 몫만큼 어긋날 수 있다
                 assert held == pytest.approx(world, abs=0.02), s["key"]
     assert json.dumps(data)  # 틀의 __DATA__ 자리에 그대로 들어간다
+
+
+@pytest.mark.slow
+@pytest.mark.pages
+def test_turntable_page_shows_every_scene_on_the_raised_tower() -> None:
+    """돌림판 페이지 (jenga 갈래 006): 장면마다 보일 것이 다 있고, 판 위 탑의 1층 밑이 판 윗면이며, 나온 끝을 무는
+    단계에서 블록이 튀지 않는다. 젠가 페이지의 틀을 같이 쓰므로 머리말과 제목만 바꾼다."""
+    data = turntable_page.page_data()
+    keys = [s["key"] for s in data["scenes"]]
+    assert len(keys) == len(set(keys)) and {"layout", "cam1", "cam2a", "cam2b", "grab"} <= set(keys)
+    for s in data["scenes"]:
+        assert set(s["extra"]) <= set(data["extras"]), s["key"]
+        assert all(f"{k},{i}" in data["blocks"] for k, i in s["tower"]), s["key"]
+        assert s["steps"] and all(len(step["q"]) == 6 for step in s["steps"]), s["key"]
+    for key, e in data["extras"].items():
+        assert len(e["v"]) % 3 == 0 and len(e["i"]) % 3 == 0, key
+        assert max(e["i"]) < len(e["v"]) // 3, key
+    bottoms = [data["blocks"][f"1,{i}"][11] for i in (-1, 0, 1)]
+    assert bottoms == pytest.approx([turntable.PLATE_TOP] * 3)
+    h = jg.arm(jg.OPEN_SIDE, jg.BLOCK_G)
+    grab = next(s for s in data["scenes"] if s["key"] == "grab")
+    for a, b in zip(grab["steps"], grab["steps"][1:], strict=False):
+        if a["c"] != b["c"]:
+            assert a["q"] == b["q"]
+            flange = np.array(frame_poses(h.robot, np.array(a["q"]))[-1], dtype=float)
+            flange[:3, 3] /= MM
+            held = flange @ np.array(grab["rel"], dtype=float).reshape(4, 4)
+            world = np.array(a["w"] or b["w"], dtype=float).reshape(4, 4)
+            assert held == pytest.approx(world, abs=0.02)
+    page = turntable_page.render()
+    assert "__DATA__" not in page and f"<title>{turntable_page.TITLE}</title>" in page
