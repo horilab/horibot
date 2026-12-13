@@ -1,8 +1,9 @@
-"""젠가 돌림판 한 벌 (jenga 갈래 rnd/006-turntable): 탑을 얹어 돌리는 판, 책상 뒤 가장자리에 무는 받침과 띠, 서보(XL330-M288)와
-OpenRB-150 자리. 카메라 기둥과 책상 위 배치는 studies/turntable.py가 본다.
+"""젠가 돌림판 한 벌 (jenga 갈래 rnd/006-turntable): 탑을 얹어 돌리는 판과 그 받침(서보 XL330-M288), 책상 뒤 가장자리에
+클램프 하나로 무는 고정 카메라 받침. 책상 위 배치와 카메라 셈은 studies/turntable.py가 본다.
 
 좌표(mm)는 돌림판 좌표다: 원점은 판의 축이 책상 면과 만나는 점, x는 로봇 베이스 좌표의 x(앞, 사람 쪽), y는 왼쪽, z는 위다.
-로봇은 -y 면에서 일하고(밀기, 180° 돌린 뒤 나온 끝 물기), 받침 띠는 -x로 책상 뒤 가장자리까지 간다.
+로봇은 -y 면에서 일한다(밀기, 180° 돌린 뒤 나온 끝 물기). 카메라 받침은 받침 좌표로 그린다: 원점은 책상 뒤 가장자리의
+윗모서리, x는 책상 안쪽(돌림판 쪽), y와 z는 돌림판 좌표와 같은 쪽이다.
 
 정한 것과 까닭
 - 판은 지름 70 mm 둥근 판이다 (탑 75 × 75보다 작다). 그리퍼가 나온 끝을 옆에서 물 때 랙 집이 탑 면에서 5.7 mm 떨어져
@@ -24,9 +25,15 @@ OpenRB-150 자리. 카메라 기둥과 책상 위 배치는 studies/turntable.py
 - 서보는 판 밑 가운데에 세운다. 혼에 통(drum)을 M2 넷으로 달고, 통과 판을 테이퍼 핀 하나로 잇는다. 핀을 빼면 판이 손으로
   돌고 통은 서보와 함께 가만있다. 핀 구멍은 판에 하나(탑 밑, 반지름 19 mm), 통에 30°마다 열둘이다. 핀은 탑이 없을 때 바꾼다.
 - 잠금: +x·+y 쪽 기둥의 M3 × 20에 손잡이를 씌워 판 치마를 옆에서 민다 (너트 홈).
-- 받침은 두 부품이다 (출력 범위): 돌림판 받침과 띠(base), 책상 뒤 가장자리에 무는 뒤 판(rear). 겹친 자리를 M3 × 8 넷과
-  너트로 묶는다. 뒤 판의 턱이 책상 가장자리에 걸려, 다시 물어도 같은 자리와 방향에 온다.
-- OpenRB-150은 띠 위의 통에 눕히고(OMX와 같은 구멍 간격, M2 × 6 넷), 뚜껑 판을 홈에 밀어 덮는다. USB는 뒤(-x)로 나간다.
+- 받침은 책상에 물지 않고 놓는다 (2026-12-13: 사용자가 3D를 보고 돌림판과 카메라 받침을 나누기로 했고, 물지 않는 것은
+  셈으로 정했다. jenga 갈래 006 spec.md). 로봇이 닿기 전에 탑과 같이 판 자리를 잰다. 받침은 탑 무게까지 얹어 판 위 탑보다
+  세게 눌리므로, 마찰이 비슷하면 밀 때 받침보다 탑이 먼저 밀린다. 파이와 OpenRB-150은 책상 밑에 두고, 서보는 900 mm 선으로
+  잇는다. 선은 받침 테의 홈으로 -x에 나간다.
+- 카메라 받침은 하나다. 책상 뒤 가장자리에 발을 얹고 걸이가 가장자리 뒷면에 걸려, 날개를 플라스틱 클램프 하나로 문다.
+  걸이에서 버팀대가 가장자리 밖으로 비스듬히 올라 팔을 받친다 (곧게 선 기둥과 팔보다 짧아 필라멘트가 덜 든다). 팔에
+  카메라 1(셀 카메라)을 탑 바로 뒤에, 팔의 가로대에 카메라 2(HBVCAM)를 왼쪽 70 mm에 단다. 카메라는 셀 카메라의 U자
+  받침(cell_camera.yoke)을 옮겨 M3 × 16 하나로 단다 (좌우로 돌려 맞추고 조인다). 버팀대와 팔은 두 카메라의 시야 뿔 밖에
+  있다 (studies/turntable.py가 본다).
 
     uv run python -m horibot_design.parts.turntable
 """
@@ -37,8 +44,9 @@ import functools
 import math
 from dataclasses import dataclass
 
-from build123d import Align, Compound, Cone, Pos, Rot
+from build123d import Align, Compound, Cone, Location, Polygon, Pos, Rot, extrude
 
+from horibot_design.parts import cell_camera as cc
 from horibot_design.parts import gripper as gp
 from horibot_design.parts import jenga as jb
 from horibot_design.parts import joint as j
@@ -53,7 +61,6 @@ from horibot_design.parts.shapes import (
     teardrop,
 )
 from horibot_design.printcheck import (
-    LAYER,
     air_wall_lines,
     mid_layer_levels,
     overhangs,
@@ -139,7 +146,6 @@ DISC_R = 23.5
 DISC_Z0 = DRUM_TOP - 2.4  # 34.6 (굴림대 기둥 꼭대기 33.4 위)
 CENTER_HOLE = 6.4  # 혼 가운데 나사 위
 M2_FREE = 2.0 + 0.3 + j.HOLE_SLACK  # 확인 필요: M2 시험편이 없다 (cell_camera와 같은 값)
-M2_TAP = 1.7  # 확인 필요: M2를 조여 넣는 구멍 (parts/base.py와 같은 임시 값)
 HORN_SCREW = 8.0  # M2 × 8: 통 4.0 + 혼 4.0 (확인 필요: 혼 구멍 깊이, 가진 M2 볼트가 혼의 1.6 mm 구멍에 물리는지)
 CENTER_UNDER = PLATE_UNDER - 0.4  # 판 가운데 밑면 37.6 (통과 0.6 띄운다)
 BOSS_R = DISC_R
@@ -157,11 +163,9 @@ PIN_SLACK = 0.15  # 구멍 지름에 더하는 값 (확인 필요: 검정 세로
 FLOOR_T = 1.2
 FLOOR_R = 32.6
 RIM = (31.4, 6.0)  # 치마 안쪽의 낮은 테: 안쪽 반지름, 높이 (먼지가 옆으로 곧게 못 든다)
-NECK_T = 3.0  # 치마 밑을 지나는 곳의 두께
-THICK_R = BEAD_R + 1.2  # 이 반지름 안은 NECK_T까지만 올라온다
-STRAP_T = 5.0
-STRAP_HW = 30.0
-CLIP_AZ = (0.0, 90.0, 205.0)  # 누름쇠 셋 (띠 위의 것은 서보 선 홈을 비켜 205°에 둔다)
+NECK_T = 3.0  # 치마 밑을 지나는 귀의 두께
+THICK_R = BEAD_R + 1.2  # 귀는 이 반지름 안에서 NECK_T까지만 올라온다
+CLIP_AZ = (0.0, 90.0, 205.0)  # 누름쇠 셋 (셋째는 서보 선 홈을 비켜 205°에 둔다)
 CLIP_Z = BEAD_TOP  # 누름쇠 밑면 7.4
 CLIP_T = 2.4
 CLIP_HW = 5.8
@@ -178,72 +182,48 @@ LOCK_Z = 14.1  # 너트 홈(세로 폭 5.8)의 위아래 면이 층 경계에 �
 LOCK_NUT_R = THICK_R + 4.6
 LOCK_BOLT = 20.0  # M3 × 20
 KNOB = (8.0, 7.0)  # 잠금 손잡이: 반지름, 높이
-TIE_SLOT = (
-    (-58.0, -46.0),
-    (-4.0, -1.0),
-    (9.0, 12.0),
-)  # 찍찍이 타이 구멍 둘: x 범위, y 범위 둘 (서보 선을 눕혀 잡는다)
+CABLE_OUT = THICK_R + 5.6  # 서보 선 홈이 받침 밖으로 나가는 곳 (-x)
 
-# ---- OpenRB-150 (ROBOTIS OMX 조립 STEP의 보드 모형에서 읽었다) ----
-ORB = (25.0, 66.0, 1.6)  # 보드 폭, 길이, 두께
-ORB_HOLES = (20.5, 61.5)  # 나사 구멍 넷의 간격 (지름 2.5)
-ORB_X = -96.0  # 보드 가운데. 긴 쪽이 x이고 USB-C 쪽 끝이 -x다
-ORB_STANDOFF = (
-    3.0  # 보드 밑면을 띠 윗면에서 띄운 높이 (OMX는 2 mm. 확인 필요: 보드 밑으로 나온 핀 길이)
-)
-ORB_TALL = 10.2  # 보드 밑면에서 가장 높은 부품(MKR 소켓)까지
-ORB_OVER = 0.9  # 전원 단자가 +x 끝 밖으로 나온 길이
-ORB_USB = (9.0, 4.3)  # USB-C 단자의 폭, 높이 (보드 윗면 위)
-ORB_DXL = (13.75, 7.5)  # 옆으로 꽂는 다이나믹셀 단자: USB 쪽으로 보드 가운데에서, 플러그 폭
-ORB_SCREW = 6.0  # M2 × 6
-TRAY_WALL = 2.0
-TRAY_GAP = 0.5
-LID_T = 2.0
-LID_SIDE = 1.5  # 뚜껑이 옆벽의 홈으로 들어간 길이 (한쪽)
-LID_SLACK = 0.2
-LID_RUN = 1.9  # 뚜껑 옆 비탈이 안으로 들어간 길이 (높이 2.0에 1.9: 45°보다 서 있다)
-ORB_BOARD_Z = STRAP_T + ORB_STANDOFF  # 보드 밑면 8.0
-LID_Z = math.ceil((ORB_BOARD_Z + ORB_TALL + 0.6) / LAYER - 1e-6) * LAYER  # 뚜껑 밑면 19.0
-TRAY_TOP = LID_Z + LID_T + 0.4
-
-# ---- 띠와 뒤 판 ----
-EDGE = 230.0  # 판 축에서 책상 뒤 가장자리까지 (탑 가운데 x 170, 책상 뒤 끝 x -60)
-REAR_DEPTH = 65.0  # 뒤 판이 가장자리에서 들어온 길이
-LAP = 28.0  # 띠와 뒤 판이 겹치는 길이
-TONGUE_T = 3.8  # 띠 끝(아래 겹)의 두께
-LAP_GAP = 0.2
-REAR_T = 8.2
-LAP_BOLT = 8.0
-LAP_BOLTS = ((7.0, 20.0), (7.0, -20.0), (21.0, 20.0), (21.0, -20.0))  # 겹침 시작에서 x, y
-NUT_DEPTH = 2.6  # 밑면에서 눌러 끼우는 너트 자리의 깊이
-REAR_Y = (-48.0, 92.0)  # 뒤 판의 y 범위 (로봇 왼쪽 날개 끝 y -57.65와 책상 왼쪽 끝 y +95 사이)
-HOOK = (3.0, 10.0)  # 책상 가장자리에 거는 턱: 두께, 내려온 길이
-HOOK_Y = (-12.0, 44.0)  # 턱은 클램프 둘 사이에만 둔다
-CLAMP_Y = (-30.0, 60.0)  # 클램프 둘이 무는 자리 (y)
-CLAMP_IN = 25.0  # 가장자리에서 무는 가운데까지
+# ---- 카메라 받침 (받침 좌표: 원점은 책상 뒤 가장자리 윗모서리, x는 책상 안쪽) ----
+LENS_Z = 165.0  # 렌즈 높이: 책상에서 판 위 16층 꼭대기(330 mm)까지 담을 높이의 가운데 (studies/turntable.py의 SEE_Z)
+OPTIC_UP = cc.TILT_Z  # U자 받침 밑면에서 광축까지 (위아래 0°) 34
+# 좌우 축에서 렌즈 끝까지 42.4 (확인 필요: 렌즈 받침과 통 길이는 cell_camera의 가정이다)
+LENS_AHEAD = cc.CAM_OFF - cc.TILT_ZF + cc.PCB_Z + cc.PCB_T + cc.LENS_SEAT_H + cc.LENS_L
+STAND_W = 10.0  # 버팀대와 팔의 폭 (y, -5 ~ 5)
+HOOK = (8.0, 10.0)  # 걸이: 가장자리 뒤의 두께, 책상 윗면 밑으로 내려와 뒷면에 걸리는 길이
+CORNER = 1.5  # 책상 모서리가 드는 따낸 자리의 반지름 (출력한 안쪽 모서리가 둥글게 차도 발과 걸이가 면에 앉는다)
+FOOT = (45.0, 4.0)  # 발: 책상 안쪽으로 들어온 길이, 두께
+WING = (36.0, 48.0, 3.0)  # 클램프가 무는 날개: x 길이, +y 끝 (날개는 y STAND_W/2부터), 두께
+STRUT_T = 8.0  # 버팀대 두께 (옆에서 본 폭)
+ARM_T = 10.0
+ARM_TOP = LENS_Z - OPTIC_UP  # 팔 윗면 131: U자 받침이 앉는 면
+# 좌우 축 자리 (x): 렌즈 끝이 가장자리 밖 34 mm에 와서 책상에서 16층 꼭대기까지 담는다. 팔은 그 뒤 8 mm에서 끝난다
+# (벽까지가 어림 10 ~ 15 cm라 더 내밀지 않는다)
+PAN_X = -76.0
+ARM_X = (PAN_X - 8.0, -52.0)  # 팔: 뒤 끝, 앞 끝
+STRUT_TOP = -58.0  # 버팀대 위 끝 가운데 (팔 밑면): 걸이 위에서 팔까지 비스듬히 오른다
+CAM2_Y = (55.0, 70.0)  # 카메라 2의 좌우 축 자리 둘 (가로대 위. 70이 기본)
+BAR = (PAN_X - 7.0, PAN_X + 7.0, CAM2_Y[-1] + 8.0)  # 가로대: x 범위, +y 끝
+PAN_BOLT = 16.0  # M3 × 16: U자 받침 밑판 4를 지나 팔 10에 조여 들어가고 2 mm 밑으로 나온다
+CLAMP_AT = (20.0, 27.0)  # 클램프 패드 가운데 (x, y)
 # 확인 필요: 두꺼운 플라스틱 클램프는 재지 않았다 (hardware.md의 사진 어림: 다 벌린 틈 약 60, 위 턱이 약 50 들어간다)
 CLAMP_OPEN, CLAMP_REACH, CLAMP_JAW_W = 60.0, 50.0, 30.0
 DESK_T = 40.0
-PILLAR_NUTS = tuple(
-    (x, y) for x in (13.0, 28.0, 43.0, 58.0) for y in (-14.0, 14.0)
-)  # 가장자리에서 x, y
-# 왼쪽 끝의 너트 둘: 나오는 끝면을 비스듬히 보는 카메라(studies/turntable.py의 cam_exit)의 기둥 발 (클램프 2의 바깥)
-SIDE_NUTS = ((20.0, 84.0), (50.0, 84.0))
-DIMPLE = (0.8, 0.4)  # 점무늬 홈의 반지름과 깊이 (D405가 깊이를 읽게 펜으로 칠한다)
 
 PROVISIONAL = (
     "XL330 치수와 혼 구멍 (OMX STEP 모형 값, 실물 사진으로 맞춘다)",
     "XL330 뒷면에 꽂은 플러그가 나오는 길이 (자리 7 mm)",
     "가진 M2 볼트가 혼의 1.6 mm 구멍에 물리는지, 혼 구멍 깊이",
-    "플라스틱 클램프: 다 벌린 틈, 위 턱이 들어가는 깊이와 폭, 패드 지름",
-    "OpenRB-150 밑면으로 나온 핀 길이 (띄운 높이 3 mm), USB 플러그 크기",
-    "M3 × 12 일곱 개(굴림대 넷, 그 밖 예비), M3 × 20 하나, M2 × 8 넷, M2 × 6 넷이 남아 있는지",
+    "플라스틱 클램프: 다 벌린 틈, 위 턱이 들어가는 깊이와 폭, 패드 지름 (카메라 받침의 날개 36 × 43을 문다)",
+    "M3 × 12 일곱 개(굴림대 넷, 그 밖 예비), M3 × 20 하나, M3 × 16 둘, M2 × 8 넷이 남아 있는지",
     "굴림대 통(지름 5.0)과 테이퍼 핀 구멍(+0.15)의 맞춤: 검정 PLA 시험편 값이 없다",
+    "셀 카메라의 렌즈 길이 (렌즈 끝이 좌우 축에서 42.4 mm 앞이라 본 값, cell_camera의 가정)",
+    "HBVCAM 기판의 크기와 나사 구멍 간격 (카메라 2의 판과 U자 받침은 잰 뒤에 그린다)",
+    "책상 뒤 가장자리와 벽 사이 (어림 10 ~ 15 cm): 카메라 받침의 팔이 가장자리 밖으로 84 mm 나간다",
 )
 
 LABELS = {
-    "turntable_base": "돌림판 받침과 띠",
-    "turntable_rear": "돌림판 뒤 판 (클램프 자리)",
+    "turntable_base": "돌림판 받침",
     "turntable_plate": "돌림판 판",
     "turntable_drum": "돌림판 통 (서보 혼)",
     "turntable_pin": "돌림판 테이퍼 핀",
@@ -251,7 +231,7 @@ LABELS = {
     "turntable_sleeve": "굴림대 통",
     "turntable_clip": "돌림판 누름쇠",
     "turntable_knob": "잠금 손잡이",
-    "turntable_openrb_lid": "OpenRB 뚜껑",
+    "turntable_cam_stand": "고정 카메라 받침",
 }
 
 
@@ -285,41 +265,6 @@ def _pin_hole(x: float, y: float, z0: float, z1: float) -> Compound:
     """테이퍼 핀 구멍 (z0 ~ z1을 조금 넘게)."""
     a, b = z0 - 0.5, z1 + 0.5
     return _cone((pin_d(a) + PIN_SLACK) / 2, (pin_d(b) + PIN_SLACK) / 2, a, b, x, y)
-
-
-def _dimples(zones: list[tuple[float, float, float, float]], top: float, count: int) -> Compound:
-    """점무늬 홈: zones(x0, x1, y0, y1) 안에 고르게 흩은 얕은 둥근 홈 count개 (윗면이 z = top)."""
-    r, depth = DIMPLE
-    cut: Compound | None = None
-    area = sum((x1 - x0) * (y1 - y0) for x0, x1, y0, y1 in zones)
-    k = 0
-    for x0, x1, y0, y1 in zones:
-        n = max(1, round(count * (x1 - x0) * (y1 - y0) / area))
-        for _ in range(n):
-            k += 1
-            # 황금비 수열: 줄이 서지 않고 고르게 흩어진다
-            u, v = (k * 0.6180339887) % 1.0, (k * 0.7548776662) % 1.0
-            x = x0 + r + 0.6 + u * (x1 - x0 - 2 * r - 1.2)
-            y = y0 + r + 0.6 + v * (y1 - y0 - 2 * r - 1.2)
-            one = cyl_z(r, top - depth, top + 0.1, x, y)
-            cut = solid(one) if cut is None else solid(cut + one)
-    assert cut is not None
-    return cut
-
-
-def _nut_seat_below(x: float, y: float, top: float) -> Compound:
-    """밑면(z = 0, 뽑을 때 바닥)에서 눌러 끼우는 M3 너트 자리와 그 위 볼트 구멍 (top까지).
-
-    자리의 천장은 허공에 뽑힌다: 천장 첫 층은 구멍 폭의 긴 구멍이 맞변을 0.6씩 넘어 살 위에서 돌고, 둘째 층은 구멍 폭의
-    네모다 (shapes.slot_ceiling과 같은 수). 둥근 구멍은 그 위부터다.
-    """
-    af, hole = j.K_NUT_AF, j.K_M3_FREE
-    cut = j.hex_z(x, y, -0.01, NUT_DEPTH, af)
-    hw, half = hole / 2, af / 2 + 0.6
-    cut += box(x - hw, x + hw, y - half, y + half, NUT_DEPTH - 0.01, NUT_DEPTH + LAYER)
-    cut += box(x - hw, x + hw, y - hw, y + hw, NUT_DEPTH + LAYER - 0.01, NUT_DEPTH + 2 * LAYER)
-    cut += cyl_z(hole / 2, NUT_DEPTH + 2 * LAYER - 0.01, top + 0.01, x, y)
-    return solid(cut)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -386,70 +331,10 @@ def plug() -> Compound:
 # 받침
 
 
-def _orb_xy(xb: float, yb: float) -> tuple[float, float]:
-    """보드 좌표(xb 폭 쪽, yb 길이 쪽으로 USB 끝이 +) → 돌림판 좌표."""
-    return ORB_X - yb, xb
-
-
-def _tray_x() -> tuple[float, float]:
-    """보드 통 안쪽의 x 범위 (USB 쪽 끝, 전원 단자 쪽 끝)."""
-    return ORB_X - ORB[1] / 2 - TRAY_GAP, ORB_X + ORB[1] / 2 + ORB_OVER + TRAY_GAP
-
-
-def _lid_profile(slack: float) -> list[tuple[float, float]]:
-    """뚜껑의 단면 (y, z): 밑이 넓고 옆이 비탈이다. slack은 옆과 위에 더하는 틈이다 (밑은 옆벽의 턱에 얹힌다)."""
-    wide = ORB[0] / 2 + TRAY_GAP + LID_SIDE + slack
-    narrow = wide - LID_RUN
-    z0, z1 = LID_Z, LID_Z + LID_T + slack
-    return [
-        (-wide, z0),
-        (wide, z0),
-        (wide, z0 + LAYER),
-        (narrow, z1),
-        (-narrow, z1),
-        (-wide, z0 + LAYER),
-    ]
-
-
-def _tray() -> tuple[Compound, Compound]:
-    """OpenRB 통에서 더할 것과 뺄 것."""
-    x0, x1 = _tray_x()
-    hw = ORB[0] / 2 + TRAY_GAP
-    out_hw = hw + LID_SIDE + LID_SLACK + 1.8
-    add = box(x0 - TRAY_WALL, x1 + TRAY_WALL, -out_hw, out_hw, STRAP_T - 0.01, TRAY_TOP)
-    cut = box(x0, x1, -hw, hw, STRAP_T, TRAY_TOP + 1.0)
-    # 뚜껑이 -x 끝에서 밀려 들어와 +x 끝 벽에 닿는다
-    cut += j.prism_x(_lid_profile(LID_SLACK), x0 - TRAY_WALL - 1.0, x1)
-    cut += box(x0 - TRAY_WALL - 1.0, x0 + 0.01, -hw, hw, LID_Z - 0.01, TRAY_TOP + 1.0)
-    # USB 플러그가 드는 틈 (-x 끝 벽)
-    usb = ORB_USB[0] / 2 + 2.5
-    cut += box(x0 - TRAY_WALL - 1.0, x0 + 0.01, -usb, usb, ORB_BOARD_Z + ORB[2] - 1.0, LID_Z + 0.01)
-    # 다이나믹셀 플러그가 옆(+y)에서 드는 창
-    xd, _ = _orb_xy(0.0, ORB_DXL[0])
-    half = ORB_DXL[1] / 2 + 0.75
-    cut += box(xd - half, xd + half, hw - 0.01, out_hw + 1.0, ORB_BOARD_Z, LID_Z)
-    for sx in (1.0, -1.0):
-        for sy in (1.0, -1.0):
-            x, y = _orb_xy(sx * ORB_HOLES[0] / 2, sy * ORB_HOLES[1] / 2)
-            cut -= cyl_z(2.5, STRAP_T - 0.02, ORB_BOARD_Z, x, y)  # 보드를 받치는 기둥은 남긴다
-    for sx in (1.0, -1.0):
-        for sy in (1.0, -1.0):
-            x, y = _orb_xy(sx * ORB_HOLES[0] / 2, sy * ORB_HOLES[1] / 2)
-            cut += cyl_z(M2_TAP / 2, 1.0, ORB_BOARD_Z + 1.0, x, y)
-    return solid(add), solid(cut)
-
-
 @functools.cache
-def base(edge: float = EDGE) -> Compound:
-    """돌림판 받침과 띠. 바닥을 판에 두고 그대로 뽑는다. edge는 판 축에서 책상 뒤 가장자리까지다."""
-    x_lap0 = -edge + REAR_DEPTH  # 겹침 시작 (뒤 판 몸통의 앞 끝)
-    x_lap1 = x_lap0 + LAP
+def base() -> Compound:
+    """돌림판 받침. 바닥을 판에 두고 그대로 뽑는다. 책상에 물지 않고 놓는다."""
     b = cyl_z(FLOOR_R, 0.0, FLOOR_T) + _ring(RIM[0], FLOOR_R, 0.0, RIM[1])
-    # 띠: 치마 밑은 얇게, 그 밖은 STRAP_T, 뒤 판과 겹치는 끝은 TONGUE_T
-    b += box(x_lap0, -24.0, -STRAP_HW, STRAP_HW, 0.0, NECK_T)
-    b += box(x_lap0, x_lap1, -STRAP_HW, STRAP_HW, 0.0, TONGUE_T)
-    thick = box(x_lap1, -20.0, -STRAP_HW, STRAP_HW, 0.0, STRAP_T)
-    b += solid(thick - cyl_z(THICK_R, NECK_T, STRAP_T + 1.0))
     # 서보 자리: 선 자리 위의 벽
     hx = BLOCK_HX
     b += box(-hx, hx, BLOCK_Y[0], BLOCK_Y[1], 0.0, WALL_TOP)
@@ -468,8 +353,6 @@ def base(edge: float = EDGE) -> Compound:
     ear = box(FLOOR_R - 4.0, LOCK_POST[1], -LOCK_HW, LOCK_HW, 0.0, NECK_T)
     ear += box(LOCK_POST[0], LOCK_POST[1], -LOCK_HW, LOCK_HW, 0.0, LOCK_TOP)
     b += _turn(solid(ear), LOCK_AZ)
-    tray_add, tray_cut = _tray()
-    b += tray_add
 
     # ---- 따내기 ----
     c = SERVO_CLEAR
@@ -478,7 +361,7 @@ def base(edge: float = EDGE) -> Compound:
     (px0, px1), (_, py1) = X330_PLUG
     cut += box(-px1 - 1.6, -px0 + 1.1, CABLE_Y[0] - 0.5, py1 + 1.5, -1.0, SERVO_SEAT + 0.01)
     cut += box(-hx - 1.0, -px0, CABLE_Y[0], CABLE_Y[1], -1.0, WALL_TOP + 1.0)
-    cut += box(-(THICK_R + 5.6), -hx - 0.5, CABLE_Y[0], CABLE_Y[1], -1.0, RIM[1] + 0.1)
+    cut += box(-CABLE_OUT, -hx - 0.5, CABLE_Y[0], CABLE_Y[1], -1.0, RIM[1] + 0.1)
     cut += cyl_y(j.M3_TAP / 2, SET_BOSS_Y - 1.0, -(X330_NEAR + c) + 1.0, 0.0, SET_SCREW_Z)
     for az in ROLLER_AZ:
         cut += _turn(cyl_x(j.M3_TAP / 2, POST_R[0] - 1.0, POST_R[1] + 1.0, 0.0, ROLLER_Z), az)
@@ -495,36 +378,7 @@ def base(edge: float = EDGE) -> Compound:
         (LOCK_NUT_R, 0.0, LOCK_Z), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), LOCK_HW + 1.0, *j.K_NUT_SLOT
     )
     cut += _turn(solid(lock), LOCK_AZ)
-    (tx0, tx1), *tie_y = TIE_SLOT
-    for y0, y1 in tie_y:
-        cut += box(tx0, tx1, y0, y1, -1.0, STRAP_T + 1.0)
-    for dx, y in LAP_BOLTS:
-        cut += _nut_seat_below(x_lap0 + dx, y, TONGUE_T)
-    b = solid(b - cut)
-    b = solid(b - tray_cut)
-    return _check(b, "받침")
-
-
-@functools.cache
-def rear(edge: float = EDGE) -> Compound:
-    """뒤 판: 책상 뒤 가장자리에 턱을 걸고 클램프 둘로 문다. 윗면을 바닥에 두고 뒤집어 뽑는다 (턱과 겹침 혀가 받침 없이
-    선다). 카메라 기둥의 발은 밑면에서 눌러 끼운 너트에 문다: 가운데 두 줄 여덟(15 mm 간격)과 왼쪽 끝의 둘."""
-    x_e = -edge
-    x0 = x_e + REAR_DEPTH
-    r = box(x_e, x0, REAR_Y[0], REAR_Y[1], 0.0, REAR_T)
-    r += box(x0 - 0.01, x0 + LAP - 0.4, -STRAP_HW, STRAP_HW, TONGUE_T + LAP_GAP, REAR_T)
-    r += box(x_e - HOOK[0], x_e + 0.01, HOOK_Y[0], HOOK_Y[1], -HOOK[1], REAR_T)
-    for dx, y in LAP_BOLTS:
-        r -= cyl_z(j.K_M3_FREE / 2, TONGUE_T - 1.0, REAR_T + 1.0, x0 + dx, y)
-    for dx, y in (*PILLAR_NUTS, *SIDE_NUTS):
-        r -= j.hex_z(x_e + dx, y, -0.01, NUT_DEPTH, j.K_NUT_AF)
-        r -= cyl_z(j.K_M3_FREE / 2, NUT_DEPTH - 0.01, REAR_T + 1.0, x_e + dx, y)
-    zones = [
-        (x_e + 2.0, x0 - 2.0, 20.0, 46.0),
-        (x_e + 2.0, x0 - 2.0, -24.0, -19.0),
-    ]
-    r -= _dimples(zones, REAR_T, 28)
-    return _check(solid(r), "뒤 판")
+    return _check(solid(b - cut), "받침")
 
 
 # ------------------------------------------------------------------------------------------------
@@ -559,14 +413,117 @@ def knob() -> Compound:
     return _check(solid(k), "손잡이")
 
 
+# ------------------------------------------------------------------------------------------------
+# 카메라 받침 (받침 좌표)
+
+
+Profile = tuple[tuple[tuple[float, float], ...], float, float]
+
+
+def _rect(x0: float, x1: float, z0: float, z1: float) -> tuple[tuple[float, float], ...]:
+    return ((x0, z0), (x1, z0), (x1, z1), (x0, z1))
+
+
+def _band(
+    a: tuple[float, float], b: tuple[float, float], t: float
+) -> tuple[tuple[float, float], ...]:
+    """(x, z) 평면에서 a에서 b까지 가는 두께 t의 띠 (네 꼭짓점)."""
+    dx, dz = b[0] - a[0], b[1] - a[1]
+    n = math.hypot(dx, dz)
+    ox, oz = -dz / n * t / 2, dx / n * t / 2
+    return (
+        (a[0] + ox, a[1] + oz),
+        (a[0] - ox, a[1] - oz),
+        (b[0] - ox, b[1] - oz),
+        (b[0] + ox, b[1] + oz),
+    )
+
+
+def stand_members() -> dict[str, Profile]:
+    """카메라 받침을 이루는 볼록한 덩어리: (x, z) 윤곽과 y 범위. 형상과 장면 물체와 시야 검사가 같이 쓴다."""
+    h = STAND_W / 2
+    arm_z = (ARM_TOP - ARM_T, ARM_TOP)
+    return {
+        "걸이": (_rect(-HOOK[0], 0.0, -HOOK[1], FOOT[1]), -h, h),
+        "발": (_rect(-HOOK[0], FOOT[0], 0.0, FOOT[1]), -h, h),
+        "날개": (_rect(0.0, WING[0], 0.0, WING[2]), h, WING[1]),
+        "버팀대": (
+            _band((-HOOK[0] / 2, FOOT[1] / 2), (STRUT_TOP, ARM_TOP - ARM_T / 2), STRUT_T),
+            -h,
+            h,
+        ),
+        "팔": (_rect(ARM_X[0], ARM_X[1], *arm_z), -h, h),
+        "가로대": (_rect(BAR[0], BAR[1], *arm_z), h, BAR[2]),
+    }
+
+
+def _prism_y(pts: tuple[tuple[float, float], ...], y0: float, y1: float) -> Compound:
+    """(x, z) 다각형을 y0 ~ y1로 뽑은 기둥."""
+    ring = list(pts)
+    area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1], strict=True))
+    if area < 0:
+        ring = ring[::-1]  # 반시계 방향으로 맞춘다 (면이 뽑는 쪽을 보게)
+    body = extrude(Polygon(*ring, align=None), amount=y1 - y0)
+    # 스케치 (u, v, w) → (x, y, z) = (u, -w, v): x축 둘레 90°. 뽑힌 쪽(-y)을 y1에서 시작한다
+    return solid(Pos(0.0, y1, 0.0) * (Rot(90, 0, 0) * body))
+
+
+def pan_holes() -> list[tuple[float, float]]:
+    """좌우 볼트 자리 (x, y): 카메라 1의 하나(팔), 카메라 2의 둘(가로대)."""
+    return [(PAN_X, 0.0)] + [(PAN_X, y) for y in CAM2_Y]
+
+
 @functools.cache
-def lid() -> Compound:
-    """OpenRB 뚜껑: 옆벽의 비탈 홈에 -x 끝에서 밀어 넣는 판. 넓은 밑면을 바닥에 두고 뽑는다."""
-    x0, x1 = _tray_x()
-    plate_ = j.prism_x(_lid_profile(0.0), x0 - TRAY_WALL, x1 - LID_SLACK)
-    hw = ORB[0] / 2 + TRAY_GAP - 2.5
-    plate_ -= _dimples([(x0 + 2.0, x1 - 4.0, -hw, hw)], LID_Z + LID_T, 24)
-    return _check(solid(plate_), "뚜껑")
+def stand() -> Compound:
+    """카메라 받침. -y 면을 바닥에 두고 눕혀 뽑는다: 걸이·발·버팀대·팔이 한 판으로 눕고, 날개와 가로대가 +y로 선다.
+    좌우 볼트(M3 × 16)는 팔과 가로대에 바로 조여 넣는다."""
+    s: Compound | None = None
+    for name, (pts, y0, y1) in stand_members().items():
+        # 맞닿기만 한 면은 합쳐지지 않는다: 띠에서 +y로 선 것은 0.01 겹친다
+        grow = 0.01 if name in ("날개", "가로대") else 0.0
+        part = _prism_y(pts, y0 - grow, y1)
+        s = part if s is None else solid(s + part)
+    assert s is not None
+    s -= cyl_y(CORNER, -STAND_W / 2 - 1.0, WING[1] + 1.0, 0.0, 0.0)
+    z0, z1 = ARM_TOP - ARM_T - 1.0, ARM_TOP + 1.0
+    for x, y in pan_holes():
+        s -= cyl_z(j.M3_TAP / 2, z0, z1, x, y)
+    return _check(solid(s), "카메라 받침")
+
+
+def lens_tip(x: float, y: float, yaw: float = 0.0) -> tuple[float, float, float]:
+    """좌우 축 (x, y)에 yaw [°]로 단 셀 카메라의 렌즈 끝 (받침 좌표, 위아래 0°). yaw 0이면 +x(탑 쪽)를 본다."""
+    a = math.radians(yaw)
+    return (x + LENS_AHEAD * math.cos(a), y + LENS_AHEAD * math.sin(a), ARM_TOP + OPTIC_UP)
+
+
+def camera_head(
+    x: float, y: float, yaw: float = 0.0, tilt: float = 0.0
+) -> list[tuple[str, Compound]]:
+    """좌우 축 (x, y)에 단 U자 받침, 카메라 판, 카메라 모형 (받침 좌표, 셀 카메라의 것)."""
+    head = Location(Pos(x, y, ARM_TOP) * Rot(0, 0, 90.0 + yaw))
+    fl = cc.frame_location(cc.Pose(pan=0.0, tilt=tilt))
+    return [
+        ("U자 받침", solid(head * cc.yoke())),
+        ("카메라 판", solid(head * (fl * cc.frame()))),
+        ("카메라", solid(head * (fl * cc.camera()))),
+    ]
+
+
+def stand_clamp() -> Compound:
+    """플라스틱 C 클램프의 모형 (그림용, 가정 치수: CLAMP_*와 사진 어림). 등이 책상 뒤 가장자리 밖에 서고, 위 턱이 날개를
+    누르고 나사가 책상 밑면을 민다."""
+    xs, y = CLAMP_AT
+    hw, jaw_t, spine_t = CLAMP_JAW_W / 2, 12.0, 14.0
+    top = WING[2]
+    low = -DESK_T - 18.0  # 아래 팔의 윗면
+    c = box(-spine_t, xs + 15.0, y - hw, y + hw, top, top + jaw_t)
+    c += box(-spine_t, 0.0, y - hw, y + hw, low - jaw_t, top + jaw_t)
+    c += box(-spine_t, xs + 10.0, y - hw, y + hw, low - jaw_t, low)
+    c += cyl_z(5.0, low - 0.01, -DESK_T - 6.0, xs, y)
+    c += cyl_z(12.0, -DESK_T - 6.0, -DESK_T, xs, y)
+    c += cyl_z(10.0, low - jaw_t - 14.0, low - jaw_t + 0.01, xs, y)
+    return solid(c)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -602,34 +559,6 @@ def roller_bolt(az: float) -> Compound:
     return _turn(solid(bolt), az)
 
 
-def openrb() -> Compound:
-    """OpenRB-150 모형: 보드와 가장 높은 부품까지의 덩어리 (가운데 띠), USB 단자."""
-    x0, y0 = _orb_xy(-ORB[0] / 2, ORB[1] / 2)
-    x1, y1 = _orb_xy(ORB[0] / 2, -ORB[1] / 2)
-    z = ORB_BOARD_Z
-    b = box(x0, x1, y0, y1, z, z + ORB[2])
-    b += box(x0 + 5.0, x1 + ORB_OVER, y0 + 1.0, y1 - 1.0, z + ORB[2] - 0.01, z + ORB_TALL)
-    usb = ORB_USB[0] / 2
-    b += box(x0 - 0.1, x0 + 8.0, -usb, usb, z + ORB[2] - 0.01, z + ORB[2] + ORB_USB[1])
-    return solid(b)
-
-
-def clamp(y: float, edge: float = EDGE) -> Compound:
-    """플라스틱 C 클램프의 모형 (그림용, 가정 치수: CLAMP_*와 사진 어림). 등을 책상 가장자리에 붙이고, 위 턱이 뒤 판을
-    누르고 나사가 책상 밑면을 민다."""
-    x_e = -edge
-    hw, jaw_t, spine_t = CLAMP_JAW_W / 2, 12.0, 14.0
-    low = REAR_T - CLAMP_OPEN - 10.0  # 아래 턱의 윗면 (나사를 다 풀었을 때 패드 두께 10)
-    c = box(x_e - spine_t, x_e + CLAMP_REACH, y - hw, y + hw, REAR_T, REAR_T + jaw_t)
-    c += box(x_e - spine_t, x_e, y - hw, y + hw, low - jaw_t, REAR_T + jaw_t)
-    c += box(x_e - spine_t, x_e + CLAMP_REACH - 15.0, y - hw, y + hw, low - jaw_t, low)
-    x_s = x_e + CLAMP_REACH - 30.0  # 나사 축 (C자 안쪽 등에서 약 20)
-    c += cyl_z(5.0, low - jaw_t - 35.0, -DESK_T - 6.0, x_s, y)
-    c += cyl_z(15.0, -DESK_T - 6.0, -DESK_T, x_s, y)
-    c += cyl_z(11.0, low - jaw_t - 47.0, low - jaw_t - 35.0, x_s, y)
-    return solid(c)
-
-
 @dataclass(frozen=True)
 class Placed:
     name: str
@@ -638,19 +567,16 @@ class Placed:
     spins: bool = False  # 판과 함께 도는가
 
 
-def assembly(plate_az: float = 0.0, edge: float = EDGE) -> list[Placed]:
-    """조립한 자리의 부품들 (돌림판 좌표). plate_az는 판이 돈 각 [°]이고, 통은 핀으로 판에 묶여 같이 돈다."""
+def assembly(plate_az: float = 0.0) -> list[Placed]:
+    """조립한 돌림판 (돌림판 좌표). plate_az는 판이 돈 각 [°]이고, 통은 핀으로 판에 묶여 같이 돈다."""
     spin = [
         Placed("판", _turn(plate(), plate_az), True, True),
         Placed("통", _turn(drum(), plate_az - 15.0), True, True),
         Placed("핀", _turn(pin(), plate_az), True, True),
     ]
     fixed = [
-        Placed("받침", base(edge), True),
-        Placed("뒤 판", rear(edge), True),
+        Placed("받침", base(), True),
         Placed("서보", servo(), False),
-        Placed("OpenRB", openrb(), False),
-        Placed("뚜껑", lid(), True),
         Placed("잠금 손잡이", lock_knob(), True),
     ]
     for az in ROLLER_AZ:
@@ -660,6 +586,20 @@ def assembly(plate_az: float = 0.0, edge: float = EDGE) -> list[Placed]:
     for az in CLIP_AZ:
         fixed.append(Placed(f"누름쇠 {az:.0f}", clip(az), True))
     return spin + fixed
+
+
+def stand_assembly(yaw2: float = 0.0) -> list[Placed]:
+    """조립한 카메라 받침 (받침 좌표): 받침, 클램프 모형, 카메라 1과 2. 카메라 2는 yaw2 [°]만큼 돌려 단다. 카메라 2의
+    판과 U자 받침은 HBVCAM 기판을 잰 뒤에 그리므로, 그 자리에는 셀 카메라의 것을 모형으로 둔다."""
+    out = [
+        Placed("카메라 받침", stand(), True),
+        Placed("클램프 (가정 치수)", stand_clamp(), False),
+    ]
+    for name, shape in camera_head(PAN_X, 0.0):
+        out.append(Placed(f"카메라 1 {name}", shape, False))
+    for name, shape in camera_head(PAN_X, CAM2_Y[-1], yaw2):
+        out.append(Placed(f"카메라 2 {name}", shape, False))
+    return out
 
 
 def lock_knob(back: float = 1.0) -> Compound:
@@ -740,14 +680,13 @@ def stability() -> dict[str, float]:
     }
 
 
-def checks(edge: float = EDGE) -> dict[str, float]:
+def checks() -> dict[str, float]:
     """치수로 셈하는 틈과 물림 [mm]."""
     head_r = ROLLER_R + BRG_W / 2 + BOLT_HEAD[1]
     corner = math.hypot(X330_HW, X330_FAR)
     radial = (X330_HW + X330_FAR) / math.sqrt(2)  # 서보 먼 끝 모서리의 45° 쪽 반지름 좌표
     tangential = (X330_FAR - X330_HW) / math.sqrt(2)
-    x0, x1 = _tray_x()
-    base_len = CLIP_POST[1] + edge - REAR_DEPTH
+    clamp_hw = CLAMP_JAW_W / 2
     return {
         "굴림대 볼트 머리와 치마 사이": SKIRT_RI - head_r,
         "굴림대 볼트가 기둥에 물린 길이": ROLLER_BOLT - BRG_W - SLEEVE_FLANGE[1],
@@ -769,7 +708,7 @@ def checks(edge: float = EDGE) -> dict[str, float]:
         "핀 윗면이 판 윗면보다 낮은 깊이 (구멍이 0.15 작게 뽑혔을 때)": PLATE_TOP
         - PIN_TOP
         - 0.15 / PIN_TAPER,
-        "치마 밑과 받침 목 사이": SKIRT_BOTTOM - NECK_T,
+        "치마 밑과 받침 귀 사이": SKIRT_BOTTOM - NECK_T,
         "턱과 누름쇠 기둥 사이 (반지름)": CLIP_POST[0] - BEAD_R,
         "누름쇠가 턱 위로 들어온 길이": BEAD_R - CLIP_IN,
         "누름쇠 볼트가 기둥에 물린 길이": CLIP_BOLT - CLIP_T,
@@ -778,26 +717,29 @@ def checks(edge: float = EDGE) -> dict[str, float]:
         + LOCK_BOLT
         - (KNOB[1] - BOLT_HEAD[1] - 0.2)
         - LOCK_POST[1],
-        "보드 위 가장 높은 부품과 뚜껑 사이": LID_Z - (ORB_BOARD_Z + ORB_TALL),
-        "보드 나사(M2 × 6)가 기둥에 물린 길이": ORB_SCREW - ORB[2],
-        "보드 통과 띠 겹침 사이": (x0 - TRAY_WALL) - (-edge + REAR_DEPTH + LAP),
-        "보드 통과 타이 구멍 사이": TIE_SLOT[0][0] - (x1 + TRAY_WALL),
-        "겹침 볼트 끝과 책상 사이": TONGUE_T + (REAR_T - TONGUE_T - LAP_GAP) + LAP_GAP - LAP_BOLT,
-        "클램프가 벌어지는 틈에서 책상과 뒤 판을 뺀 나머지 (가정)": CLAMP_OPEN - DESK_T - REAR_T,
-        "받침의 길이 (출력 범위 250)": base_len,
         "로봇 쪽(-y)으로 가장 멀리 나온 받침 (판 반지름 35)": FLOOR_R,
+        "카메라 받침: 렌즈 높이": ARM_TOP + OPTIC_UP,
+        "카메라 받침: 좌우 볼트(M3 × 16)가 팔에 물린 길이": min(PAN_BOLT - cc.YOKE_T, ARM_T),
+        "카메라 받침: 좌우 볼트가 팔 밑으로 나온 길이": PAN_BOLT - cc.YOKE_T - ARM_T,
+        "카메라 받침: 클램프가 벌어지는 틈에서 책상과 날개를 뺀 나머지 (가정)": CLAMP_OPEN
+        - DESK_T
+        - WING[2],
+        "카메라 받침: 클램프 등과 버팀대 사이 (y)": CLAMP_AT[1] - clamp_hw - STAND_W / 2,
+        "카메라 받침: 클램프 위 턱 끝과 날개 끝 사이 (x)": WING[0] - (CLAMP_AT[0] + 15.0),
+        "카메라 받침: 클램프 위 턱 가장자리와 날개 끝 사이 (y)": WING[1] - (CLAMP_AT[1] + clamp_hw),
+        "카메라 받침: 팔이 책상 뒤 가장자리 밖으로 나간 길이": -ARM_X[0],
     }
 
 
 UP = (0.0, 0.0, 1.0)
 DOWN = (0.0, 0.0, -1.0)
+SIDE = (0.0, 1.0, 0.0)  # 카메라 받침: -y 면을 바닥에 두고 눕혀 뽑는다
 
 
 def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str, int]]:
     """뽑는 부품: 형상, 뽑을 때 위, 색, 프리셋, 개수. 모두 검정이다 (흰 블록과 헷갈리지 않게)."""
     return {
         "turntable_base": (base(), UP, "black", "strength", 1),
-        "turntable_rear": (rear(), DOWN, "black", "strength", 1),
         "turntable_plate": (plate(), DOWN, "black", "strength", 1),
         "turntable_drum": (drum(), DOWN, "black", "strength", 1),
         "turntable_pin": (pin(), DOWN, "black", "strength", 1),
@@ -805,7 +747,7 @@ def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str,
         "turntable_sleeve": (sleeve(), UP, "black", "strength", 5),  # 넷과 예비 하나
         "turntable_clip": (clip(), UP, "black", "strength", 3),
         "turntable_knob": (knob(), UP, "black", "strength", 1),
-        "turntable_openrb_lid": (lid(), UP, "black", "standard", 1),
+        "turntable_cam_stand": (stand(), SIDE, "black", "standard", 1),
     }
 
 
@@ -840,6 +782,11 @@ def report() -> None:
     )
     d, a, b = spin_gap(parts)
     print(f"도는 것과 안 도는 것 사이의 가장 좁은 틈: {d:.2f} mm ({a} ↔ {b})")
+    hits = overlaps(stand_assembly())
+    print(
+        "카메라 받침 겹침 [mm³]: "
+        + (", ".join(f"{a} ∩ {b} {v:.2f}" for (a, b), v in hits.items()) or "없음")
+    )
     print("뽑는 부품")
     made = printed()
     total = 0.0

@@ -1,4 +1,5 @@
-"""젠가 돌림판 한 벌 (jenga 갈래 006): 뽑히는 형상인지, 겹치지 않고 도는지, 아래층 물기와 넘어짐 여유, 배치의 카메라 셈."""
+"""젠가 돌림판 한 벌 (jenga 갈래 006): 뽑히는 형상인지, 겹치지 않고 도는지, 아래층 물기와 넘어짐 여유, 카메라 받침과
+두 카메라의 셈."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import math
 import numpy as np
 import pytest
 
+from horibot_design.parts import cell_camera as cc
 from horibot_design.parts import gripper as gp
 from horibot_design.parts import turntable as tt
 from horibot_design.printcheck import LAYER, air_walls, mid_layer_levels, overhangs, wall_settings
@@ -24,7 +26,7 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
     for name, (shape, up, color, preset, count) in made.items():
         assert shape.is_valid and len(shape.solids()) == 1, name
         assert color == "black" and count >= 1, name  # 흰 블록과 헷갈리지 않게 검정이다
-        assert preset == ("standard" if name == "turntable_openrb_lid" else "strength"), name
+        assert preset == ("standard" if name == "turntable_cam_stand" else "strength"), name
         assert mid_layer_levels(shape, up) == [], name
         found = [a for a in air_walls(shape, up, wall_settings(preset)) if a.blocking]
         assert found == [], (name, [a.describe() for a in found])
@@ -33,14 +35,22 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
         assert over.total - over.flat < 50.0, (name, over.total, over.flat)
         size = shape.bounding_box().size
         assert max(size.X, size.Y) < 250.0 and size.Z < 250.0, name
-    # 수평으로 걸치는 면: 받침은 너트 자리의 천장(긴 구멍 한 층과 네모 한 층), 잠금 너트 홈과 플러그 창의 다리,
-    # 뒤 판과 뚜껑은 점무늬 홈, 판은 눈금 홈의 끝이다. 가장 넓은 한 자리가 15 mm²를 넘지 않는다
-    for name in ("turntable_base", "turntable_rear", "turntable_plate", "turntable_openrb_lid"):
+    # 수평으로 걸치는 면: 받침은 잠금 너트 홈과 플러그 창의 다리, 판은 눈금 홈의 끝, 카메라 받침은 나사 구멍의
+    # 윗부분이다. 가장 넓은 한 자리가 15 mm²를 넘지 않는다
+    for name in ("turntable_base", "turntable_plate", "turntable_cam_stand"):
         shape, up, *_ = made[name]
         assert overhangs(shape, up).largest < 15.0, name
     for name in ("turntable_drum", "turntable_sleeve", "turntable_clip", "turntable_knob"):
         shape, up, *_ = made[name]
         assert overhangs(shape, up).total < 1.0, name
+    # 카메라 받침은 -y 면을 바닥에 두고 눕혀 뽑는다: 띠(버팀대·팔·발)의 윗면과 날개·가로대 끝이 층 경계다
+    stand, up, *_ = made["turntable_cam_stand"]
+    assert up == tt.SIDE
+    b = stand.bounding_box()
+    assert b.min.Y == pytest.approx(-tt.STAND_W / 2)
+    for y in (tt.STAND_W / 2, tt.WING[1], tt.BAR[2]):
+        height = y - b.min.Y
+        assert height / LAYER == pytest.approx(round(height / LAYER), abs=1e-6), y
 
 
 @shapes
@@ -52,6 +62,8 @@ def test_assembly_does_not_overlap_and_the_plate_turns_free() -> None:
         # 가장 좁은 곳은 치마의 턱과 누름쇠 사이다 (들리는 높이 0.4의 비탈 쪽 거리)
         assert gap == pytest.approx(0.4 / math.sqrt(2), abs=0.02), (az, a, b)
         assert a == "판" and b.startswith("누름쇠"), (az, a, b)
+    # 카메라 받침에 단 두 카메라와 클램프 모형이 서로, 받침과 겹치지 않는다
+    assert tt.overlaps(tt.stand_assembly(st.cam2_yaw())) == {}
 
 
 def test_plate_leaves_the_low_layers_to_the_gripper() -> None:
@@ -95,39 +107,39 @@ def test_clearances_and_bolts() -> None:
         "통 원판과 굴림대 기둥 사이",
         "통 원판과 굴림대 사이 (반지름)",
         "통과 판 가운데 밑면 사이",
-        "치마 밑과 받침 목 사이",
-        "보드 위 가장 높은 부품과 뚜껑 사이",
+        "치마 밑과 받침 귀 사이",
         "핀 밑과 굴림대 기둥 사이 (구멍이 0.15 크게 뽑혔을 때)",
         "핀 윗면이 판 윗면보다 낮은 깊이 (구멍이 0.15 작게 뽑혔을 때)",
     ):
         assert c[name] >= 0.6 - 1e-9, (name, c[name])
     assert c["굴림대와 서보 먼 끝 모서리 사이 (접선 쪽)"] > 2.0
     assert c["굴림대 볼트가 기둥에 물린 길이"] > 6.0 and c["누름쇠 볼트가 기둥에 물린 길이"] > 5.0
-    assert c["보드 나사(M2 × 6)가 기둥에 물린 길이"] > 4.0
     assert c["판 가운데의 남은 살"] >= 2.0 and c["굴림대 홈 위의 남은 살"] >= 3.0
     assert c["M2 머리(높이 2.0) 위의 빈자리"] > 0.5
     assert c["핀이 판에 든 길이"] > 2.5 and c["핀이 통에 든 길이"] > 2.0
-    assert 0.0 <= c["겹침 볼트 끝과 책상 사이"] < 0.5
     assert c["잠갔을 때 손잡이와 잠금 기둥 사이"] > 2.0
-    assert c["보드 통과 띠 겹침 사이"] > 2.0 and c["보드 통과 타이 구멍 사이"] > 1.0
-    assert c["받침의 길이 (출력 범위 250)"] < 250.0
     # 로봇 쪽으로는 받침이 판 반지름 밖으로 나오지 않는다
     assert c["로봇 쪽(-y)으로 가장 멀리 나온 받침 (판 반지름 35)"] < tt.PLATE_R
     # 높이의 쌓임: 서보 선 자리 7 + 서보와 혼 26 + 통 4 + 틈 0.6 + 판 가운데 4.4 = 42
     assert tt.SERVO_SEAT + tt.X330_HORN_TOP + 4.0 + 0.6 + 4.4 == pytest.approx(tt.PLATE_TOP)
     # 테이퍼가 스스로 버틴다 (반각의 탄젠트 0.125가 PLA끼리의 마찰보다 작다)
     assert tt.PIN_TAPER / 2 < 0.2
-    # 층 경계에 오는 높이들
-    for value in (
-        tt.PLATE_T,
-        tt.TRACK_DEPTH,
-        tt.NECK_T,
-        tt.STRAP_T,
-        tt.TONGUE_T,
-        tt.REAR_T,
-        tt.LID_Z,
-    ):
+    # 층 경계에 오는 높이들 (돌림판 부품은 z가 뽑는 쪽이다)
+    for value in (tt.PLATE_T, tt.TRACK_DEPTH, tt.NECK_T):
         assert value / LAYER == pytest.approx(round(value / LAYER), abs=1e-6), value
+    # 카메라 받침: 렌즈가 담을 높이의 가운데에 오고, 좌우 볼트가 팔에 다 물리며, 클램프(가정 치수)가 날개를 문다
+    assert c["카메라 받침: 렌즈 높이"] == pytest.approx(st._mid())
+    assert c["카메라 받침: 좌우 볼트(M3 × 16)가 팔에 물린 길이"] == tt.ARM_T
+    assert 0.0 <= c["카메라 받침: 좌우 볼트가 팔 밑으로 나온 길이"] < 3.0
+    assert c["카메라 받침: 클램프가 벌어지는 틈에서 책상과 날개를 뺀 나머지 (가정)"] > 5.0
+    for name in (
+        "카메라 받침: 클램프 등과 버팀대 사이 (y)",
+        "카메라 받침: 클램프 위 턱 끝과 날개 끝 사이 (x)",
+        "카메라 받침: 클램프 위 턱 가장자리와 날개 끝 사이 (y)",
+    ):
+        assert c[name] >= 1.0, (name, c[name])
+    # 팔은 벽(어림으로 가장 가까우면 가장자리에서 100 mm)에 닿지 않는다
+    assert c["카메라 받침: 팔이 책상 뒤 가장자리 밖으로 나간 길이"] < 100.0 - 10.0
 
 
 @shapes
@@ -135,20 +147,27 @@ def test_fixed_parts_stay_off_the_robot_side() -> None:
     clear = st.robot_side_clear()
     assert clear["받침이 -y로 가장 멀리 나온 곳 (판 반지름 35)"] < tt.PLATE_R
     assert clear["판 윗면이 그보다 높은 만큼"] > 15.0
-    # 받침(띠와 귀)은 -y로 띠의 반폭을 넘지 않고, 판 둘레 밖의 것은 +x, +y, -x 쪽에만 있다
+    # 판 둘레 밖의 것(귀, 잠금)은 +x, +y, -x 쪽에만 있다
     for p in tt.assembly():
-        if p.spins or p.name in ("뒤 판",):
+        if p.spins:
             continue
         assert p.shape.bounding_box().min.Y > -tt.PLATE_R, p.name
 
 
+def test_lens_sits_on_the_stand_where_the_cell_camera_yoke_puts_it() -> None:
+    # 좌우 축에서 렌즈 끝까지: 카메라 판 뒷면 10 + 판에서 기판 8.8 + 기판 1.6 + 렌즈 받침과 통 22 (cell_camera의 가정)
+    assert tt.LENS_AHEAD == pytest.approx(42.4)
+    assert tt.OPTIC_UP == cc.TILT_Z == pytest.approx(34.0)
+    assert tt.lens_tip(-76.0, 0.0) == pytest.approx((-76.0 + 42.4, 0.0, tt.LENS_Z))
+    x, y, _ = tt.lens_tip(0.0, 0.0, 90.0)
+    assert (x, y) == pytest.approx((0.0, 42.4), abs=1e-9)  # yaw +90°면 +y를 본다
+
+
 def test_layout_and_camera_distances() -> None:
     lay = st.Layout()
-    assert lay.edge == pytest.approx(tt.EDGE)  # 받침 띠의 길이는 탑 자리에서 나온다
+    assert lay.edge == 230.0  # 판 축에서 책상 뒤 가장자리까지 (탑 자리에서 나온다)
     (x0, x1), (y0, y1) = lay.desk
     assert (x0, x1, y1) == (-230.0, 110.0, 95.0) and y0 == -455.0
-    # 뒤 판은 로봇 왼쪽 날개 끝(베이스 좌표 y 122.35)과 책상 왼쪽 끝 사이에 든다
-    assert lay.y + tt.REAR_Y[0] > 122.35 + 5.0 and tt.REAR_Y[1] < y1 - 2.0
     # 잰 화각 (2026-12-13): 셀 카메라 긴 변 74°, HBVCAM 54°. 화각이 좁으면 멀리서 봐야 탑 전체가 든다
     assert (st.CELL.fov, st.CELL.image) == (74.0, (1280.0, 720.0))
     assert (st.HBV.fov, st.HBV.image) == (54.0, (1280.0, 800.0))
@@ -156,65 +175,71 @@ def test_layout_and_camera_distances() -> None:
     assert near == pytest.approx(225.6, abs=0.5) and far == pytest.approx(333.6, abs=0.5)
     # 세워 달면 눕힐 때보다 장의 가로세로 비만큼 가깝다
     assert st.view_distance(st.CELL, portrait=False) / near == pytest.approx(1280 / 720, rel=1e-6)
-    # 카메라 1: 셀 카메라가 뒷면을 정면으로, 책상에서 16층 꼭대기까지 본다. 책상 뒤 가장자리 밖으로 33 mm (벽까지 151 mm)
-    back = st.cam_back()
-    assert back.lens is st.CELL and st.overhang(back) == pytest.approx(33.1, abs=1.0)
-    v = st.face_view(back, "-x")
+
+    # 카메라 1: 셀 카메라가 뒷면을 정면으로, 책상에서 16층 꼭대기까지 본다. 렌즈는 책상 뒤 가장자리 밖으로 34 mm
+    one = st.cam1(lay)
+    assert one.lens is st.CELL and st.overhang(one, lay) == pytest.approx(33.6, abs=0.5)
+    assert -one.pos[0] - tt.TOWER_HALF >= near - 0.5  # 탑 전체가 드는 거리
+    v = st.face_view(one, "-x")
     assert v["보이는 가장 낮은 높이"] == st.SEE_Z[0]
     assert v["보이는 가장 높은 높이"] >= st.SEE_Z[1] - 2.0
     for y in (-st.SEE_HALF, st.SEE_HALF):  # 밀려 나온 블록까지 좌우로 든다
-        assert back.sees((-tt.TOWER_HALF, y, 165.0))
-    # 기둥 발은 뒤 판 위이고, 보드 통의 뚜껑을 밀어 빼는 길을 막지 않는다
-    assert -lay.edge < back.foot[0] < -lay.edge + tt.REAR_DEPTH
-    lid_end = tt.ORB_X - tt.ORB[1] / 2 - tt.TRAY_GAP - tt.TRAY_WALL - tt.lid().bounding_box().size.X
-    assert back.foot[0] + st.PILLAR / 2 < lid_end
-    corners = back.frustum(100.0)  # 뿔의 모서리는 렌즈에서 같은 거리 앞에 있다
-    assert np.allclose((corners[1:] - corners[0]) @ back.axes()[0], 100.0)
-    # HBVCAM은 뒤에 못 둔다: 벽(가장자리에서 151 mm)에 닿는다
-    assert st.overhang(st.cam_back(st.HBV)) > 130.0
-
-    # 카메라 2 (HBVCAM)는 민 블록이 나오는 면(+y)의 끝을 본다
-    exit_cam, high, front = st.cam_exit(), st.cam_high(), st.cam_out()
-    # (가) 왼쪽 밖에서 비스듬히: 미는 층의 끝면이 다 보이고, 1 mm 나오면 4화소 움직인다
-    e = st.exit_view(exit_cam)
-    assert st.overhang(exit_cam) == pytest.approx(95.0)
-    assert e["끝면이 보이는 층 수"] == e["미는 층 수"] == 10.0
-    assert e["끝면을 비스듬히 보는 각 [°]"] == pytest.approx(48.0, abs=1.5)
-    assert e["1 mm 나올 때 [화소]"] > 4.0
-    assert exit_cam.foot[0] < -lay.edge + tt.REAR_DEPTH  # 기둥은 뒤 판 왼쪽 끝에 선다
-    # (나) 왼쪽 끝의 높은 기둥: 책상 안이고 탑 윗면이 다 들지만, 끝면은 80° 넘게 스쳐 본다
-    h = st.exit_view(high)
-    assert st.overhang(high) == 0.0 and h["끝면을 비스듬히 보는 각 [°]"] > 80.0
-    assert h["1 mm 나올 때 [화소]"] > 3.0
-    for layers in (jg.LAYERS, st.SEE_LAYERS):
-        assert st.top_view(high, layers)["윗면 모서리와 나온 끝이 드는 몫"] == 1.0
-    assert (
-        abs(high.foot[0]) > tt.TOWER_HALF + st.PILLAR / 2
-    )  # 기둥은 +y로 밀려 나오는 블록의 길 밖이다
-    # 끝면을 정면으로 보면 탑 전체를 담으려고 276 mm 나가야 하고, 블록이 나와도 화면에서 거의 안 움직인다
-    assert st.overhang(front) == pytest.approx(276.1, abs=1.0)
-    assert st.exit_view(front)["1 mm 나올 때 [화소]"] < 0.2
-    # 뒤 카메라는 끝면은 못 보지만 나온 끝의 옆모습은 본다
-    b = st.exit_view(back)
+        assert one.sees((-tt.TOWER_HALF, y, st._mid()))
+    corners = one.frustum(100.0)  # 뿔의 모서리는 렌즈에서 같은 거리 앞에 있다
+    assert np.allclose((corners[1:] - corners[0]) @ one.axes()[0], 100.0)
+    b = st.exit_view(one)  # 뒤 카메라는 끝면은 못 보지만 나온 끝의 옆모습은 본다
     assert b["끝면이 보이는 층 수"] == 0.0 and b["1 mm 나올 때 [화소]"] > 3.0
+
+    # 카메라 2: HBVCAM이 왼쪽 70 mm에서 민 블록이 나오는 면(+y)을 뒤에서 비스듬히 본다
+    two = st.cam2(lay)
+    assert two.lens is st.HBV and two.pos[1] > tt.TOWER_HALF  # 나오는 면의 앞쪽이다
+    assert -10.0 < st.cam2_yaw(lay) < 0.0  # 탑 쪽으로 조금 돌린다
+    e = st.exit_view(two)
+    assert e["끝면이 보이는 층 수"] == e["미는 층 수"] == 10.0  # 미는 3 ~ 12층이 다 든다
+    assert e["끝면을 비스듬히 보는 각 [°]"] > 80.0  # 끝면은 스쳐 본다 (무늬는 못 읽는다)
+    assert e["1 mm 나올 때 [화소]"] > 4.0
+    assert min(st.neighbor_view(two).values()) > 4.0  # 이웃의 끌림도 1 mm에 4화소 넘게
+    assert min(st.neighbor_view(one).values()) > 2.5
+    f = st.face_view(two, "+y")
+    lo, hi = st.PUSHED
+    assert f["보이는 가장 낮은 높이"] <= tt.PLATE_TOP + jg.BLOCK_T * (lo - 1)
+    assert f["보이는 가장 높은 높이"] >= tt.PLATE_TOP + jg.BLOCK_T * hi
+    # 받침의 버팀대·팔·가로대는 두 카메라 화면 밖이다
+    assert st.stand_in_view(one, lay) == [] and st.stand_in_view(two, lay) == []
+    # 책상 안쪽의 앞 가장자리에서는 HBVCAM에 미는 층이 한 장에 다 들지 않는다 (탑 면에서 72 mm)
+    front = st.Cam("앞", (x1, 60.0, st._mid()), (0.0, tt.TOWER_HALF, st._mid()), st.HBV)
+    assert st.face_view(front, "+y")["보이는 가장 높은 높이"] < tt.PLATE_TOP + jg.BLOCK_T * hi
 
 
 @shapes
 def test_scene_objects_cover_the_parts() -> None:
-    cams = (st.cam_back(), st.cam_high())
-    shapes_ = st.scene_shapes(cams)
-    assert set(shapes_) >= {"돌림판", "잠금", "누름쇠 귀", "띠", "보드 통", "뒤 판"}
-    assert len([n for n in shapes_ if n.startswith("카메라 기둥")]) == 2
-    # 덩어리가 부품을 감싼다: 부품의 바깥 상자가 덩어리들의 바깥 상자 안이다
-    boxes = [s.bounding_box() for n, s in shapes_.items() if not n.startswith("카메라")]
-    lo = np.min([[b.min.X, b.min.Y, b.min.Z] for b in boxes], axis=0)
-    hi = np.max([[b.max.X, b.max.Y, b.max.Z] for b in boxes], axis=0)
+    lay = st.Layout()
+    shapes_ = st.scene_shapes(lay)
+    assert {"돌림판", "잠금", "카메라 1", "카메라 2"} <= set(shapes_)
+    assert {f"누름쇠 귀 {az:.0f}" for az in tt.CLIP_AZ} <= set(shapes_)
+    assert {f"카메라 받침 {name}" for name in tt.stand_members()} <= set(shapes_)
+
+    # 덩어리가 부품을 감싼다: 부품의 바깥 상자가 그 쪽 덩어리들의 바깥 상자 안이다
+    def bounds(names: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        bs = [shapes_[n].bounding_box() for n in names]
+        lo = np.min([[b.min.X, b.min.Y, b.min.Z] for b in bs], axis=0)
+        hi = np.max([[b.max.X, b.max.Y, b.max.Z] for b in bs], axis=0)
+        return lo, hi
+
+    lo, hi = bounds([n for n in shapes_ if not n.startswith("카메라")])
     for p in tt.assembly():
         b = p.shape.bounding_box()
-        assert np.all(np.array([b.min.X, b.min.Y]) >= lo[:2] - 0.5), p.name
+        assert np.all(np.array([b.min.X, b.min.Y, b.min.Z]) >= lo - 0.5), p.name
+        assert np.all(np.array([b.max.X, b.max.Y, b.max.Z]) <= hi + 0.5), p.name
+    lo, hi = bounds([n for n in shapes_ if n.startswith("카메라")])
+    for p in tt.stand_assembly(st.cam2_yaw(lay)):
+        if p.name.startswith("클램프"):
+            continue  # 클램프는 책상 가장자리 밑이다 (팔이 가지 않는다)
+        b = lay.from_stand(p.shape).bounding_box()
+        assert np.all(np.array([b.min.X, b.min.Y, b.min.Z]) >= lo - 0.5), p.name
         assert np.all(np.array([b.max.X, b.max.Y, b.max.Z]) <= hi + 0.5), p.name
     # 장면의 물체는 로봇 베이스 좌표로 옮겨 쓴다
-    objs = st.scene_objects(cams)
+    objs = st.scene_objects(lay)
     assert all(o.offset == (jg.TOWER.x, jg.TOWER.y, 0.0) and o.margin_mm == 3.0 for o in objs)
 
 
@@ -259,7 +284,14 @@ def test_page_parts_are_in_robot_base_coordinates() -> None:
     assert plate.center().X == pytest.approx(lay.x, abs=1.2)  # 눈금 홈과 핀 구멍만큼만 치우친다
     assert plate.center().Y == pytest.approx(lay.y, abs=1.2)
     assert plate.max.Z == pytest.approx(tt.PLATE_TOP)
-    # 뒤 판의 턱이 책상 뒤 가장자리(베이스 좌표 x -60)에 걸린다
-    rear = parts["뒤 판"].bounding_box()
-    assert rear.min.X == pytest.approx(jg.DESK_X[0] - tt.HOOK[0]) and rear.min.Z == -tt.HOOK[1]
-    assert len([n for n in parts if n.startswith("클램프")]) == 2
+    # 카메라 받침의 걸이가 책상 뒤 가장자리(베이스 좌표 x -60) 뒷면에 걸리고, 발이 책상 위에 얹힌다
+    stand = parts["카메라 받침"].bounding_box()
+    assert stand.min.Z == pytest.approx(-tt.HOOK[1])
+    assert stand.max.X == pytest.approx(jg.DESK_X[0] + tt.FOOT[0])
+    assert stand.min.X == pytest.approx(jg.DESK_X[0] + tt.ARM_X[0])
+    assert stand.center().Y == pytest.approx(lay.y + (tt.BAR[2] - tt.STAND_W / 2) / 2, abs=0.5)
+    assert len([n for n in parts if n.startswith("클램프")]) == 1
+    # 받침과 카메라는 로봇 베이스(왼쪽 날개 끝 y 57.65)보다 왼쪽이다
+    for name, shape in parts.items():
+        if name.startswith(("카메라", "클램프")):
+            assert shape.bounding_box().min.Y > 57.65 + 50.0, name
