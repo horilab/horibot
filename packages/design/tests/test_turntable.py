@@ -1,5 +1,5 @@
-"""젠가 돌림판 한 벌 (jenga 갈래 006): 뽑히는 형상인지, 겹치지 않고 도는지, 바꿔 끼우는 상판, OpenRB 케이스, 아래층
-물기와 넘어짐 여유, 고정 카메라가 설 자리의 셈."""
+"""젠가 돌림판 한 벌 (jenga 갈래 006): 뽑히는 형상인지, 겹치지 않고 도는지, 바꿔 끼우는 상판, OpenRB-150이 든 받침대,
+아래층 물기와 넘어짐 여유, 고정 카메라가 설 자리의 셈."""
 
 from __future__ import annotations
 
@@ -44,20 +44,18 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
         assert over.total - over.flat < 50.0, (name, over.total, over.flat)
         size = shape.bounding_box().size
         assert max(size.X, size.Y) < 250.0 and size.Z < 250.0, name
-    # 수평으로 걸치는 면: 받침은 잠금 너트 홈과 플러그 창의 다리, 테는 눈금 홈의 끝이다. 가장 넓은 한 자리가
-    # 15 mm²를 넘지 않는다. 케이스는 다이나믹셀 창 위의 다리(9 × 1.8 mm)뿐이다
+    # 수평으로 걸치는 면: 받침은 잠금 너트 홈과 가로 나사 구멍, 테는 눈금 홈의 끝이다. 가장 넓은 한 자리가
+    # 15 mm²를 넘지 않는다. 받침대는 USB-C 창이 위까지 트여 걸치는 면이 없다
     for name in ("turntable_base", "turntable_ring"):
         shape, up, *_ = made[name]
         assert overhangs(shape, up).largest < 15.0, name
-    shape, up, *_ = made["turntable_case"]
-    assert overhangs(shape, up).total < 2 * tt.DXL_GAP * 1.8 + 1.0
     for name in (
         "turntable_top",
         "turntable_drum",
         "turntable_sleeve",
         "turntable_clip",
         "turntable_knob",
-        "turntable_case_lid",
+        "turntable_pedestal",
     ):
         shape, up, *_ = made[name]
         assert overhangs(shape, up).total < 1.0, name
@@ -75,30 +73,51 @@ def test_assembly_does_not_overlap_and_the_plate_turns_free() -> None:
 
 
 @shapes
-def test_case_holds_the_board_and_the_lid_slides_out() -> None:
-    case = tt.case()
-    # 뚜껑을 빼는 길 내내 케이스·보드와 겹치지 않는다 (75 mm면 다 빠진다)
-    for out in (0.0, 10.0, 30.0, 60.0, 75.0):
-        assert tt.overlaps(tt.case_assembly(out)) == {}, out
-    # 뚜껑은 위로 들리지 않는다 (옆벽의 비탈 홈이 잡는다)
-    assert solid(Pos(0.0, 0.0, 1.0) * tt.lid() & case).volume > 1.0
+def test_pedestal_holds_the_board_under_the_base() -> None:
+    ped, base = tt.pedestal(), tt.base()
+    # 받침은 받침대 옆벽 위에 얹혀 깃 안에 든다 (받침 바닥 윗면과 깃 윗면이 같은 높이)
+    assert ped.bounding_box().max.Z == pytest.approx(tt.BASE_Z + tt.COLLAR_T)
+    assert base.bounding_box().min.Z == pytest.approx(tt.BASE_Z)
+    assert solid(ped & base).volume < 0.01
+    assert solid(Pos(0.0, 0.0, -0.2) * base & ped).volume > 1.0  # 내려앉지 않는다
     # 보드는 기둥 넷에 얹히고, 나사 구멍이 기둥 가운데다
     board = tt.openrb()
     assert board.bounding_box().min.Z == pytest.approx(tt.ORB_BOARD_Z)
     for x, y in tt.orb_holes():
-        assert case.is_inside((x + tt.STANDOFF_R - 0.3, y, tt.ORB_BOARD_Z - 0.1)), (x, y)
-        assert not case.is_inside((x, y, tt.ORB_BOARD_Z - 1.0)), (x, y)  # M2 구멍
-    # USB-C 틈과 다이나믹셀 창이 트여 있다
-    usb_mid = tt.ORB_BOARD_Z + tt.ORB[2] + tt.ORB_USB[1] / 2
-    assert not case.is_inside((tt.CASE_X[0] - tt.CASE_WALL / 2, 0.0, usb_mid))
-    assert not case.is_inside(
-        (-tt.ORB_DXL[0], tt.CASE_HW + tt.CASE_WALL / 2, (tt.ORB_BOARD_Z + tt.LID_Z) / 2)
-    )
+        assert ped.is_inside((x + tt.STANDOFF_R - 0.3, y, tt.ORB_BOARD_Z - 0.1)), (x, y)
+        assert not ped.is_inside((x, y, tt.ORB_BOARD_Z - 1.0)), (x, y)  # M2 구멍
+    # 서보 -x 쪽 플러그 밑의 구멍이 받침 바닥을 뚫고, 그 밑에는 보드가 없다 (플러그 길이와 상관없이 내려간다)
+    sx, sy, _ = tt.servo_plug()
+    assert not base.is_inside((sx, sy, tt.BASE_Z + 0.5))
+    assert board.bounding_box().max.Y < sy - 5.0
+    # 다이나믹셀 단자가 그 구멍 바로 옆이다 (18 cm 선의 남는 길이는 칸에 감는다)
     c = tt.checks()
-    assert c["케이스: M2 × 6이 기둥에 든 길이"] > 4.0
-    assert c["케이스: M2 끝과 구멍 바닥 사이"] >= 0.5
-    assert c["케이스: 가장 높은 부품과 뚜껑 사이"] >= 0.5
-    assert c["케이스: 뚜껑 홈 바깥에 남은 옆벽"] >= 1.5
+    assert c["받침대: 서보 커넥터와 다이나믹셀 단자 사이 (곧게)"] < 30.0
+    # USB-C 창이 책상 뒤쪽 옆벽에 트여 있다
+    usb_mid = tt.ORB_BOARD_Z + tt.ORB[2] + tt.ORB_USB[1] / 2
+
+    def wall_x(y: float) -> float:  # 옆벽 두께의 가운데
+        return -(math.sqrt(tt.PED_IN**2 - y**2) + math.sqrt(tt.PED_R**2 - y**2)) / 2
+
+    y_beside = tt.ORB_AT[1] + tt.USB_GAP + 2.0
+    assert not ped.is_inside((wall_x(tt.ORB_AT[1]), tt.ORB_AT[1], usb_mid))
+    assert ped.is_inside((wall_x(y_beside), y_beside, usb_mid))
+    # 0°·90° 누름쇠의 긴 볼트는 받침의 기둥을 지나 받침대 기둥에 들고, 205°는 받침의 기둥에만 든다
+    for az in tt.CLIP_AZ:
+        ca, sa = math.cos(math.radians(az)), math.sin(math.radians(az))
+        x, y = tt.CLIP_BOLT_R * ca, tt.CLIP_BOLT_R * sa
+        through = az in tt.CLIP_THROUGH
+        assert base.is_inside((x, y, tt.BASE_Z + 0.2)) != through, az
+        if through:  # 받침대 기둥의 볼트 구멍과 그 둘레 살
+            assert not ped.is_inside((x, y, tt.BASE_Z - 5.0)), az
+            assert ped.is_inside((x + 2.5 * ca, y + 2.5 * sa, tt.BASE_Z - 5.0)), az
+    assert c["받침대: M2 × 6이 기둥에 든 길이"] > 4.0
+    assert c["받침대: M2 끝과 구멍 바닥 사이"] >= 0.5
+    assert c["받침대: 가장 높은 부품과 받침 바닥 사이"] >= 0.5
+    assert c["받침대: 보드 모서리와 옆벽 사이"] >= 1.0
+    assert c["받침대: 받침 바닥이 옆벽 위에 얹힌 폭"] >= 1.0
+    assert c["긴 누름쇠 볼트가 받침대에 물린 길이"] > 6.0
+    assert c["긴 누름쇠 볼트 끝과 구멍 바닥 사이"] >= 0.5
 
 
 @shapes
@@ -127,20 +146,21 @@ def test_plate_leaves_the_low_layers_to_the_gripper() -> None:
     assert tt.GRIP_FROM_FACE == jg.GRIP_FROM_FACE
     assert tt.BODY_GAP == pytest.approx(5.69, abs=0.01) and tt.BODY_REACH == gp.END_OUT
     assert tt.BLOCK_T == jg.BLOCK_T and tt.TOWER_HALF == jg.TOWER.half
-    # 판이 탑 면 안쪽이다. 탑을 가운데에 놓으면 1층부터 물 수 있다 (몸통 아래 끝이 책상에서 3 mm 넘게 뜬다)
+    # 판이 탑 면 안쪽이다. 탑을 가운데에 놓으면 1층부터 물 수 있다 (몸통 아래 끝이 판 밖으로 나온 받침 바닥 윗면에서
+    # 3 mm 넘게 뜬다)
     assert tt.PLATE_R < tt.TOWER_HALF
     for layer in (1, 2, 3, 4):
         g = tt.grip_access(layer)
-        assert g["몸통 아래 끝과 책상 사이"] > tt.ROBOT_MARGIN, layer
+        assert g["몸통 아래 끝과 밑면 사이"] > tt.ROBOT_MARGIN, layer
         assert g["몸통과 판 가장자리 사이 (옆으로)"] > tt.ROBOT_MARGIN, layer
     # 놓는 틀림: 2층부터는 5 mm, 1층은 치마 아래 턱 때문에 3 mm까지
     assert tt.off_center_limit(1) == pytest.approx(3.0, abs=0.05)
     assert tt.off_center_limit(2) == pytest.approx(5.2, abs=0.05)
-    # 판 윗면이 36 mm(블록 두 층)면 1층은 몸통이 책상에 걸린다. 그래서 42 mm다
-    assert tt.off_center_limit(1, top=36.0) < 0
-    assert tt.off_center_limit(2, top=36.0) > 5.0
+    # 판 윗면이 받침 밑면에서 36 mm(블록 두 층)면 1층은 몸통이 받침 바닥에 걸린다. 그래서 42 mm다
+    assert tt.off_center_limit(1, top=tt.BASE_Z + 36.0) < 0
+    assert tt.off_center_limit(2, top=tt.BASE_Z + 36.0) > 5.0
     # 책상 위(판 없음)에서는 3층도 못 문다 (jenga 0001과 같은 셈: 몸통 끝이 책상에서 0.7 mm. 귀 끝으로는 -0.9 mm)
-    assert tt.grip_access(3, top=0.0)["몸통 아래 끝과 책상 사이"] < tt.ROBOT_MARGIN
+    assert tt.grip_access(3, top=0.0, floor=0.0)["몸통 아래 끝과 밑면 사이"] < tt.ROBOT_MARGIN
 
 
 def test_tower_stays_up_on_the_small_plate() -> None:
@@ -171,6 +191,7 @@ def test_clearances_and_bolts() -> None:
         assert c[name] >= 0.6 - 1e-9, (name, c[name])
     assert c["굴림대와 서보 먼 끝 모서리 사이 (접선 쪽)"] > 2.0
     assert c["굴림대 볼트가 기둥에 물린 길이"] > 6.0 and c["누름쇠 볼트가 기둥에 물린 길이"] > 5.0
+    assert c["긴 누름쇠 볼트가 받침대에 물린 길이"] > 6.0
     # 굴림대 홈 위는 테 살 1.4 위에 상판 1.6이 얹혀, 나누기 전 판의 3.0과 같다
     assert c["상판 가운데의 남은 살"] >= 2.0 and c["굴림대 홈 위의 테 살"] >= 1.4 - 1e-9
     assert c["굴림대 홈 위의 테 살"] + c["상판 두께"] == pytest.approx(3.0)
@@ -189,10 +210,12 @@ def test_clearances_and_bolts() -> None:
     ):
         assert c[name] > 1.2, (name, c[name])
     assert c["잠갔을 때 손잡이와 잠금 기둥 사이"] > 2.0
-    # 로봇 쪽으로는 받침이 판 반지름 밖으로 나오지 않는다
-    assert c["로봇 쪽(-y)으로 가장 멀리 나온 받침 (판 반지름 35)"] < tt.PLATE_R
-    # 높이의 쌓임: 서보 선 자리 7 + 서보와 혼 26 + 통 4 + 틈 0.6 + 상판 4.4(턱 2.8과 판 1.6) = 42
+    # 로봇 쪽 판 밖의 받침 바닥 위로 1층을 무는 그리퍼 몸통이 3 mm 넘게 뜬다
+    assert c["1층을 물 때 몸통 아래 끝과 판 밖 받침 바닥 윗면 사이"] > tt.ROBOT_MARGIN
+    # 높이의 쌓임: 받침대 16.2 + 플러그 자리 7 + 서보와 혼 26 + 통 4 + 틈 0.6 + 상판 4.4(턱 2.8과 판 1.6) = 58.2
+    assert tt.BASE_Z + 7.0 == pytest.approx(tt.SERVO_SEAT)
     assert tt.SERVO_SEAT + tt.X330_HORN_TOP + 4.0 + 0.6 + 4.4 == pytest.approx(tt.PLATE_TOP)
+    assert tt.PLATE_TOP == pytest.approx(58.2)
     assert tt.PLATE_TOP - tt.CENTER_UNDER == pytest.approx(4.4)
     # 테이퍼가 스스로 버틴다 (반각의 탄젠트 0.125가 PLA끼리의 마찰보다 작다)
     assert tt.PIN_TAPER / 2 < 0.2
@@ -209,19 +232,30 @@ def test_clearances_and_bolts() -> None:
         tt.RING_TOP - tt.TICK_TOP,
     ):
         assert value / LAYER == pytest.approx(round(value / LAYER), abs=1e-6), value
-    # 케이스의 높이들도 층 경계다 (바닥을 판에 두고 뽑는다)
-    for value in (tt.CASE_FLOOR, tt.ORB_BOARD_Z, tt.LID_Z, tt.CASE_TOP, tt.TAP_FLOOR):
+    # 받침과 받침대의 높이들도 층 경계다 (둘 다 바닥을 판에 두고 뽑는다. 받침의 높이는 받침 밑면에서 센다)
+    for value in (
+        tt.BASE_Z,
+        tt.FLOOR_T,
+        tt.SERVO_SEAT - tt.BASE_Z,
+        tt.PED_FLOOR,
+        tt.ORB_BOARD_Z,
+        tt.TAP_FLOOR,
+        tt.CLIP_TAP_Z,
+        tt.BASE_Z + tt.COLLAR_T,
+    ):
         assert value / LAYER == pytest.approx(round(value / LAYER), abs=1e-6), value
 
 
 @shapes
 def test_fixed_parts_stay_off_the_robot_side() -> None:
     clear = st.robot_side_clear()
-    assert clear["받침이 -y로 가장 멀리 나온 곳 (판 반지름 35)"] < tt.PLATE_R
+    # 판 밖 로봇 쪽에는 받침 바닥과 받침대 깃뿐이다 (받침 밑면 위 1.2). 1층을 물 때 그리퍼 몸통이 그 위 3 mm를 넘게 뜬다
+    assert clear["판 밖 로봇 쪽(-y)에서 가장 높은 곳"] == pytest.approx(tt.UNDER_BODY)
+    assert clear["1층을 물 때 몸통 아래 끝이 그보다 높은 만큼"] > tt.ROBOT_MARGIN
     assert clear["판 윗면이 그보다 높은 만큼"] > 15.0
-    # 판 둘레 밖의 것(귀, 잠금)은 +x, +y, -x 쪽에만 있다
+    # 판 둘레 밖으로 높이 선 것(귀, 잠금)은 +x, +y, -x 쪽에만 있다
     for p in tt.assembly():
-        if p.spins:
+        if p.spins or p.name in ("받침", "받침대"):
             continue
         assert p.shape.bounding_box().min.Y > -tt.PLATE_R, p.name
 
@@ -235,14 +269,14 @@ def test_layout_and_the_fixed_camera_spot() -> None:
     assert (st.CELL.fov, st.CELL.image) == (74.0, (1280.0, 720.0))
     assert (st.HBV.fov, st.HBV.image) == (54.0, (1280.0, 800.0))
     near, far = st.view_distance(st.CELL), st.view_distance(st.HBV)
-    assert near == pytest.approx(225.6, abs=0.5) and far == pytest.approx(333.6, abs=0.5)
+    assert near == pytest.approx(236.4, abs=0.5) and far == pytest.approx(349.5, abs=0.5)
     # 세워 달면 눕힐 때보다 장의 가로세로 비만큼 가깝다
     assert st.view_distance(st.CELL, portrait=False) / near == pytest.approx(1280 / 720, rel=1e-6)
 
     # 고정 카메라가 설 자리 (받침은 아직 없다): 셀 카메라가 뒷면을 정면으로, 책상에서 16층 꼭대기까지 본다.
-    # 렌즈는 책상 뒤 가장자리 밖으로 33 mm다
+    # 렌즈는 책상 뒤 가장자리 밖으로 44 mm다 (판 윗면 58.2)
     one = st.back_cam()
-    assert one.lens is st.CELL and st.overhang(one, lay) == pytest.approx(33.1, abs=0.5)
+    assert one.lens is st.CELL and st.overhang(one, lay) == pytest.approx(43.9, abs=0.5)
     assert -one.pos[0] - tt.TOWER_HALF == pytest.approx(near)  # 탑 전체가 드는 가장 가까운 거리
     v = st.face_view(one, "-x")
     assert v["보이는 가장 낮은 높이"] == st.SEE_Z[0]
@@ -262,7 +296,9 @@ def test_layout_and_the_fixed_camera_spot() -> None:
 def test_scene_objects_cover_the_parts() -> None:
     lay = st.Layout()
     shapes_ = st.scene_shapes()
-    assert {"돌림판", "잠금"} | {f"누름쇠 귀 {az:.0f}" for az in tt.CLIP_AZ} == set(shapes_)
+    assert {"받침대", "돌림판", "잠금"} | {f"누름쇠 귀 {az:.0f}" for az in tt.CLIP_AZ} == set(
+        shapes_
+    )
 
     # 덩어리가 부품을 감싼다: 부품의 바깥 상자가 덩어리들의 바깥 상자 안이다
     bs = [s.bounding_box() for s in shapes_.values()]

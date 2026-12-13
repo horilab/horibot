@@ -9,7 +9,7 @@
 - 고정 카메라는 하나다 (2026-12-13 오후: 둘째 카메라는 같은 면을 봐서 접었다). 받침은 아직 없다: 기둥에 달지, 기둥
   없이 둘지는 따로 정한다 (jenga 갈래 006 spec.md). back_cam은 그 카메라가 설 자리의 셈이다: 셀 카메라가 탑의 뒷면(-x)을
   정면으로 보고, 로봇이 -y에서 +y로 미는 방향이 화면의 좌우다. 책상에서 16층 꼭대기까지 한 장에 들려면 렌즈가 탑 면에서
-  226 mm라, 책상 뒤 가장자리 밖으로 33 mm 나간다.
+  236 mm라, 책상 뒤 가장자리 밖으로 44 mm 나간다 (판 윗면 58.2).
 - 로봇 면은 -y로 둔다. -x로 바꾸면 나오는 면이 +x(사람 쪽, 책상 72 mm)가 되고, 미는 방향에 수직인 옆면(±y)을 볼
   카메라가 책상 가운데(팔이 다니는 길)나 왼쪽 끝 57 mm에 서야 한다. 닿는 블록은 -x가 36개 가운데 31개, -y가 29개로
   비슷하다 (reach).
@@ -143,7 +143,7 @@ class Cam:
 
 _CORNERS = ((1, 1), (-1, 1), (-1, -1), (1, -1))
 FACES = {"-x": (-1.0, 0.0), "+x": (1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)}
-PUSHED = (3, jg.LAYERS - 1)  # 로봇이 미는 층의 범위 (reach: 옆 블록 3층부터, 맨 위층 아래까지)
+PUSHED = (2, jg.LAYERS - 1)  # 로봇이 미는 층의 범위 (reach: 옆 블록 2층부터, 맨 위층 아래까지)
 
 
 def _mid() -> float:
@@ -249,28 +249,29 @@ def face_view(cam: Cam, face: str) -> dict[str, float]:
 
 
 def placed(plate_az: float = 0.0, lay: Layout | None = None) -> list[tuple[str, Compound, bool]]:
-    """3D 페이지에 놓을 것 (로봇 베이스 좌표): 이름, 형상, 뽑는 부품인지. 조립한 돌림판이다 (OpenRB 케이스는 놓는 자리를
-    정하지 않아 페이지가 따로 놓는다)."""
+    """3D 페이지에 놓을 것 (로봇 베이스 좌표): 이름, 형상, 뽑는 부품인지. 조립한 돌림판이다 (받침대와 그 안의 OpenRB-150
+    까지)."""
     lay = lay or Layout()
     return [(p.name, lay.to_base(p.shape), p.printed) for p in tt.assembly(plate_az)]
 
 
 def scene_shapes() -> dict[str, Compound]:
-    """로봇 장면에 넣을 물체 (돌림판 좌표). 길 찾기가 볼록 조각으로 나누므로 덩어리로 단순하게 준다: 돌림판은 턱까지
-    감싼 원기둥, 받침의 귀는 돌린 상자, 잠금은 손잡이까지의 상자다. OpenRB 케이스는 팔이 닿지 않는 곳(책상 밑이나
-    책상 뒤 가장자리 밖)에 둔다고 보고 넣지 않는다."""
+    """로봇 장면에 넣을 물체 (돌림판 좌표). 길 찾기가 볼록 조각으로 나누므로 덩어리로 단순하게 준다: 받침대는 깃까지의
+    원기둥, 돌림판은 턱까지 감싼 원기둥, 받침의 귀는 돌린 상자, 잠금은 손잡이까지의 상자다."""
     c = math.cos(math.radians(tt.LOCK_AZ))
     lock0 = (tt.LOCK_POST[0] - tt.LOCK_HW) * c  # 잠금 기둥의 안쪽 모서리
     lock1 = (
         tt.PLATE_R + 1.0 + tt.LOCK_BOLT + tt.BOLT_HEAD[1] + 0.2 + tt.KNOB[0]
     ) * c  # 손잡이 바깥 모서리
-    low = tt.CLIP_Z + tt.CLIP_T + tt.BOLT_HEAD[1] + 0.2  # 누름쇠 볼트 머리 위 (13.0)
+    low = tt.CLIP_Z + tt.CLIP_T + tt.BOLT_HEAD[1] + 0.2  # 누름쇠 볼트 머리 위 (받침 밑면에서 13.0)
+    z0 = tt.BASE_Z
     out = {
-        "돌림판": cyl_z(tt.BEAD_R, 0.0, tt.PLATE_TOP),
-        "잠금": box(lock0, lock1, lock0, lock1, 0.0, tt.LOCK_Z + tt.KNOB[0]),
+        "받침대": cyl_z(tt.PED_R, 0.0, tt.UNDER_BODY),
+        "돌림판": cyl_z(tt.BEAD_R, z0, tt.PLATE_TOP),
+        "잠금": box(lock0, lock1, lock0, lock1, z0, tt.LOCK_Z + tt.KNOB[0]),
     }
     for az in tt.CLIP_AZ:
-        ear = box(tt.FLOOR_R - 4.0, tt.CLIP_POST[1], -tt.CLIP_POST_HW, tt.CLIP_POST_HW, 0.0, low)
+        ear = box(tt.NECK_R0, tt.CLIP_POST[1], -tt.CLIP_POST_HW, tt.CLIP_POST_HW, z0, low)
         out[f"누름쇠 귀 {az:.0f}"] = tt._turn(ear, az)
     return {name: solid(shape) for name, shape in out.items()}
 
@@ -290,10 +291,22 @@ def write_scene(path: Path = SCENE_FILE, lay: Layout | None = None) -> Path:
 
 
 def robot_side_clear() -> dict[str, float]:
-    """로봇 면(-y) 쪽이 비었는지 [mm]."""
+    """로봇 면(-y) 쪽이 비었는지 [mm]: 판 반지름 밖, 로봇 쪽에 있는 안 도는 것의 가장 높은 곳과 1층을 물 때 그리퍼 몸통
+    아래 끝, 판 밖에서 가장 높은 것 (잠금 손잡이)."""
+    side = box(-200.0, 200.0, -200.0, -tt.PLATE_R, -1.0, 200.0)
+    tops = []
+    for p in tt.assembly():
+        if p.spins or p.shape.bounding_box().min.Y >= -tt.PLATE_R:
+            continue
+        cut = solid(p.shape & side)
+        if cut.volume > 0.01:
+            tops.append(cut.bounding_box().max.Z)
+    low = max(tops)
+    body = tt.PLATE_TOP + tt.BLOCK_T / 2 - tt.BODY_REACH
     knob_top = tt.LOCK_Z + tt.KNOB[0]
     return {
-        "받침이 -y로 가장 멀리 나온 곳 (판 반지름 35)": -tt.base().bounding_box().min.Y,
+        "판 밖 로봇 쪽(-y)에서 가장 높은 곳": low,
+        "1층을 물 때 몸통 아래 끝이 그보다 높은 만큼": body - low,
         "판 밖에서 가장 높은 곳 (잠금 손잡이)": knob_top,
         "판 윗면이 그보다 높은 만큼": tt.PLATE_TOP - knob_top,
     }

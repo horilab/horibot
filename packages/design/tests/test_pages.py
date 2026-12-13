@@ -168,7 +168,7 @@ def test_turntable_page_shows_every_scene_on_the_raised_tower() -> None:
     data = turntable_page.page_data()
     keys = [s["key"] for s in data["scenes"]]
     assert len(keys) == len(set(keys))
-    assert {"layout", "body", "inside", "seat", "seat-print", "case", "grab"} <= set(keys)
+    assert {"layout", "body", "inside", "seat", "seat-print", "orb", "grab"} <= set(keys)
     for s in data["scenes"]:
         assert set(s["extra"]) <= set(data["extras"]), s["key"]
         assert all(f"{k},{i}" in data["blocks"] for k, i in s["tower"]), s["key"]

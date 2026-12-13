@@ -1,12 +1,11 @@
 """젠가 돌림판 한 벌 (jenga 갈래 rnd/006-turntable): 탑을 얹어 돌리는 판(테와 바꿔 끼우는 상판)과 그 받침(서보
-XL330-M288), 따로 놓는 OpenRB-150 케이스. 책상 위 배치와 고정 카메라 셈은 studies/turntable.py가 본다.
+XL330-M288), 받침 밑에서 OpenRB-150을 담는 받침대. 책상 위 배치와 고정 카메라 셈은 studies/turntable.py가 본다.
 
 색: 젠가 상판만 검정이고 나머지는 흰색이다 (2026-12-13 사용자: 검정 필라멘트가 모자라 "위에 받침?만 검정").
 구멍과 홈은 그 부품 색의 시험편 값을 쓴다.
 
 좌표(mm)는 돌림판 좌표다: 원점은 판의 축이 책상 면과 만나는 점, x는 로봇 베이스 좌표의 x(앞, 사람 쪽), y는 왼쪽, z는 위다.
-로봇은 -y 면에서 일한다(밀기, 180° 돌린 뒤 나온 끝 물기). 케이스는 케이스 좌표로 그린다: 원점은 보드 가운데 밑의 바닥
-밑면, x는 보드의 긴 쪽(USB-C 쪽이 -x), z는 위다.
+로봇은 -y 면에서 일한다(밀기, 180° 돌린 뒤 나온 끝 물기). 받침 밑면은 받침대 윗면(BASE_Z)에 얹힌다.
 
 정한 것과 까닭
 - 판은 둘이다: 굴림대 위에서 도는 테와 그 위에 얹는 상판 (2026-12-13 사용자: "미래를 대비해서 위에 받침을 교체 가능하게").
@@ -23,13 +22,16 @@ XL330-M288), 따로 놓는 OpenRB-150 케이스. 책상 위 배치와 고정 카
   - 놓는 틀림: 탑이 가운데에서 e만큼 벗어나면 판이 탑 면 밖으로 35 + e - 37.5 나온다. 몸통과 3 mm를 남기려면 e ≤ 5.2 mm다
     (1층만은 판 아래 테두리 턱 때문에 3.0 mm). 1층 바깥 블록의 무게 가운데(탑 가운데에서 25 mm)는 판 가장자리에서
     10 - e 안쪽이라, e 5 mm에서도 5 mm 안쪽이다.
-- 판 윗면 높이 42 mm: 서보를 세워 넣는 쌓임(뒷면에 꽂는 선 자리 7 + 서보와 혼 26 + 통 4 + 틈 0.6 + 판 4.4)이 42다.
-  블록 두 층 높이(36 mm)에는 들지 않는다. 42 mm면 1층을 물 때도 그리퍼 몸통 아래 끝이 책상에서 42 + 9 - 45.9 = 5.1 mm
-  뜬다 (기준 3 mm. 36 mm면 -0.9 mm).
-  - 팔 자세로 본 것 (studies/turntable.py의 reach, 탑 자리 (170, 180), 로봇 면 -y): 나온 끝 물기는 1 ~ 12층이 다 되고,
-    밀기는 옆 블록 3층부터, 가운데 블록 4층부터다 (더 낮은 층은 팔이 그 높이로 눕지 못한다. 판과 상관없다). 판을 돌려
-    빼는 블록은 1 ~ 12층 36개 가운데 29개다 (책상 위에서는 4 ~ 12층 26개).
-- 로봇 면(-y) 쪽에는 판 둘레(반지름 35) 밖에 아무것도 없다. 받침의 귀(누름쇠 셋, 잠금)는 +x, +y, -x 쪽에만 있고 판 윗면보다 낮다.
+- 판 윗면은 받침 밑면에서 42 mm다 (책상에서는 받침대 16.2를 더해 58.2): 서보를 세워 넣는 쌓임(뒷면에 꽂는 선 자리 7 +
+  서보와 혼 26 + 통 4 + 틈 0.6 + 판 4.4)이 42다. 블록 두 층 높이(36 mm)에는 들지 않는다. 1층을 물 때 그리퍼 몸통 아래
+  끝은 받침 밑면에서 42 + 9 - 45.9 = 5.1 mm이고, 판 밖으로 나온 받침 바닥 윗면(1.2)에서 3.9 mm 뜬다 (기준 3 mm. 36 mm면
+  -2.1 mm).
+  - 팔 자세로 본 것 (studies/turntable.py의 reach, 탑 자리 (170, 180), 로봇 면 -y, 판 윗면 58.2): 나온 끝 물기는
+    1 ~ 12층이 다 되고, 밀기는 옆 블록 2층부터, 가운데 블록 3층부터다 (1층은 팔이 그 높이로 눕지 못한다). 판을 돌려
+    빼는 블록은 1 ~ 12층 36개 가운데 32개다 (받침대 없이 판 윗면 42에서는 29개, 책상 위에서는 4 ~ 12층 26개). 탑 위에
+    놓기는 본 데(24층)까지 된다.
+- 로봇 면(-y) 쪽에는 판 둘레(반지름 35) 밖에 받침 바닥과 받침대(받침 밑면 위 1.2 mm까지)뿐이다. 받침의 귀(누름쇠 셋,
+  잠금)는 +x, +y, -x 쪽에만 있고 판 윗면보다 낮다.
 - 무게는 625ZZ 굴림대 넷이 받는다 (축은 M3 × 12와 출력한 통, 반지름 27 mm). 테 밑면의 둥근 홈이 굴림대 폭을 물어 판의
   가운데를 잡는다 (옆 틈 0.2 mm). 굴림대가 판 안쪽에 있어 판이 기우는 팔이 19 mm로 짧다 (책상 위의 탑은 37.5 mm).
   그래서 테 아래 테두리의 턱 위에 누름쇠 셋을 얹어, 판이 0.4 mm 넘게 들리지 못하게 한다.
@@ -37,18 +39,22 @@ XL330-M288), 따로 놓는 OpenRB-150 케이스. 책상 위 배치와 고정 카
   돌고 통은 서보와 함께 가만있다. 핀 구멍은 상판 턱에 하나(탑 밑, 반지름 15 mm: 턱 안에 들게 19에서 옮겼다), 통에 30°마다
   열둘이다. 핀은 탑이 없을 때 바꾼다.
 - 잠금: +x·+y 쪽 기둥의 M3 × 20에 손잡이를 씌워 판 치마를 옆에서 민다 (너트 홈).
-- 받침은 책상에 물지 않고 놓는다 (2026-12-13: 사용자가 3D를 보고 돌림판과 카메라 받침을 나누기로 했고, 물지 않는 것은
-  셈으로 정했다. jenga 갈래 006 spec.md). 로봇이 닿기 전에 탑과 같이 판 자리를 잰다. 받침은 탑 무게까지 얹어 판 위 탑보다
-  세게 눌리므로, 마찰이 비슷하면 밀 때 받침보다 탑이 먼저 밀린다. 서보는 900 mm 선으로 OpenRB-150에 잇는다. 선은 받침
-  테의 홈으로 -x에 나간다.
+- 받침대는 책상에 물지 않고 놓는다 (2026-12-13: 사용자가 3D를 보고 돌림판과 카메라 받침을 나누기로 했고, 물지 않는 것은
+  셈으로 정했다. jenga 갈래 006 spec.md). 로봇이 닿기 전에 탑과 같이 판 자리를 잰다. 받침대는 탑 무게까지 얹어 판 위
+  탑보다 세게 눌리므로, 마찰이 비슷하면 밀 때 받침대보다 탑이 먼저 밀린다.
+- 서보는 XL330에 딸려 온 18 cm 선으로 받침대 안의 OpenRB-150에 잇는다. 가진 900 mm 선은 팔 서보의 5264 커넥터라 XL330에
+  안 들어간다 (2026-12-13 밤 사용자가 꽂아 봄). 선은 서보 -x 쪽 플러그 밑의 구멍으로 받침대 칸에 바로 내려간다.
 - 고정 카메라 받침은 이 한 벌에서 뺐다 (2026-12-13 오후). 카메라 2는 카메라 1과 같은 면을 봐서 접었고, 고정 카메라는
   하나를 첫 실물 밀기에서 D405와 견준다. 그 카메라를 기둥에 달지, 기둥 없이 둘지는 따로 정한다 (jenga 갈래 006 spec.md).
-- OpenRB-150은 따로 놓는 상자에 둔다 (2026-12-13 사용자: "같이 못두면 케이스라도 만들어주던가", 클램프에 다는 것은
-  "필요없어 내가 그냥 상황봐서 두고싶은데 둘테니까"). 돌림판에 넣으면 받침이 다시 커진다 (오전 설계의 띠·뒤 판·OpenRB
-  칸·뚜껑이 약 93 g). 상자는 바닥과 네 벽, 옆벽의 비탈 홈에 밀어 넣는 뚜껑이다. 보드는 M2 × 6 넷으로 바닥의 기둥에 단다.
-  보드 자리는 오전 설계의 통과 같다 (ROBOTIS OMX 조립 STEP의 보드 모형). USB-C는 뚜껑이 드나드는 끝(-x)의 틈으로,
-  다이나믹셀 플러그는 옆(+y)의 창으로 꽂는다. 서보 전원은 USB로 받는다 (전원 단자 쪽 끝 벽은 막혀 있다). 바닥을 판에
-  두고 그대로 뽑는다.
+- OpenRB-150은 받침 밑의 받침대에 둔다 (2026-12-13 밤 사용자: "openrb 가 밑에 있으면 턴테이블이 좀더 깔끔하고 일체형이고
+  더 디자인적으로도 괜찮을거 같아서"). 받침대는 바닥, 둥근 옆벽, 보드 기둥 넷이고 위가 트였다. 받침 바닥이 옆벽 위 깃
+  안에 얹혀 뚜껑이 되고, 0°·90° 누름쇠의 볼트(M3 × 20)가 누름쇠, 받침, 받침대를 같이 묶는다. 205° 누름쇠 밑에는 USB-C
+  길이 있어 그 볼트는 전처럼 받침에만 든다.
+  - 보드는 로봇 쪽 반(-y)에 긴 쪽을 x로 눕힌다. 서보 플러그 구멍 밑에 보드가 없어, 플러그가 서보 뒷면에서 얼마나 나오든
+    칸으로 내려간다. 다이나믹셀 단자가 그 구멍 바로 옆이라 남는 선은 칸의 +y 쪽에 감는다.
+  - USB-C는 책상 뒤쪽(-x) 옆벽의 창으로 꽂는다. 서보 전원은 USB로 받는다 (전원 점퍼 +5V 쪽).
+  - 받침대 높이 16.2는 보드 기둥(바닥에서 5.4) 위 보드와 가장 높은 부품(MKR 소켓)에 0.6을 남긴 것이다. 보드 값은 ROBOTIS
+    OMX 조립 STEP의 보드 모형이다.
 
     uv run python -m horibot_design.parts.turntable
 """
@@ -75,7 +81,6 @@ from horibot_design.parts.shapes import (
     teardrop,
 )
 from horibot_design.printcheck import (
-    LAYER,
     air_wall_lines,
     mid_layer_levels,
     overhangs,
@@ -94,12 +99,13 @@ BODY_REACH = gp.END_OUT  # 도구 축에서 몸통 끝(귀)까지 45.9: 옆에�
 ROBOT_MARGIN = 3.0  # 팔과 둘레 사이에 남길 틈 (컨트롤러의 부딪힘 검사 여유)
 
 # ---- 판 ----
+BASE_Z = 16.2  # 받침 밑면 = 받침대 윗면 (책상에서). 그 밑의 받침대에 OpenRB-150이 눕는다 (아래 받침대 값)
 PLATE_R = 35.0
-PLATE_TOP = 42.0  # 판(젠가 상판) 윗면 (책상에서). 탑 밑 높이로 응용에 넘기는 값이다
+PLATE_TOP = BASE_Z + 42.0  # 판(젠가 상판) 윗면 (책상에서). 탑 밑 높이로 응용에 넘기는 값이다
 PLATE_T = 4.0
 PLATE_UNDER = PLATE_TOP - PLATE_T
 # 상판이 앉는 자리 (테와 상판이 만나는 곳. 바꿔 끼우는 상판은 모두 이것을 맞춘다)
-RING_TOP = 40.4  # 테 윗면 = 상판 밑면. 젠가 상판은 그 위 1.6 mm다
+RING_TOP = PLATE_TOP - 1.6  # 테 윗면 = 상판 밑면. 젠가 상판은 그 위 1.6 mm다
 RING_IN = 20.5  # 테 가운데 구멍의 반지름
 SPIGOT_R = 20.3  # 상판 턱의 반지름 (테 구멍과 옆 틈 0.2)
 KEY = (
@@ -112,7 +118,7 @@ TRACK_DEPTH = 1.0  # 굴림대가 드는 홈의 깊이
 TRACK_Z = PLATE_UNDER + TRACK_DEPTH  # 굴림대 꼭대기 39.0
 SKIRT_T = 1.6
 SKIRT_RI = PLATE_R - SKIRT_T
-SKIRT_BOTTOM = 3.6
+SKIRT_BOTTOM = BASE_Z + 3.6
 BEAD_R = PLATE_R + 2.2  # 치마 아래 테두리의 턱 (누름쇠가 그 위에 온다)
 BEAD_FLAT_TOP = SKIRT_BOTTOM + 1.6
 BEAD_TOP = BEAD_FLAT_TOP + (
@@ -121,12 +127,12 @@ BEAD_TOP = BEAD_FLAT_TOP + (
 TICK = (1.0, 0.4)  # 눈금 홈의 폭과 깊이 (15°마다, 홈만 펜으로 칠한다)
 TICK_TOP = RING_TOP - 0.4  # 눈금은 테에 있다 (윗모서리를 남긴다)
 TICK_Z = {
-    0: 20.0,
-    90: 27.0,
-    180: 27.0,
-    270: 27.0,
+    0: BASE_Z + 20.0,
+    90: BASE_Z + 27.0,
+    180: BASE_Z + 27.0,
+    270: BASE_Z + 27.0,
 }  # 눈금 홈의 아래 끝: 0°는 길고 90°마다 가운데 길이
-TICK_Z_SHORT = 32.0
+TICK_Z_SHORT = BASE_Z + 32.0
 
 # ---- 굴림대 (625ZZ: 5 × 16 × 5) ----
 BRG_ID, BRG_OD, BRG_W = 5.0, 16.0, 5.0
@@ -154,14 +160,19 @@ X330_PLUG = (
     (4.0, 14.0),
 )  # 뒷면 커넥터 자리: |x| 범위, 먼 끝 쪽으로 y 범위 (선은 뒷면에서 꽂는다)
 SERVO_CLEAR = 0.3  # 서보 둘레 여유 (확인 필요: 시험편 없이 잡은 값)
-SERVO_SEAT = 7.0  # 서보 뒷면이 앉는 높이. 그 밑은 뒷면에 꽂은 플러그와 선이 드는 자리다 (확인 필요: 플러그가 나오는 길이)
-HORN_TOP = SERVO_SEAT + X330_HORN_TOP  # 33.0
-WALL_TOP = 19.0  # 서보 자리 벽의 높이
+SERVO_SEAT = BASE_Z + 7.0  # 서보 뒷면이 앉는 높이. -x 쪽 플러그 밑은 받침대 칸까지 뚫려 있다
+HORN_TOP = SERVO_SEAT + X330_HORN_TOP  # 받침 밑면에서 33.0
+WALL_TOP = BASE_Z + 19.0  # 서보 자리 벽의 높이
 BLOCK_HX = X330_HW + SERVO_CLEAR + 2.2
 BLOCK_Y = (-(X330_NEAR + SERVO_CLEAR + 2.2), X330_FAR + SERVO_CLEAR + 2.2)
-SET_SCREW_Z = 16.0  # 서보를 먼 끝 벽 쪽으로 살짝 누르는 나사 (M3 × 8, 가까운 끝에서)
+SET_SCREW_Z = BASE_Z + 16.0  # 서보를 먼 끝 벽 쪽으로 살짝 누르는 나사 (M3 × 8, 가까운 끝에서)
 SET_BOSS_Y = -16.4
-CABLE_Y = (1.0, 7.0)  # 서보 선이 -x로 나가는 홈 (135° 굴림대 기둥의 밑을 비킨다)
+PLUG_HOLE = (
+    1.6,
+    1.1,
+    3.5,
+    1.5,
+)  # 플러그 구멍이 -x 쪽 커넥터보다 넓은 만큼: 바깥, 안, 가까운 끝, 먼 끝
 
 # ---- 통 (서보 혼에 다는 원판)과 테이퍼 핀 ----
 HUB_R = 10.0
@@ -183,76 +194,83 @@ PIN_TOP = (
 )  # 핀 윗면 = 테 윗면 (상판 윗면보다 1.6 낮다: 구멍이 0.15 작게 뽑혀도 상판 위로 나오지 않는다)
 PIN_SLACK = 0.15  # 구멍 지름에 더하는 값 (확인 필요: 세로 구멍이 줄어드는 양만큼)
 
-# ---- 받침 ----
+# ---- 받침 (받침대 위에 얹힌다. z는 BASE_Z에서 센다) ----
 FLOOR_T = 1.2
-FLOOR_R = 32.6
-RIM = (31.4, 6.0)  # 치마 안쪽의 낮은 테: 안쪽 반지름, 높이 (먼지가 옆으로 곧게 못 든다)
+FLOOR_R = 48.4  # 받침 바닥: 받침대의 칸을 덮고 옆벽 위 깃 안에 든다
+RIM = (
+    31.4,
+    32.6,
+    6.0,
+)  # 치마 안쪽의 낮은 테: 안쪽 반지름, 바깥 반지름, 높이 (먼지가 옆으로 곧게 못 든다)
 NECK_T = 3.0  # 치마 밑을 지나는 귀의 두께
+NECK_R0 = 28.6  # 귀의 목이 시작하는 반지름
 THICK_R = BEAD_R + 1.2  # 귀는 이 반지름 안에서 NECK_T까지만 올라온다
-CLIP_AZ = (0.0, 90.0, 205.0)  # 누름쇠 셋 (셋째는 서보 선 홈을 비켜 205°에 둔다)
+CLIP_AZ = (0.0, 90.0, 205.0)  # 누름쇠 셋 (로봇 쪽 -y를 비우고 판 축을 둘러싼다)
+CLIP_THROUGH = (
+    0.0,
+    90.0,
+)  # 볼트가 받침대까지 들어가 셋을 묶는 누름쇠 (205°는 밑에 USB-C 길이 있다)
 CLIP_Z = BEAD_TOP  # 누름쇠 밑면 7.4
 CLIP_T = 2.4
 CLIP_HW = 5.8
-CLIP_POST = (THICK_R, THICK_R + 10.0)
+CLIP_POST = (THICK_R, THICK_R + 9.2)  # 바깥 모서리가 받침대 깃 안쪽(48.8)에 닿지 않는다
 CLIP_POST_HW = 8.0
 CLIP_BOLT_R = THICK_R + 5.0
 CLIP_IN = PLATE_R + 0.4  # 누름쇠 안쪽 끝
-CLIP_BOLT = 8.0
+CLIP_BOLT = 8.0  # M3 × 8: 205° 누름쇠 (받침의 기둥에 든다)
+CLIP_LONG_BOLT = 20.0  # M3 × 20: 0°·90° 누름쇠 (누름쇠 2.4와 받침 기둥 7.4를 지나 받침대에 든다)
 LOCK_AZ = 45.0
 LOCK_POST = (THICK_R, THICK_R + 9.0)
 LOCK_HW = 6.0
-LOCK_TOP = 20.0
-LOCK_Z = 14.1  # 너트 홈(세로 폭 5.8)의 위아래 면이 층 경계에 온다
+LOCK_TOP = BASE_Z + 20.0
+LOCK_Z = BASE_Z + 14.1  # 너트 홈(세로 폭 5.8)의 위아래 면이 층 경계에 온다
 LOCK_NUT_R = THICK_R + 4.6
 LOCK_BOLT = 20.0  # M3 × 20
 KNOB = (8.0, 7.0)  # 잠금 손잡이: 반지름, 높이
-CABLE_OUT = THICK_R + 5.6  # 서보 선 홈이 받침 밖으로 나가는 곳 (-x)
 
-# ---- OpenRB-150 케이스 (케이스 좌표: 보드 가운데가 원점, 긴 쪽이 x이고 USB-C 쪽 끝이 -x, 바닥 밑면이 z 0) ----
-# 보드 값은 ROBOTIS OMX 조립 STEP의 보드 모형에서 읽었다 (오전 설계의 OpenRB 통과 같다)
+# ---- 받침대: OpenRB-150 칸 (z는 책상에서. 보드 값은 ROBOTIS OMX 조립 STEP의 보드 모형에서 읽었다) ----
 ORB = (25.0, 66.0, 1.6)  # 보드 폭, 길이, 두께
 ORB_HOLES = (20.5, 61.5)  # 나사 구멍 넷의 간격 (지름 2.5)
-ORB_STANDOFF = (
-    3.0  # 보드 밑면을 바닥에서 띄운 높이 (OMX는 2 mm. 확인 필요: 보드 밑으로 나온 핀 길이)
-)
 ORB_TALL = 10.2  # 보드 밑면에서 가장 높은 부품(MKR 소켓)까지
-ORB_OVER = 0.9  # 전원 단자가 +x 끝 밖으로 나온 길이
+ORB_OVER = 0.9  # 전원 단자가 보드의 +x 끝 밖으로 나온 길이
 ORB_USB = (9.0, 4.3)  # USB-C 단자의 폭, 높이 (보드 윗면 위)
-ORB_DXL = (13.75, 7.5)  # 옆(+y)으로 꽂는 다이나믹셀 단자: 보드 가운데에서 USB 쪽으로, 플러그 폭
+ORB_DXL = (
+    13.75,
+    7.5,
+)  # 옆(보드의 +y 긴 변)으로 꽂는 다이나믹셀 단자: 보드 가운데에서 USB 쪽으로, 플러그 폭
 ORB_SCREW = 6.0  # M2 × 6
 M2_TAP = 1.7  # 확인 필요: M2를 조여 넣는 구멍 (parts/base.py와 같은 임시 값)
-CASE_FLOOR = 3.0  # 바닥 두께 (M2 구멍이 바닥 밑으로 뚫리지 않게)
-CASE_WALL = 2.0
-CASE_GAP = 0.5  # 보드 둘레의 틈
-LID_T = 2.0
-LID_SIDE = 1.5  # 뚜껑이 옆벽의 홈으로 들어간 길이 (한쪽)
-LID_SLACK = 0.2
-LID_RUN = 1.9  # 뚜껑 옆 비탈이 안으로 들어간 길이 (높이 2.0에 1.9: 45°보다 서 있다)
-LID_GRIP = (3.0, 1.2)  # 뚜껑을 밀어 빼는 턱: x 폭, 높이 (USB 쪽 끝 바깥면)
-ORB_BOARD_Z = CASE_FLOOR + ORB_STANDOFF  # 보드 밑면 6.0
-LID_Z = math.ceil((ORB_BOARD_Z + ORB_TALL + 0.6) / LAYER - 1e-6) * LAYER  # 뚜껑 밑면 16.8
-CASE_TOP = LID_Z + LID_T + 0.4  # 19.2: 벽 윗면 (뚜껑 윗면보다 0.4 높다)
-CASE_X = (
-    -ORB[1] / 2 - CASE_GAP,
-    ORB[1] / 2 + ORB_OVER + CASE_GAP,
-)  # 안쪽 x 범위 (USB 쪽, 전원 단자 쪽)
-CASE_HW = ORB[0] / 2 + CASE_GAP  # 안쪽 반폭
-CASE_OUT_HW = CASE_HW + LID_SIDE + LID_SLACK + 1.8  # 바깥 반폭
-USB_GAP = ORB_USB[0] / 2 + 2.5  # USB 플러그가 드는 틈의 반폭 (플러그 몸이 단자보다 넓다)
-DXL_GAP = ORB_DXL[1] / 2 + 0.75  # 다이나믹셀 플러그 창의 반폭
+ORB_AT = (
+    -4.0,
+    -13.0,
+)  # 보드 가운데 (돌림판 좌표). 긴 쪽이 x, USB-C 끝이 -x(책상 뒤), 다이나믹셀 단자가 +y 쪽
+ORB_GAP = 0.5  # 보드 둘레의 틈
+PED_FLOOR = 1.2  # 받침대 바닥 두께
+ORB_BOARD_Z = (
+    5.4  # 보드 밑면 높이: M2 × 6이 보드 1.6을 지나 기둥에 4.4 들고, 그 끝 밑에 0.6을 남긴다
+)
+TAP_FLOOR = 0.4  # M2 구멍 밑에 남기는 바닥
 STANDOFF_R = 2.5  # 보드를 받치는 기둥의 반지름
-TAP_FLOOR = 1.0  # M2 구멍 밑에 남기는 바닥
+PED_IN = 47.2  # 칸의 반지름 (옆벽 안쪽). 받침 바닥이 그 밖의 옆벽 위에 얹힌다
+PED_SLACK = 0.4  # 받침 바닥과 깃 사이 (반지름. 받침 바닥은 첫 층이라 조금 크게 뽑힌다)
+COLLAR_T = 1.2  # 옆벽 위 깃의 두께 (윗면이 받침 바닥 윗면과 같은 높이)
+PED_R = FLOOR_R + PED_SLACK + COLLAR_T  # 받침대 바깥 반지름 50.0
+BOSS_R = 4.0  # 0°·90° 누름쇠 볼트를 받는 기둥
+CLIP_TAP_Z = BASE_Z - (CLIP_LONG_BOLT - CLIP_T - (BEAD_TOP - BASE_Z)) - 0.6  # 그 볼트 구멍의 바닥
+USB_GAP = ORB_USB[0] / 2 + 2.5  # USB 플러그가 지나는 창의 반폭 (플러그 몸이 단자보다 넓다)
 
 PROVISIONAL = (
     "XL330 치수와 혼 구멍 (OMX STEP 모형 값, 실물 사진으로 맞춘다)",
-    "XL330 뒷면에 꽂은 플러그가 나오는 길이 (자리 7 mm)",
     "가진 M2 볼트가 혼의 1.6 mm 구멍에 물리는지, 혼 구멍 깊이",
-    "볼트가 남아 있는지: M3 × 12 넷(굴림대), M3 × 8 넷(누름쇠 셋, 서보 누르기 하나), M3 × 20 하나와 너트 "
-    "하나(잠금), M2 × 8 넷(통), M2 × 6 넷(OpenRB)",
+    "볼트가 남아 있는지: M3 × 12 넷(굴림대), M3 × 20 셋(0°·90° 누름쇠, 잠금)과 너트 하나, M3 × 8 둘(205° "
+    "누름쇠, 서보 누르기), M2 × 8 넷(통), M2 × 6 넷(OpenRB)",
     "굴림대 통(지름 5.0)과 테이퍼 핀 구멍(+0.15)의 맞춤: 시험편 값이 없다 (통·핀·통 원판은 흰색, 상판의 핀 구멍은 검정)",
     "상판 턱(검정, 반지름 20.3)과 테 구멍(흰색, 20.5), 혀와 홈의 틈 0.2: 40 mm 넘는 구멍의 시험편 값이 없다",
     "잠금 너트 홈: 흰색의 선 너트 홈 시험편 값이 없어 검정 값(5.8 × 2.8)을 쓴다",
-    "OpenRB-150: 보드 밑으로 나온 핀 길이 (띄운 높이 3 mm), USB-C 플러그 몸의 크기 (틈 폭 14), M2를 조여 넣는 구멍 1.7",
+    "OpenRB-150: 보드 밑으로 나온 핀 길이 (보드 밑과 바닥 사이 4.2 mm), 다이나믹셀 단자 자리 (OMX 모형 값), M2를 "
+    "조여 넣는 구멍 1.7",
+    "USB-C 선의 플러그 몸이 받침대 창(폭 14)을 지나는지",
+    "받침 바닥(첫 층)과 받침대 깃 사이 0.4: 지름 97 mm 맞춤의 시험편 값이 없다",
 )
 
 LABELS = {
@@ -265,14 +283,18 @@ LABELS = {
     "turntable_sleeve": "굴림대 통",
     "turntable_clip": "돌림판 누름쇠",
     "turntable_knob": "잠금 손잡이",
-    "turntable_case": "OpenRB-150 케이스",
-    "turntable_case_lid": "OpenRB-150 케이스 뚜껑",
+    "turntable_pedestal": "돌림판 받침대 (OpenRB 칸)",
 }
 
 
 def _turn(shape: Compound, az: float) -> Compound:
     """z축 둘레로 돌린다. 반지름 쪽이 +x, 접선 쪽이 +y인 형상을 방위각 az [°]에 놓는다."""
     return solid(Rot(0, 0, az) * shape)
+
+
+def _prism_y(pts: list[tuple[float, float]], y0: float, y1: float) -> Compound:
+    """(x, z) 다각형을 y0 ~ y1로 뽑은 기둥."""
+    return solid(Rot(0, 0, 90) * j.prism_x([(-x, z) for x, z in pts], y0, y1))
 
 
 def _ring(r_in: float, r_out: float, z0: float, z1: float) -> Compound:
@@ -392,40 +414,52 @@ def plug() -> Compound:
 
 @functools.cache
 def base() -> Compound:
-    """돌림판 받침. 바닥을 판에 두고 그대로 뽑는다. 책상에 물지 않고 놓는다."""
-    b = cyl_z(FLOOR_R, 0.0, FLOOR_T) + _ring(RIM[0], FLOOR_R, 0.0, RIM[1])
-    # 서보 자리: 선 자리 위의 벽
+    """돌림판 받침. 바닥을 판에 두고 그대로 뽑는다. 받침대 위에 얹혀 받침대의 칸을 덮는다."""
+    z0 = BASE_Z
+    b = cyl_z(FLOOR_R, z0, z0 + FLOOR_T) + _ring(RIM[0], RIM[1], z0, z0 + RIM[2])
+    # 서보 자리: 플러그 자리 위의 벽
     hx = BLOCK_HX
-    b += box(-hx, hx, BLOCK_Y[0], BLOCK_Y[1], 0.0, WALL_TOP)
-    b += box(-4.5, 4.5, SET_BOSS_Y, BLOCK_Y[0] + 0.01, 0.0, SET_SCREW_Z + 5.0)
+    b += box(-hx, hx, BLOCK_Y[0], BLOCK_Y[1], z0, WALL_TOP)
+    b += box(-4.5, 4.5, SET_BOSS_Y, BLOCK_Y[0] + 0.01, z0, SET_SCREW_Z + 5.0)
     # 굴림대 기둥
     for az in ROLLER_AZ:
-        b += _turn(box(POST_R[0], POST_R[1], -POST_HW, POST_HW, 0.0, POST_TOP), az)
+        b += _turn(box(POST_R[0], POST_R[1], -POST_HW, POST_HW, z0, POST_TOP), az)
     # 누름쇠 기둥 셋과 잠금 기둥: 치마 밑은 얇은 귀로 잇는다
     for az in CLIP_AZ:
-        ear = box(FLOOR_R - 4.0, CLIP_POST[1], -CLIP_POST_HW, CLIP_POST_HW, 0.0, NECK_T)
-        ear += box(CLIP_POST[0], CLIP_POST[1], -CLIP_POST_HW, CLIP_POST_HW, 0.0, CLIP_Z)
+        ear = box(NECK_R0, CLIP_POST[1], -CLIP_POST_HW, CLIP_POST_HW, z0, z0 + NECK_T)
+        ear += box(CLIP_POST[0], CLIP_POST[1], -CLIP_POST_HW, CLIP_POST_HW, z0, CLIP_Z)
         for s in (1.0, -1.0):  # 누름쇠가 돌지 않게 양옆에서 잡는 턱
             y0, y1 = sorted((s * (CLIP_HW + 0.2), s * CLIP_POST_HW))
             ear += box(CLIP_POST[0], CLIP_POST[1], y0, y1, CLIP_Z - 0.01, CLIP_Z + 1.0)
         b += _turn(solid(ear), az)
-    ear = box(FLOOR_R - 4.0, LOCK_POST[1], -LOCK_HW, LOCK_HW, 0.0, NECK_T)
-    ear += box(LOCK_POST[0], LOCK_POST[1], -LOCK_HW, LOCK_HW, 0.0, LOCK_TOP)
+    ear = box(NECK_R0, LOCK_POST[1], -LOCK_HW, LOCK_HW, z0, z0 + NECK_T)
+    ear += box(LOCK_POST[0], LOCK_POST[1], -LOCK_HW, LOCK_HW, z0, LOCK_TOP)
     b += _turn(solid(ear), LOCK_AZ)
 
     # ---- 따내기 ----
     c = SERVO_CLEAR
-    cut = box(-(X330_HW + c), X330_HW + c, -(X330_NEAR + c), X330_FAR + c, SERVO_SEAT, 60.0)
-    # 뒷면 커넥터 밑의 빈자리(-x 쪽 것)와 선이 -x로 나가는 홈: 위가 트여, 선을 꽂은 서보를 내리면 선이 홈으로 든다
-    (px0, px1), (_, py1) = X330_PLUG
-    cut += box(-px1 - 1.6, -px0 + 1.1, CABLE_Y[0] - 0.5, py1 + 1.5, -1.0, SERVO_SEAT + 0.01)
-    cut += box(-hx - 1.0, -px0, CABLE_Y[0], CABLE_Y[1], -1.0, WALL_TOP + 1.0)
-    cut += box(-CABLE_OUT, -hx - 0.5, CABLE_Y[0], CABLE_Y[1], -1.0, RIM[1] + 0.1)
+    cut = box(-(X330_HW + c), X330_HW + c, -(X330_NEAR + c), X330_FAR + c, SERVO_SEAT, z0 + 60.0)
+    # -x 쪽 뒷면 커넥터 밑: 바닥까지 뚫려 플러그와 선이 받침대 칸으로 내려간다 (그 밑에는 보드가 없다). 바깥쪽 벽은
+    # 서보 자리 벽 밑에서 비스듬히 올라가 그 벽이 공중에 뜨지 않는다
+    (px0, px1), (py0, py1) = X330_PLUG
+    out, inner, near, far = PLUG_HOLE
+    xo, xi, xw = -px1 - out, -px0 + inner, -(X330_HW + c)
+    hole = [
+        (xo, z0 - 1.0),
+        (xi, z0 - 1.0),
+        (xi, SERVO_SEAT + 0.01),
+        (xw, SERVO_SEAT + 0.01),
+        (xo, SERVO_SEAT - 2.0),
+    ]
+    cut += _prism_y(hole, py0 - near, py1 + far)
     cut += cyl_y(j.M3_TAP / 2, SET_BOSS_Y - 1.0, -(X330_NEAR + c) + 1.0, 0.0, SET_SCREW_Z)
     for az in ROLLER_AZ:
         cut += _turn(cyl_x(j.M3_TAP / 2, POST_R[0] - 1.0, POST_R[1] + 1.0, 0.0, ROLLER_Z), az)
     for az in CLIP_AZ:
-        cut += _turn(cyl_z(j.M3_TAP / 2, 0.4, CLIP_Z + 2.0, CLIP_BOLT_R, 0.0), az)
+        if az in CLIP_THROUGH:  # 긴 볼트가 지나가 받침대에 든다
+            cut += _turn(cyl_z(j.M3_FREE / 2, z0 - 1.0, CLIP_Z + 2.0, CLIP_BOLT_R, 0.0), az)
+        else:
+            cut += _turn(cyl_z(j.M3_TAP / 2, z0 + 0.4, CLIP_Z + 2.0, CLIP_BOLT_R, 0.0), az)
     lock = teardrop(
         (LOCK_POST[0] - 1.0, 0.0, LOCK_Z),
         (1.0, 0.0, 0.0),
@@ -474,75 +508,58 @@ def knob() -> Compound:
 
 
 # ------------------------------------------------------------------------------------------------
-# OpenRB-150 케이스 (케이스 좌표)
-
-
-def _lid_profile(slack: float) -> list[tuple[float, float]]:
-    """뚜껑의 단면 (y, z): 밑이 넓고 옆이 비탈이다. slack은 옆과 위에 더하는 틈이다 (밑은 옆벽의 턱에 얹힌다)."""
-    wide = CASE_HW + LID_SIDE + slack
-    narrow = wide - LID_RUN
-    z0, z1 = LID_Z, LID_Z + LID_T + slack
-    return [
-        (-wide, z0),
-        (wide, z0),
-        (wide, z0 + LAYER),
-        (narrow, z1),
-        (-narrow, z1),
-        (-wide, z0 + LAYER),
-    ]
+# 받침대: OpenRB-150 칸
 
 
 def orb_holes() -> list[tuple[float, float]]:
-    """보드 나사 구멍 넷 (케이스 좌표 x, y)."""
+    """보드 나사 구멍 넷 (돌림판 좌표 x, y)."""
     hx, hy = ORB_HOLES[1] / 2, ORB_HOLES[0] / 2
-    return [(sx * hx, sy * hy) for sx in (1.0, -1.0) for sy in (1.0, -1.0)]
+    ax, ay = ORB_AT
+    return [(ax + sx * hx, ay + sy * hy) for sx in (1.0, -1.0) for sy in (1.0, -1.0)]
+
+
+def dxl_port() -> tuple[float, float, float]:
+    """보드의 다이나믹셀 단자 입구 가운데 (보드의 +y 긴 변, 플러그는 +y에서 꽂는다)."""
+    return (ORB_AT[0] - ORB_DXL[0], ORB_AT[1] + ORB[0] / 2, ORB_BOARD_Z + ORB[2] + 3.0)
+
+
+def servo_plug() -> tuple[float, float, float]:
+    """서보 -x 쪽 뒷면 커넥터의 가운데 (서보 뒷면 높이)."""
+    (px0, px1), (py0, py1) = X330_PLUG
+    return (-(px0 + px1) / 2, (py0 + py1) / 2, SERVO_SEAT)
 
 
 @functools.cache
-def case() -> Compound:
-    """OpenRB-150 케이스: 바닥, 네 벽, 보드 기둥 넷. 바닥을 판에 두고 그대로 뽑는다. 뚜껑은 -x 끝에서 옆벽의 비탈 홈으로
-    밀어 넣어 +x 끝 벽에 닿는다."""
-    x0, x1 = CASE_X
-    w = CASE_WALL
-    c = box(x0 - w, x1 + w, -CASE_OUT_HW, CASE_OUT_HW, 0.0, CASE_TOP)
-    cut = box(x0, x1, -CASE_HW, CASE_HW, CASE_FLOOR, CASE_TOP + 1.0)
-    cut += j.prism_x(_lid_profile(LID_SLACK), x0 - w - 1.0, x1)
-    cut += box(x0 - w - 1.0, x0 + 0.01, -CASE_HW, CASE_HW, LID_Z - 0.01, CASE_TOP + 1.0)
-    # USB 플러그가 드는 틈 (-x 끝 벽, 뚜껑 밑까지 트였다)
-    usb_z = ORB_BOARD_Z + ORB[2] - 1.0
-    cut += box(x0 - w - 1.0, x0 + 0.01, -USB_GAP, USB_GAP, usb_z, LID_Z + 0.01)
-    # 다이나믹셀 플러그가 옆(+y)에서 드는 창
-    xd = -ORB_DXL[0]
-    cut += box(xd - DXL_GAP, xd + DXL_GAP, CASE_HW - 0.01, CASE_OUT_HW + 1.0, ORB_BOARD_Z, LID_Z)
-    c = solid(c - cut)
+def pedestal() -> Compound:
+    """받침대: 바닥, 둥근 옆벽과 그 위의 깃, 보드 기둥 넷, 누름쇠 볼트를 받는 기둥 둘. 바닥을 판에 두고 그대로 뽑는다.
+    위가 트였고 받침 바닥이 깃 안에 얹혀 덮는다. USB-C 창은 책상 뒤쪽(-x) 옆벽에 위까지 트여 난다 (걸치는 다리가 없다)."""
+    p = cyl_z(PED_R, 0.0, PED_FLOOR) + _ring(PED_IN, PED_R, 0.0, BASE_Z)
+    p += _ring(FLOOR_R + PED_SLACK, PED_R, BASE_Z - 0.01, BASE_Z + COLLAR_T)
+    for az in CLIP_THROUGH:
+        boss = cyl_z(BOSS_R, 0.0, BASE_Z, CLIP_BOLT_R, 0.0)
+        boss += box(CLIP_BOLT_R, PED_IN + 0.5, -BOSS_R, BOSS_R, 0.0, BASE_Z)
+        p += _turn(solid(boss), az)
     for x, y in orb_holes():
-        c += cyl_z(STANDOFF_R, CASE_FLOOR - 0.01, ORB_BOARD_Z, x, y)
-        c -= cyl_z(M2_TAP / 2, TAP_FLOOR, ORB_BOARD_Z + 1.0, x, y)
-    return _check(solid(c), "케이스")
-
-
-@functools.cache
-def lid() -> Compound:
-    """케이스 뚜껑: 옆벽의 비탈 홈에 -x 끝에서 밀어 넣는 판. 넓은 밑면을 바닥에 두고 뽑는다. -x 끝 윗면의 턱을 밀어
-    뺀다."""
-    x0, x1 = CASE_X
-    p = j.prism_x(_lid_profile(0.0), x0 - CASE_WALL, x1 - LID_SLACK)
-    gx, gh = LID_GRIP
-    hw = CASE_HW + LID_SIDE - LID_RUN - 1.0
-    top = LID_Z + LID_T
-    p += box(x0 - CASE_WALL, x0 - CASE_WALL + gx, -hw, hw, top - 0.01, top + gh)
-    return _check(solid(p), "뚜껑")
+        p += cyl_z(STANDOFF_R, PED_FLOOR - 0.01, ORB_BOARD_Z, x, y)
+    cut = box(
+        -PED_R - 1.0, -41.0, ORB_AT[1] - USB_GAP, ORB_AT[1] + USB_GAP, PED_FLOOR, BASE_Z + 2.0
+    )
+    for az in CLIP_THROUGH:
+        cut += _turn(cyl_z(j.M3_TAP / 2, CLIP_TAP_Z, BASE_Z + 1.0, CLIP_BOLT_R, 0.0), az)
+    for x, y in orb_holes():
+        cut += cyl_z(M2_TAP / 2, TAP_FLOOR, ORB_BOARD_Z + 1.0, x, y)
+    return _check(solid(p - cut), "받침대")
 
 
 def openrb() -> Compound:
-    """OpenRB-150 모형 (케이스 좌표, 그림과 겹침 검사용): 보드, 가장 높은 부품까지의 덩어리, USB 단자."""
+    """OpenRB-150 모형 (돌림판 좌표, 그림과 겹침 검사용): 보드, 가장 높은 부품까지의 덩어리, USB 단자."""
     z = ORB_BOARD_Z
     hx, hy = ORB[1] / 2, ORB[0] / 2
     b = box(-hx, hx, -hy, hy, z, z + ORB[2])
     b += box(-hx + 8.0, hx + ORB_OVER, -hy + 1.0, hy - 1.0, z + ORB[2] - 0.01, z + ORB_TALL)
     usb = ORB_USB[0] / 2
     b += box(-hx - 0.1, -hx + 8.0, -usb, usb, z + ORB[2] - 0.01, z + ORB[2] + ORB_USB[1])
-    return solid(b)
+    return solid(Pos(ORB_AT[0], ORB_AT[1], 0.0) * solid(b))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -595,6 +612,8 @@ def assembly(plate_az: float = 0.0) -> list[Placed]:
         Placed("핀", _turn(pin(), plate_az), True, True),
     ]
     fixed = [
+        Placed("받침대", pedestal(), True),
+        Placed("OpenRB-150", openrb(), False),
         Placed("받침", base(), True),
         Placed("서보", servo(), False),
         Placed("잠금 손잡이", lock_knob(), True),
@@ -606,15 +625,6 @@ def assembly(plate_az: float = 0.0) -> list[Placed]:
     for az in CLIP_AZ:
         fixed.append(Placed(f"누름쇠 {az:.0f}", clip(az), True))
     return spin + fixed
-
-
-def case_assembly(lid_out: float = 0.0) -> list[Placed]:
-    """조립한 OpenRB-150 케이스 (케이스 좌표): 케이스, 보드 모형, 뚜껑. lid_out은 뚜껑을 -x로 빼낸 길이다."""
-    return [
-        Placed("케이스", case(), True),
-        Placed("OpenRB-150", openrb(), False),
-        Placed("케이스 뚜껑", solid(Pos(-lid_out, 0.0, 0.0) * lid()), True),
-    ]
 
 
 def lock_knob(back: float = 1.0) -> Compound:
@@ -662,14 +672,24 @@ def spin_gap(parts: list[Placed]) -> tuple[float, str, str]:
 # 검사
 
 
-def grip_access(layer: int, off_center: float = 0.0, top: float = PLATE_TOP) -> dict[str, float]:
-    """판 위 layer층 블록의 나온 끝을 옆에서 물 때의 틈 [mm]. off_center는 탑이 판 가운데에서 로봇 반대쪽으로 벗어난 양."""
+UNDER_BODY = (
+    BASE_Z + FLOOR_T
+)  # 판 밖 로봇 쪽에서 그리퍼 몸통 밑의 가장 높은 면 (받침 바닥과 받침대 깃의 윗면)
+
+
+def grip_access(
+    layer: int, off_center: float = 0.0, top: float = PLATE_TOP, floor: float = UNDER_BODY
+) -> dict[str, float]:
+    """판 위 layer층 블록의 나온 끝을 옆에서 물 때의 틈 [mm]. off_center는 탑이 판 가운데에서 로봇 반대쪽으로 벗어난 양,
+    floor는 몸통 밑의 면 높이다 (돌림판이면 판 밖으로 나온 받침 바닥 윗면, 책상 위 탑이면 0)."""
     axis = top + BLOCK_T * (layer - 0.5)
     body_bottom = axis - BODY_REACH
     body_r = TOWER_HALF + BODY_GAP - off_center  # 몸통의 탑 쪽 면이 판 축에서 떨어진 거리
-    edge = PLATE_R if body_bottom > BEAD_TOP else BEAD_R  # 몸통 높이에 있는 판의 가장 바깥
+    edge = (
+        PLATE_R if body_bottom > top - PLATE_TOP + BEAD_TOP else BEAD_R
+    )  # 몸통 높이에 있는 판의 가장 바깥
     return {
-        "몸통 아래 끝과 책상 사이": body_bottom,
+        "몸통 아래 끝과 밑면 사이": body_bottom - floor,
         "몸통과 판 가장자리 사이 (옆으로)": body_r - edge,
     }
 
@@ -677,7 +697,7 @@ def grip_access(layer: int, off_center: float = 0.0, top: float = PLATE_TOP) -> 
 def off_center_limit(layer: int, top: float = PLATE_TOP) -> float:
     """layer층을 물 수 있는 탑의 벗어남 한계 [mm] (몸통과 판 사이에 ROBOT_MARGIN을 남긴다). 음수면 그 층은 못 문다."""
     g = grip_access(layer, 0.0, top)
-    if g["몸통 아래 끝과 책상 사이"] < ROBOT_MARGIN:
+    if g["몸통 아래 끝과 밑면 사이"] < ROBOT_MARGIN:
         return -1.0
     return g["몸통과 판 가장자리 사이 (옆으로)"] - ROBOT_MARGIN
 
@@ -741,22 +761,36 @@ def checks() -> dict[str, float]:
         "핀 윗면이 상판 윗면보다 낮은 깊이 (구멍이 0.15 작게 뽑혔을 때)": PLATE_TOP
         - PIN_TOP
         - 0.15 / PIN_TAPER,
-        "치마 밑과 받침 귀 사이": SKIRT_BOTTOM - NECK_T,
+        "치마 밑과 받침 귀 사이": SKIRT_BOTTOM - (BASE_Z + NECK_T),
         "턱과 누름쇠 기둥 사이 (반지름)": CLIP_POST[0] - BEAD_R,
         "누름쇠가 턱 위로 들어온 길이": BEAD_R - CLIP_IN,
         "누름쇠 볼트가 기둥에 물린 길이": CLIP_BOLT - CLIP_T,
+        "긴 누름쇠 볼트가 받침대에 물린 길이": CLIP_LONG_BOLT - CLIP_T - (CLIP_Z - BASE_Z),
+        "긴 누름쇠 볼트 끝과 구멍 바닥 사이": (BASE_Z - CLIP_TAP_Z)
+        - (CLIP_LONG_BOLT - CLIP_T - (CLIP_Z - BASE_Z)),
         "잠금 볼트가 손잡이 밖으로 나온 길이": LOCK_BOLT - (KNOB[1] - BOLT_HEAD[1] - 0.2),
         "잠갔을 때 손잡이와 잠금 기둥 사이": PLATE_R
         + LOCK_BOLT
         - (KNOB[1] - BOLT_HEAD[1] - 0.2)
         - LOCK_POST[1],
-        "로봇 쪽(-y)으로 가장 멀리 나온 받침 (판 반지름 35)": FLOOR_R,
-        "케이스: M2 × 6이 기둥에 든 길이": ORB_SCREW - ORB[2],
-        "케이스: M2 끝과 구멍 바닥 사이": (ORB_BOARD_Z - TAP_FLOOR) - (ORB_SCREW - ORB[2]),
-        "케이스: 가장 높은 부품과 뚜껑 사이": LID_Z - (ORB_BOARD_Z + ORB_TALL),
-        "케이스: 뚜껑 홈 바깥에 남은 옆벽": CASE_OUT_HW - (CASE_HW + LID_SIDE + LID_SLACK),
-        "케이스: 보드 밑과 바닥 사이 (밑으로 나온 핀 자리)": ORB_STANDOFF,
+        "1층을 물 때 몸통 아래 끝과 판 밖 받침 바닥 윗면 사이": grip_access(1)[
+            "몸통 아래 끝과 밑면 사이"
+        ],
+        "받침대: M2 × 6이 기둥에 든 길이": ORB_SCREW - ORB[2],
+        "받침대: M2 끝과 구멍 바닥 사이": (ORB_BOARD_Z - TAP_FLOOR) - (ORB_SCREW - ORB[2]),
+        "받침대: 가장 높은 부품과 받침 바닥 사이": BASE_Z - (ORB_BOARD_Z + ORB_TALL),
+        "받침대: 보드 밑과 바닥 사이 (밑으로 나온 핀 자리)": ORB_BOARD_Z - PED_FLOOR,
+        "받침대: 보드 모서리와 옆벽 사이": PED_IN - _board_corner_r(),
+        "받침대: 받침 바닥이 옆벽 위에 얹힌 폭": FLOOR_R - PED_IN,
+        "받침대: 서보 커넥터와 다이나믹셀 단자 사이 (곧게)": math.dist(servo_plug(), dxl_port()),
     }
+
+
+def _board_corner_r() -> float:
+    """보드(전원 단자 포함)의 가장 먼 모서리가 판 축에서 떨어진 거리."""
+    hx, hy = ORB[1] / 2, ORB[0] / 2
+    ax, ay = ORB_AT
+    return max(math.hypot(ax + x, ay + y) for x in (-hx, hx + ORB_OVER) for y in (-hy, hy))
 
 
 UP = (0.0, 0.0, 1.0)
@@ -776,13 +810,14 @@ def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str,
         "turntable_sleeve": (sleeve(), UP, "white", "strength", 5),  # 넷과 예비 하나
         "turntable_clip": (clip(), UP, "white", "strength", 3),
         "turntable_knob": (knob(), UP, "white", "strength", 1),
-        "turntable_case": (case(), UP, "white", "strength", 1),
-        "turntable_case_lid": (lid(), UP, "white", "strength", 1),
+        "turntable_pedestal": (pedestal(), UP, "white", "strength", 1),
     }
 
 
 def report() -> None:
-    print(f"돌림판: 판 지름 {2 * PLATE_R:.0f} mm, 판 윗면 높이 {PLATE_TOP:.1f} mm (탑 밑 높이)")
+    print(
+        f"돌림판: 판 지름 {2 * PLATE_R:.0f} mm, 판 윗면 높이 {PLATE_TOP:.1f} mm (탑 밑 높이, 받침대 {BASE_Z:.1f} 포함)"
+    )
     print(f"확인 필요 (가정으로 그렸다): {len(PROVISIONAL)}가지")
     for line in PROVISIONAL:
         print(f"  - {line}")
@@ -792,13 +827,11 @@ def report() -> None:
         limit = off_center_limit(layer)
         text = f"벗어남 {limit:.1f} mm까지" if limit >= 0 else "못 문다"
         print(
-            f"  {layer}층: 몸통 아래 끝 책상에서 {g['몸통 아래 끝과 책상 사이']:.1f}, "
+            f"  {layer}층: 몸통 아래 끝이 판 밖 받침 바닥 윗면에서 {g['몸통 아래 끝과 밑면 사이']:.1f}, "
             f"판 가장자리와 {g['몸통과 판 가장자리 사이 (옆으로)']:.1f} → {text}"
         )
-    for top in (36.0,):
-        print(
-            f"  판 윗면이 {top:.0f} mm면 1층 몸통 아래 끝은 책상에서 {grip_access(1, 0.0, top)['몸통 아래 끝과 책상 사이']:.1f}"
-        )
+    low = grip_access(1, 0.0, BASE_Z + 36.0)["몸통 아래 끝과 밑면 사이"]
+    print(f"  판 윗면이 받침 밑면에서 36 mm면 1층 몸통 아래 끝은 받침 바닥 윗면에서 {low:.1f}")
     print("넘어짐 여유")
     for name, value in stability().items():
         print(f"  {name}: {value:.1f}")
@@ -812,11 +845,6 @@ def report() -> None:
     )
     d, a, b = spin_gap(parts)
     print(f"도는 것과 안 도는 것 사이의 가장 좁은 틈: {d:.2f} mm ({a} ↔ {b})")
-    hits = overlaps(case_assembly())
-    print(
-        "케이스 겹침 [mm³]: "
-        + (", ".join(f"{a} ∩ {b} {v:.2f}" for (a, b), v in hits.items()) or "없음")
-    )
     print("뽑는 부품")
     made = printed()
     total = 0.0
