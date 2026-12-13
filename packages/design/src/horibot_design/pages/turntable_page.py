@@ -12,10 +12,12 @@ from __future__ import annotations
 import json
 
 import numpy as np
+from build123d import Pos, Rot
 
 from horibot_design.pages import HERE, OUT_DIR
 from horibot_design.pages import jenga_page as jp
 from horibot_design.parts import turntable as tt
+from horibot_design.parts.shapes import solid
 from horibot_design.printcheck import printed_mass_g
 from horibot_design.studies import jenga as jg
 from horibot_design.studies import turntable as st
@@ -44,11 +46,11 @@ def _color(name: str) -> str:
         return "servo"
     if name.endswith(" 카메라"):
         return "camera"  # 카메라 기판과 렌즈
-    if name.endswith("U자 받침") or name.endswith("카메라 판"):
-        return "white"  # 셀 카메라의 흰 출력 부품을 옮겨 단다
     if name.startswith("굴림대") and not name.startswith("굴림대 통"):
         return "steel"  # 625ZZ와 M3 볼트
-    return "cap"  # 검정 출력 부품
+    if name == "상판":
+        return "cap"  # 검정으로 뽑는 것은 젠가 상판뿐이다
+    return "white"  # 흰색 출력 부품 (셀 카메라의 U자 받침과 판도 흰색이다)
 
 
 def _is_stand(name: str) -> bool:
@@ -63,11 +65,20 @@ def _cone(cam: st.Cam, lay: st.Layout) -> dict:
     return {"v": [round(float(c), 2) for c in p.ravel()], "i": FAN}
 
 
+SEAT_LIFT = 40.0  # 상판 바꾸기 장면에서 상판을 들어 올린 높이
+PRINT_AT_Y = 120.0  # 뽑는 자세의 상판을 놓은 자리 (돌림판 좌표 y)
+
+
 def extras(lay: st.Layout, cs: dict[str, st.Cam]) -> dict[str, dict]:
     out = {
         f"tt-{name}": {**jp._mesh(shape), "c": _color(name)}
         for name, shape, _ in st.placed(0.0, lay)
     }
+    lifted = solid(Pos(0.0, 0.0, SEAT_LIFT) * tt.top())
+    out["seat-top"] = {**jp._mesh(lay.to_base(lifted)), "c": "cap"}
+    # 뽑는 자세: 윗면을 책상에 두고 뒤집어 돌림판 왼쪽(+y)에 놓는다
+    flipped = solid(Pos(0.0, PRINT_AT_Y, tt.PLATE_TOP) * (Rot(180, 0, 0) * tt.top()))
+    out["seat-top-print"] = {**jp._mesh(lay.to_base(flipped)), "c": "cap"}
     for k, cam in cs.items():
         out[f"fov-{k}"] = {**_cone(cam, lay), "c": VIEW_COLOR[k]}
     return out
@@ -191,7 +202,7 @@ def scenes(lay: st.Layout, cs: dict[str, st.Cam], t: jg.Tower) -> list[dict]:
             "판과 핀을 뗀 모습이에요. 서보(XL330-M288)가 가운데에 서고, 혼에 단 통이 핀 하나로 판과 같이 돌아요 "
             f"(통의 핀 구멍은 {360 // tt.PIN_COUNT}°마다 {tt.PIN_COUNT}개). 판은 625ZZ 굴림대 넷 위에 얹히고, "
             "가운데는 판 밑면의 홈이 잡아요.",
-            [k for k in body if k not in ("tt-판", "tt-핀")],
+            [k for k in body if k not in ("tt-상판", "tt-테", "tt-핀")],
             tower=[],
             tags=[
                 {"p": _at(lay, 0.0, 0.0, tt.DRUM_TOP + 50.0), "t": "서보와 통 (핀 구멍)"},
@@ -203,6 +214,42 @@ def scenes(lay: st.Layout, cs: dict[str, st.Cam], t: jg.Tower) -> list[dict]:
             cam=_cam_view((lay.x + 150.0, lay.y - 200.0, 200.0), (lay.x, lay.y, 15.0)),
         ),
         scene(
+            "seat",
+            "돌림판",
+            "상판 바꾸기",
+            f"젠가 상판(검정, 지름 {2 * tt.PLATE_R:.0f}, 두께 {tt.PLATE_TOP - tt.RING_TOP:.1f})은 흰 테 위에 "
+            f"얹혀요. 밑면의 턱(반지름 {tt.SPIGOT_R:g})이 테 구멍에 들어 가운데를 잡고, 혀 하나가 테의 홈에 들어 "
+            "같이 돌아요. 혀가 하나라 한 방향으로만 얹혀요. 핀을 빼면(위에서 M3 볼트를 돌려 넣어 잡아 뽑아요) 상판을 "
+            "들어내 다른 상판으로 바꿔요. 다른 상판도 같은 턱·혀·핀 구멍만 맞추면 돼요. 상판을 바꿔도 탑 밑 높이는 "
+            f"{tt.PLATE_TOP:.0f} mm 그대로예요.",
+            [k for k in body if k != "tt-상판"] + ["seat-top"],
+            tower=[],
+            tags=[
+                {
+                    "p": _at(lay, 0.0, 0.0, tt.PLATE_TOP + SEAT_LIFT + 8.0),
+                    "t": "젠가 상판 (검정, 들어 올린 모습)",
+                },
+                {"p": _at(lay, -tt.KEY[0], 0.0, tt.RING_TOP + 4.0), "t": "테의 홈 (혀가 드는 곳)"},
+            ],
+            cam=_cam_view((lay.x + 170.0, lay.y - 190.0, 200.0), (lay.x, lay.y, 50.0)),
+        ),
+        scene(
+            "seat-print",
+            "돌림판",
+            "상판 밑면 (뽑는 자세)",
+            "상판을 뒤집어 뽑는 자세로 놓은 모습이에요 (윗면이 판에 닿아요, 받침 없음). 가운데 턱과 혀 하나, 핀 구멍 "
+            "하나, 서보 혼 나사 머리가 드는 가운데 홈이 보여요.",
+            ["seat-top-print"],
+            tower=[],
+            tags=[
+                {"p": _at(lay, -tt.KEY[0] - 4.0, PRINT_AT_Y, 10.0), "t": "혀"},
+                {"p": _at(lay, tt.PIN_R, PRINT_AT_Y, 10.0), "t": "핀 구멍"},
+            ],
+            cam=_cam_view(
+                (lay.x + 80.0, lay.y + PRINT_AT_Y - 95.0, 105.0), (lay.x, lay.y + PRINT_AT_Y, 2.0)
+            ),
+        ),
+        scene(
             "stand",
             "카메라 받침",
             "카메라 받침: 클램프 하나로",
@@ -212,7 +259,7 @@ def scenes(lay: st.Layout, cs: dict[str, st.Cam], t: jg.Tower) -> list[dict]:
             f"받침(흰색)을 옮겨 M3 × {tt.PAN_BOLT:.0f} 하나로 달아요: 좌우로 돌려 맞추고 조여요. 카메라 2의 판은 "
             "HBVCAM 기판을 잰 뒤에 그려서, 여기에는 셀 카메라의 것을 자리만 보이게 두었어요. 버팀대와 팔은 두 카메라 "
             "화면 밖이에요 (셈).",
-            [*stand, "tt-받침", "tt-판"],
+            [*stand, "tt-받침", "tt-테", "tt-상판"],
             tower=[],
             tags=[
                 {"p": _stand_at(lay, tt.FOOT[0], 0.0, 8.0), "t": "발 (책상 위)"},

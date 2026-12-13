@@ -1,0 +1,30 @@
+{
+ "name": "turntable-black-1",
+ "made": "2026-12-13T16:27:49",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-black-75d8bb.3mf",
+   "image": "01-black-75d8bb.png",
+   "color": "black",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 21,
+   "grams": 10.2,
+   "parts": [
+    {
+     "file": "turntable_top.stl",
+     "label": "젠가 상판",
+     "module": "turntable",
+     "count": 1,
+     "sha": "dec95878a142",
+     "height_mm": 4.4,
+     "base_mm2": 3804,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

@@ -7,11 +7,20 @@ import math
 
 import numpy as np
 import pytest
+from build123d import Pos, Rot
 
 from horibot_design.parts import cell_camera as cc
 from horibot_design.parts import gripper as gp
 from horibot_design.parts import turntable as tt
-from horibot_design.printcheck import LAYER, air_walls, mid_layer_levels, overhangs, wall_settings
+from horibot_design.parts.shapes import solid
+from horibot_design.printcheck import (
+    LAYER,
+    air_walls,
+    mid_layer_levels,
+    overhangs,
+    printed_mass_g,
+    wall_settings,
+)
 from horibot_design.studies import jenga as jg
 from horibot_design.studies import turntable as st
 
@@ -25,7 +34,8 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
     assert set(made) == set(tt.LABELS)
     for name, (shape, up, color, preset, count) in made.items():
         assert shape.is_valid and len(shape.solids()) == 1, name
-        assert color == "black" and count >= 1, name  # 흰 블록과 헷갈리지 않게 검정이다
+        # 검정이 모자라 젠가 상판만 검정이다 (2026-12-13 사용자)
+        assert color == ("black" if name == "turntable_top" else "white") and count >= 1, name
         assert preset == ("standard" if name == "turntable_cam_stand" else "strength"), name
         assert mid_layer_levels(shape, up) == [], name
         found = [a for a in air_walls(shape, up, wall_settings(preset)) if a.blocking]
@@ -35,12 +45,18 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
         assert over.total - over.flat < 50.0, (name, over.total, over.flat)
         size = shape.bounding_box().size
         assert max(size.X, size.Y) < 250.0 and size.Z < 250.0, name
-    # 수평으로 걸치는 면: 받침은 잠금 너트 홈과 플러그 창의 다리, 판은 눈금 홈의 끝, 카메라 받침은 나사 구멍의
+    # 수평으로 걸치는 면: 받침은 잠금 너트 홈과 플러그 창의 다리, 테는 눈금 홈의 끝, 카메라 받침은 나사 구멍의
     # 윗부분이다. 가장 넓은 한 자리가 15 mm²를 넘지 않는다
-    for name in ("turntable_base", "turntable_plate", "turntable_cam_stand"):
+    for name in ("turntable_base", "turntable_ring", "turntable_cam_stand"):
         shape, up, *_ = made[name]
         assert overhangs(shape, up).largest < 15.0, name
-    for name in ("turntable_drum", "turntable_sleeve", "turntable_clip", "turntable_knob"):
+    for name in (
+        "turntable_top",
+        "turntable_drum",
+        "turntable_sleeve",
+        "turntable_clip",
+        "turntable_knob",
+    ):
         shape, up, *_ = made[name]
         assert overhangs(shape, up).total < 1.0, name
     # 카메라 받침은 -y 면을 바닥에 두고 눕혀 뽑는다: 띠(버팀대·팔·발)의 윗면과 날개·가로대 끝이 층 경계다
@@ -61,9 +77,30 @@ def test_assembly_does_not_overlap_and_the_plate_turns_free() -> None:
         gap, a, b = tt.spin_gap(parts)
         # 가장 좁은 곳은 치마의 턱과 누름쇠 사이다 (들리는 높이 0.4의 비탈 쪽 거리)
         assert gap == pytest.approx(0.4 / math.sqrt(2), abs=0.02), (az, a, b)
-        assert a == "판" and b.startswith("누름쇠"), (az, a, b)
+        assert a == "테" and b.startswith("누름쇠"), (az, a, b)
     # 카메라 받침에 단 두 카메라와 클램프 모형이 서로, 받침과 겹치지 않는다
     assert tt.overlaps(tt.stand_assembly(st.cam2_yaw())) == {}
+
+
+@shapes
+def test_top_lifts_off_the_ring_and_sits_one_way() -> None:
+    top, ring = tt.top(), tt.ring()
+    b = top.bounding_box()
+    assert (b.size.X, b.size.Y) == pytest.approx((2 * tt.PLATE_R, 2 * tt.PLATE_R), abs=0.01)
+    assert (b.min.Z, b.max.Z) == pytest.approx((tt.CENTER_UNDER, tt.PLATE_TOP))
+    assert ring.bounding_box().max.Z == pytest.approx(tt.RING_TOP)
+    # 상판은 위로 곧게 들려 빠지고, 테 위에 얹힌 자리에서는 테와 겹치지 않는다
+    assert solid(top & ring).volume < 0.01
+    lifted = top.moved(Pos(0.0, 0.0, 3.0))
+    assert lifted.distance_to(ring) > 0.0
+    # 혀가 한 방향으로만 들어간다: 반 바퀴 돌려 얹으면 혀가 테에 걸린다
+    turned = solid(Rot(0, 0, 180) * top)
+    assert solid(turned & ring).volume > 1.0
+    # 핀 구멍이 상판을 뚫는다 (M3 볼트를 위에서 돌려 넣어 핀을 뺀다)
+    assert not top.is_inside((tt.PIN_R, 0.0, tt.PLATE_TOP - 0.1))
+    assert not top.is_inside((tt.PIN_R, 0.0, tt.CENTER_UNDER + 0.1))
+    # 검정이 모자라 상판 하나를 가볍게 둔다 (뽑는 무게 어림)
+    assert printed_mass_g(top, tt.DOWN, "strength") < 15.0
 
 
 def test_plate_leaves_the_low_layers_to_the_gripper() -> None:
@@ -106,26 +143,52 @@ def test_clearances_and_bolts() -> None:
         "굴림대 볼트 머리와 치마 사이",
         "통 원판과 굴림대 기둥 사이",
         "통 원판과 굴림대 사이 (반지름)",
-        "통과 판 가운데 밑면 사이",
+        "통과 상판 턱 밑면 사이",
+        "통과 테 밑면 사이",
         "치마 밑과 받침 귀 사이",
         "핀 밑과 굴림대 기둥 사이 (구멍이 0.15 크게 뽑혔을 때)",
-        "핀 윗면이 판 윗면보다 낮은 깊이 (구멍이 0.15 작게 뽑혔을 때)",
+        "핀 윗면이 상판 윗면보다 낮은 깊이 (구멍이 0.15 작게 뽑혔을 때)",
     ):
         assert c[name] >= 0.6 - 1e-9, (name, c[name])
     assert c["굴림대와 서보 먼 끝 모서리 사이 (접선 쪽)"] > 2.0
     assert c["굴림대 볼트가 기둥에 물린 길이"] > 6.0 and c["누름쇠 볼트가 기둥에 물린 길이"] > 5.0
-    assert c["판 가운데의 남은 살"] >= 2.0 and c["굴림대 홈 위의 남은 살"] >= 3.0
+    # 굴림대 홈 위는 테 살 1.4 위에 상판 1.6이 얹혀, 나누기 전 판의 3.0과 같다
+    assert c["상판 가운데의 남은 살"] >= 2.0 and c["굴림대 홈 위의 테 살"] >= 1.4 - 1e-9
+    assert c["굴림대 홈 위의 테 살"] + c["상판 두께"] == pytest.approx(3.0)
     assert c["M2 머리(높이 2.0) 위의 빈자리"] > 0.5
-    assert c["핀이 판에 든 길이"] > 2.5 and c["핀이 통에 든 길이"] > 2.0
+    assert c["핀이 상판에 든 길이"] > 2.5 and c["핀이 통에 든 길이"] > 2.0
+    # 상판 자리: 턱이 테에 2.4 들고, 턱·혀와 테 사이는 0.2다. 핀 구멍 둘레와 통의 구멍 사이 벽은 1.2 mm를 넘는다
+    assert c["상판 턱이 테 구멍에 든 길이"] >= 2.4 - 1e-9
+    assert c["상판 턱과 테 구멍 사이 (반지름)"] == pytest.approx(0.2)
+    assert c["혀와 테 홈 사이 (옆과 끝)"] == pytest.approx(0.2)
+    for name in (
+        "테 홈 끝과 굴림대 홈 사이 (테 살)",
+        "핀 구멍과 상판 턱 가장자리 사이",
+        "핀 구멍과 M2 머리 자리 사이",
+        "통의 핀 구멍 사이 벽",
+        "통의 핀 구멍과 허브 사이 (반지름)",
+    ):
+        assert c[name] > 1.2, (name, c[name])
     assert c["잠갔을 때 손잡이와 잠금 기둥 사이"] > 2.0
     # 로봇 쪽으로는 받침이 판 반지름 밖으로 나오지 않는다
     assert c["로봇 쪽(-y)으로 가장 멀리 나온 받침 (판 반지름 35)"] < tt.PLATE_R
-    # 높이의 쌓임: 서보 선 자리 7 + 서보와 혼 26 + 통 4 + 틈 0.6 + 판 가운데 4.4 = 42
+    # 높이의 쌓임: 서보 선 자리 7 + 서보와 혼 26 + 통 4 + 틈 0.6 + 상판 4.4(턱 2.8과 판 1.6) = 42
     assert tt.SERVO_SEAT + tt.X330_HORN_TOP + 4.0 + 0.6 + 4.4 == pytest.approx(tt.PLATE_TOP)
+    assert tt.PLATE_TOP - tt.CENTER_UNDER == pytest.approx(4.4)
     # 테이퍼가 스스로 버틴다 (반각의 탄젠트 0.125가 PLA끼리의 마찰보다 작다)
     assert tt.PIN_TAPER / 2 < 0.2
-    # 층 경계에 오는 높이들 (돌림판 부품은 z가 뽑는 쪽이다)
-    for value in (tt.PLATE_T, tt.TRACK_DEPTH, tt.NECK_T):
+    # 층 경계에 오는 높이들 (돌림판 부품은 z가 뽑는 쪽이다. 상판과 테는 윗면을 바닥에 두고 뽑는다)
+    for value in (
+        tt.PLATE_T,
+        tt.TRACK_DEPTH,
+        tt.NECK_T,
+        tt.PLATE_TOP - tt.RING_TOP,
+        tt.PLATE_TOP - tt.HEAD_POCKET[1],
+        tt.PLATE_TOP - tt.CENTER_UNDER,
+        tt.RING_TOP - tt.TRACK_Z,
+        tt.RING_TOP - tt.PLATE_UNDER,
+        tt.RING_TOP - tt.TICK_TOP,
+    ):
         assert value / LAYER == pytest.approx(round(value / LAYER), abs=1e-6), value
     # 카메라 받침: 렌즈가 담을 높이의 가운데에 오고, 좌우 볼트가 팔에 다 물리며, 클램프(가정 치수)가 날개를 문다
     assert c["카메라 받침: 렌즈 높이"] == pytest.approx(st._mid())
@@ -280,10 +343,13 @@ def test_blocks_come_out_by_turning_the_plate() -> None:
 def test_page_parts_are_in_robot_base_coordinates() -> None:
     lay = st.Layout()
     parts = {name: shape for name, shape, _printed in st.placed()}
-    plate = parts["판"].bounding_box()
-    assert plate.center().X == pytest.approx(lay.x, abs=1.2)  # 눈금 홈과 핀 구멍만큼만 치우친다
-    assert plate.center().Y == pytest.approx(lay.y, abs=1.2)
+    plate = parts["상판"].bounding_box()
+    assert plate.center().X == pytest.approx(lay.x, abs=0.01)
+    assert plate.center().Y == pytest.approx(lay.y, abs=0.01)
     assert plate.max.Z == pytest.approx(tt.PLATE_TOP)
+    ring = parts["테"].bounding_box()
+    assert ring.center().X == pytest.approx(lay.x, abs=1.2)  # 눈금 홈만큼만 치우친다
+    assert ring.max.Z == pytest.approx(tt.RING_TOP)
     # 카메라 받침의 걸이가 책상 뒤 가장자리(베이스 좌표 x -60) 뒷면에 걸리고, 발이 책상 위에 얹힌다
     stand = parts["카메라 받침"].bounding_box()
     assert stand.min.Z == pytest.approx(-tt.HOOK[1])

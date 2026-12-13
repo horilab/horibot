@@ -1,12 +1,24 @@
-"""젠가 돌림판 한 벌 (jenga 갈래 rnd/006-turntable): 탑을 얹어 돌리는 판과 그 받침(서보 XL330-M288), 책상 뒤 가장자리에
-클램프 하나로 무는 고정 카메라 받침. 책상 위 배치와 카메라 셈은 studies/turntable.py가 본다.
+"""젠가 돌림판 한 벌 (jenga 갈래 rnd/006-turntable): 탑을 얹어 돌리는 판(테와 바꿔 끼우는 상판)과 그 받침(서보
+XL330-M288), 책상 뒤 가장자리에 클램프 하나로 무는 고정 카메라 받침, 따로 놓는 OpenRB-150 케이스. 책상 위 배치와
+카메라 셈은 studies/turntable.py가 본다.
+
+색: 젠가 상판만 검정이고 나머지는 흰색이다 (2026-12-13 사용자: 검정 필라멘트가 모자라 "위에 받침?만 검정").
+구멍과 홈은 그 부품 색의 시험편 값을 쓴다.
 
 좌표(mm)는 돌림판 좌표다: 원점은 판의 축이 책상 면과 만나는 점, x는 로봇 베이스 좌표의 x(앞, 사람 쪽), y는 왼쪽, z는 위다.
-로봇은 -y 면에서 일한다(밀기, 180° 돌린 뒤 나온 끝 물기). 카메라 받침은 받침 좌표로 그린다: 원점은 책상 뒤 가장자리의
-윗모서리, x는 책상 안쪽(돌림판 쪽), y와 z는 돌림판 좌표와 같은 쪽이다.
+로봇은 -y 면에서 일한다(밀기, 180° 돌린 뒤 나온 끝 물기). 카메라 받침과 케이스는 받침 좌표로 그린다: 원점은 책상 뒤
+가장자리의 윗모서리, x는 책상 안쪽(돌림판 쪽), y와 z는 돌림판 좌표와 같은 쪽이다.
 
 정한 것과 까닭
-- 판은 지름 70 mm 둥근 판이다 (탑 75 × 75보다 작다). 그리퍼가 나온 끝을 옆에서 물 때 랙 집이 탑 면에서 5.7 mm 떨어져
+- 판은 둘이다: 굴림대 위에서 도는 테와 그 위에 얹는 상판 (2026-12-13 사용자: "미래를 대비해서 위에 받침을 교체 가능하게").
+  테는 누름쇠가 잡아 늘 그 자리에 있다. 상판은 가운데 턱이 테의 구멍에 들어 가운데가 맞고, 혀 하나가 테의 홈에 들어 같이
+  돈다. 핀을 빼면 상판을 들어내 바꾼다 (핀은 M3 볼트를 손으로 돌려 넣어 잡아 뺀다). 다른 상판도 같은 자리(`_seat`:
+  턱 반지름 20.3, 높이 2.8, 혀, 반지름 15의 핀 구멍과 가운데 M2 머리 자리)만 맞추면 된다. 젠가 상판은 나누기 전 판과
+  크기와 윗면 높이가 같다: 테 윗면 40.4 위에 1.6 mm라 쌓임 높이 42를 그대로 둔다. 그 대신 굴림대 홈 위의 테 살이
+  1.4 mm다 (그 위에 상판 1.6이 얹힌다. 굴림대 하나에 탑 무게의 4분의 1, 약 2 N).
+  - 상판이 기우는 팔은 테 윗면의 바깥 끝(반지름 35)까지라 나누기 전 판 위의 탑과 같다. 상판은 테에 얹혀 있기만 해서,
+    탑이 넘어갈 만큼 기울지 않으면 들리지 않는다.
+- 젠가 상판은 지름 70 mm 둥근 판이다 (탑 75 × 75보다 작다). 그리퍼가 나온 끝을 옆에서 물 때 랙 집이 탑 면에서 5.7 mm 떨어져
   위아래로 45.9 mm씩 선다. 판이 탑 면 밖으로 나오면 그 몸통이 판에 걸려 아래 세 층을 못 문다 (책상 위와 같다). 판이 탑 면
   안쪽에 있으면 몸통이 판 옆으로 내려간다. 둥글어서 사람이 탑을 아무 각도로 놓아도 같다.
   - 놓는 틀림: 탑이 가운데에서 e만큼 벗어나면 판이 탑 면 밖으로 35 + e - 37.5 나온다. 몸통과 3 mm를 남기려면 e ≤ 5.2 mm다
@@ -19,11 +31,12 @@
     밀기는 옆 블록 3층부터, 가운데 블록 4층부터다 (더 낮은 층은 팔이 그 높이로 눕지 못한다. 판과 상관없다). 판을 돌려
     빼는 블록은 1 ~ 12층 36개 가운데 29개다 (책상 위에서는 4 ~ 12층 26개).
 - 로봇 면(-y) 쪽에는 판 둘레(반지름 35) 밖에 아무것도 없다. 받침의 귀(누름쇠 셋, 잠금)는 +x, +y, -x 쪽에만 있고 판 윗면보다 낮다.
-- 무게는 625ZZ 굴림대 넷이 받는다 (축은 M3 × 12와 출력한 통, 반지름 27 mm). 판 밑면의 둥근 홈이 굴림대 폭을 물어 판의
+- 무게는 625ZZ 굴림대 넷이 받는다 (축은 M3 × 12와 출력한 통, 반지름 27 mm). 테 밑면의 둥근 홈이 굴림대 폭을 물어 판의
   가운데를 잡는다 (옆 틈 0.2 mm). 굴림대가 판 안쪽에 있어 판이 기우는 팔이 19 mm로 짧다 (책상 위의 탑은 37.5 mm).
-  그래서 판 아래 테두리의 턱 위에 누름쇠 셋을 얹어, 판이 0.4 mm 넘게 들리지 못하게 한다.
-- 서보는 판 밑 가운데에 세운다. 혼에 통(drum)을 M2 넷으로 달고, 통과 판을 테이퍼 핀 하나로 잇는다. 핀을 빼면 판이 손으로
-  돌고 통은 서보와 함께 가만있다. 핀 구멍은 판에 하나(탑 밑, 반지름 19 mm), 통에 30°마다 열둘이다. 핀은 탑이 없을 때 바꾼다.
+  그래서 테 아래 테두리의 턱 위에 누름쇠 셋을 얹어, 판이 0.4 mm 넘게 들리지 못하게 한다.
+- 서보는 판 밑 가운데에 세운다. 혼에 통(drum)을 M2 넷으로 달고, 통과 상판을 테이퍼 핀 하나로 잇는다. 핀을 빼면 판이 손으로
+  돌고 통은 서보와 함께 가만있다. 핀 구멍은 상판 턱에 하나(탑 밑, 반지름 15 mm: 턱 안에 들게 19에서 옮겼다), 통에 30°마다
+  열둘이다. 핀은 탑이 없을 때 바꾼다.
 - 잠금: +x·+y 쪽 기둥의 M3 × 20에 손잡이를 씌워 판 치마를 옆에서 민다 (너트 홈).
 - 받침은 책상에 물지 않고 놓는다 (2026-12-13: 사용자가 3D를 보고 돌림판과 카메라 받침을 나누기로 했고, 물지 않는 것은
   셈으로 정했다. jenga 갈래 006 spec.md). 로봇이 닿기 전에 탑과 같이 판 자리를 잰다. 받침은 탑 무게까지 얹어 판 위 탑보다
@@ -34,6 +47,9 @@
   카메라 1(셀 카메라)을 탑 바로 뒤에, 팔의 가로대에 카메라 2(HBVCAM)를 왼쪽 70 mm에 단다. 카메라는 셀 카메라의 U자
   받침(cell_camera.yoke)을 옮겨 M3 × 16 하나로 단다 (좌우로 돌려 맞추고 조인다). 버팀대와 팔은 두 카메라의 시야 뿔 밖에
   있다 (studies/turntable.py가 본다).
+- OpenRB-150은 따로 놓는 상자에 둔다 (2026-12-13 사용자: "같이 못두면 케이스라도 만들어주던가", 클램프에 다는 것은
+  "필요없어 내가 그냥 상황봐서 두고싶은데 둘테니까"). 돌림판에 넣으면 받침이 다시 커진다 (오전 설계의 띠·뒤 판·OpenRB
+  칸·뚜껑이 약 93 g).
 
     uv run python -m horibot_design.parts.turntable
 """
@@ -61,6 +77,7 @@ from horibot_design.parts.shapes import (
     teardrop,
 )
 from horibot_design.printcheck import (
+    LAYER,
     air_wall_lines,
     mid_layer_levels,
     overhangs,
@@ -80,9 +97,19 @@ ROBOT_MARGIN = 3.0  # 팔과 둘레 사이에 남길 틈 (컨트롤러의 부딪
 
 # ---- 판 ----
 PLATE_R = 35.0
-PLATE_TOP = 42.0  # 판 윗면 (책상에서). 탑 밑 높이로 응용에 넘기는 값이다
+PLATE_TOP = 42.0  # 판(젠가 상판) 윗면 (책상에서). 탑 밑 높이로 응용에 넘기는 값이다
 PLATE_T = 4.0
 PLATE_UNDER = PLATE_TOP - PLATE_T
+# 상판이 앉는 자리 (테와 상판이 만나는 곳. 바꿔 끼우는 상판은 모두 이것을 맞춘다)
+RING_TOP = 40.4  # 테 윗면 = 상판 밑면. 젠가 상판은 그 위 1.6 mm다
+RING_IN = 20.5  # 테 가운데 구멍의 반지름
+SPIGOT_R = 20.3  # 상판 턱의 반지름 (테 구멍과 옆 틈 0.2)
+KEY = (
+    22.0,
+    2.0,
+    180.0,
+)  # 상판 턱의 혀: 바깥 반지름, 반폭, 방위각 (핀 구멍 반대쪽. 테의 홈은 0.2씩 크다)
+KEY_SLACK = 0.2
 TRACK_DEPTH = 1.0  # 굴림대가 드는 홈의 깊이
 TRACK_Z = PLATE_UNDER + TRACK_DEPTH  # 굴림대 꼭대기 39.0
 SKIRT_T = 1.6
@@ -94,7 +121,7 @@ BEAD_TOP = BEAD_FLAT_TOP + (
     BEAD_R - PLATE_R
 )  # 45° 비탈의 꼭대기 7.4 (뒤집어 뽑을 때 받침 없이 선다)
 TICK = (1.0, 0.4)  # 눈금 홈의 폭과 깊이 (15°마다, 홈만 펜으로 칠한다)
-TICK_TOP = PLATE_TOP - 1.6
+TICK_TOP = RING_TOP - 0.4  # 눈금은 테에 있다 (윗모서리를 남긴다)
 TICK_Z = {
     0: 20.0,
     90: 27.0,
@@ -147,17 +174,16 @@ DISC_Z0 = DRUM_TOP - 2.4  # 34.6 (굴림대 기둥 꼭대기 33.4 위)
 CENTER_HOLE = 6.4  # 혼 가운데 나사 위
 M2_FREE = 2.0 + 0.3 + j.HOLE_SLACK  # 확인 필요: M2 시험편이 없다 (cell_camera와 같은 값)
 HORN_SCREW = 8.0  # M2 × 8: 통 4.0 + 혼 4.0 (확인 필요: 혼 구멍 깊이, 가진 M2 볼트가 혼의 1.6 mm 구멍에 물리는지)
-CENTER_UNDER = PLATE_UNDER - 0.4  # 판 가운데 밑면 37.6 (통과 0.6 띄운다)
-BOSS_R = DISC_R
-HEAD_POCKET = (9.5, PLATE_TOP - 2.0)  # 판 밑면의 M2 머리 자리: 반지름, 천장
-PIN_R = 19.0  # 핀이 놓인 반지름
+CENTER_UNDER = PLATE_UNDER - 0.4  # 상판 턱 밑면 37.6 (통과 0.6 띄운다)
+HEAD_POCKET = (9.5, PLATE_TOP - 2.0)  # 상판 턱 밑면의 M2 머리 자리: 반지름, 천장
+PIN_R = 15.0  # 핀이 놓인 반지름 (상판 턱 안에 든다)
 PIN_COUNT = 12
 PIN_D0 = 5.5  # 핀 지름 (통 밑면 높이에서)
 PIN_TAPER = 0.25  # 높이 1 mm에 지름이 느는 양 (1 : 4, 반각 7.1°)
 PIN_TOP = (
     PLATE_TOP - 1.6
-)  # 핀 윗면 (판 윗면보다 1.6 낮다: 구멍이 0.15 작게 뽑혀도 판 위로 나오지 않는다)
-PIN_SLACK = 0.15  # 구멍 지름에 더하는 값 (확인 필요: 검정 세로 구멍이 줄어드는 양만큼)
+)  # 핀 윗면 = 테 윗면 (상판 윗면보다 1.6 낮다: 구멍이 0.15 작게 뽑혀도 상판 위로 나오지 않는다)
+PIN_SLACK = 0.15  # 구멍 지름에 더하는 값 (확인 필요: 세로 구멍이 줄어드는 양만큼)
 
 # ---- 받침 ----
 FLOOR_T = 1.2
@@ -210,13 +236,46 @@ CLAMP_AT = (20.0, 27.0)  # 클램프 패드 가운데 (x, y)
 CLAMP_OPEN, CLAMP_REACH, CLAMP_JAW_W = 60.0, 50.0, 30.0
 DESK_T = 40.0
 
+# ---- OpenRB-150 케이스 (케이스 좌표: 보드 가운데가 원점, 긴 쪽이 x이고 USB-C 쪽 끝이 -x, 바닥 밑면이 z 0) ----
+# 보드 값은 ROBOTIS OMX 조립 STEP의 보드 모형에서 읽었다 (오전 설계의 OpenRB 통과 같다)
+ORB = (25.0, 66.0, 1.6)  # 보드 폭, 길이, 두께
+ORB_HOLES = (20.5, 61.5)  # 나사 구멍 넷의 간격 (지름 2.5)
+ORB_STANDOFF = (
+    3.0  # 보드 밑면을 바닥에서 띄운 높이 (OMX는 2 mm. 확인 필요: 보드 밑으로 나온 핀 길이)
+)
+ORB_TALL = 10.2  # 보드 밑면에서 가장 높은 부품(MKR 소켓)까지
+ORB_OVER = 0.9  # 전원 단자가 +x 끝 밖으로 나온 길이
+ORB_USB = (9.0, 4.3)  # USB-C 단자의 폭, 높이 (보드 윗면 위)
+ORB_DXL = (13.75, 7.5)  # 옆(+y)으로 꽂는 다이나믹셀 단자: 보드 가운데에서 USB 쪽으로, 플러그 폭
+ORB_SCREW = 6.0  # M2 × 6
+M2_TAP = 1.7  # 확인 필요: M2를 조여 넣는 구멍 (parts/base.py와 같은 임시 값)
+CASE_FLOOR = 3.0  # 바닥 두께 (M2 구멍이 바닥 밑으로 뚫리지 않게)
+CASE_WALL = 2.0
+CASE_GAP = 0.5  # 보드 둘레의 틈
+LID_T = 2.0
+LID_SIDE = 1.5  # 뚜껑이 옆벽의 홈으로 들어간 길이 (한쪽)
+LID_SLACK = 0.2
+LID_RUN = 1.9  # 뚜껑 옆 비탈이 안으로 들어간 길이 (높이 2.0에 1.9: 45°보다 서 있다)
+LID_GRIP = (3.0, 1.2)  # 뚜껑을 밀어 빼는 턱: x 폭, 높이 (USB 쪽 끝 바깥면)
+ORB_BOARD_Z = CASE_FLOOR + ORB_STANDOFF  # 보드 밑면 6.0
+LID_Z = math.ceil((ORB_BOARD_Z + ORB_TALL + 0.6) / LAYER - 1e-6) * LAYER  # 뚜껑 밑면 16.8
+CASE_TOP = LID_Z + LID_T + 0.4  # 19.2: 책상 밑으로 내려온 길이
+CASE_X = (
+    -ORB[1] / 2 - CASE_GAP,
+    ORB[1] / 2 + ORB_OVER + CASE_GAP,
+)  # 안쪽 x 범위 (USB 쪽, 전원 단자 쪽)
+CASE_HW = ORB[0] / 2 + CASE_GAP  # 안쪽 반폭
+CASE_OUT_HW = CASE_HW + LID_SIDE + LID_SLACK + 1.8  # 바깥 반폭
+
 PROVISIONAL = (
     "XL330 치수와 혼 구멍 (OMX STEP 모형 값, 실물 사진으로 맞춘다)",
     "XL330 뒷면에 꽂은 플러그가 나오는 길이 (자리 7 mm)",
     "가진 M2 볼트가 혼의 1.6 mm 구멍에 물리는지, 혼 구멍 깊이",
     "플라스틱 클램프: 다 벌린 틈, 위 턱이 들어가는 깊이와 폭, 패드 지름 (카메라 받침의 날개 36 × 43을 문다)",
     "M3 × 12 일곱 개(굴림대 넷, 그 밖 예비), M3 × 20 하나, M3 × 16 둘, M2 × 8 넷이 남아 있는지",
-    "굴림대 통(지름 5.0)과 테이퍼 핀 구멍(+0.15)의 맞춤: 검정 PLA 시험편 값이 없다",
+    "굴림대 통(지름 5.0)과 테이퍼 핀 구멍(+0.15)의 맞춤: 시험편 값이 없다 (통·핀·통 원판은 흰색, 상판의 핀 구멍은 검정)",
+    "상판 턱(검정, 반지름 20.3)과 테 구멍(흰색, 20.5), 혀와 홈의 틈 0.2: 40 mm 넘는 구멍의 시험편 값이 없다",
+    "잠금 너트 홈: 흰색의 선 너트 홈 시험편 값이 없어 검정 값(5.8 × 2.8)을 쓴다",
     "셀 카메라의 렌즈 길이 (렌즈 끝이 좌우 축에서 42.4 mm 앞이라 본 값, cell_camera의 가정)",
     "HBVCAM 기판의 크기와 나사 구멍 간격 (카메라 2의 판과 U자 받침은 잰 뒤에 그린다)",
     "책상 뒤 가장자리와 벽 사이 (어림 10 ~ 15 cm): 카메라 받침의 팔이 가장자리 밖으로 84 mm 나간다",
@@ -224,7 +283,8 @@ PROVISIONAL = (
 
 LABELS = {
     "turntable_base": "돌림판 받침",
-    "turntable_plate": "돌림판 판",
+    "turntable_top": "젠가 상판",
+    "turntable_ring": "돌림판 테",
     "turntable_drum": "돌림판 통 (서보 혼)",
     "turntable_pin": "돌림판 테이퍼 핀",
     "turntable_plug": "돌림판 핀 구멍 마개",
@@ -268,29 +328,53 @@ def _pin_hole(x: float, y: float, z0: float, z1: float) -> Compound:
 
 
 # ------------------------------------------------------------------------------------------------
-# 도는 것: 판, 통, 핀
+# 도는 것: 상판, 테, 통, 핀
+
+
+def _seat() -> tuple[Compound, Compound]:
+    """바꿔 끼우는 상판이 모두 맞추는 자리 (핀 구멍이 방위각 0°): 더할 것(턱과 혀)과 뺄 것(M2 머리 자리와 핀 구멍).
+    턱은 테 구멍에 들어 가운데를 잡고, 혀는 테의 홈에 들어 테와 같이 돈다. 턱 밑면은 통 윗면에서 0.6 뜬다."""
+    r_key, hw, az = KEY
+    add = cyl_z(SPIGOT_R, CENTER_UNDER, RING_TOP + 0.01)
+    add += _turn(box(SPIGOT_R - 0.5, r_key, -hw, hw, CENTER_UNDER, RING_TOP + 0.01), az)
+    cut = cyl_z(HEAD_POCKET[0], CENTER_UNDER - 0.01, HEAD_POCKET[1])
+    cut += _pin_hole(PIN_R, 0.0, CENTER_UNDER, PLATE_TOP)
+    return solid(add), solid(cut)
 
 
 @functools.cache
-def plate() -> Compound:
-    """판 (핀 구멍이 방위각 0°). 윗면을 바닥에 두고 뒤집어 뽑는다: 치마와 턱이 위로 서고 걸치는 면이 없다."""
-    p = cyl_z(PLATE_R, PLATE_UNDER, PLATE_TOP)
-    p += cyl_z(BOSS_R, CENTER_UNDER, PLATE_UNDER + 0.01)
-    p += _ring(SKIRT_RI, PLATE_R, SKIRT_BOTTOM, PLATE_UNDER + 0.01)
+def top() -> Compound:
+    """젠가 상판 (핀 구멍이 방위각 0°): 지름 70, 두께 1.6의 판과 밑면의 자리. 윗면을 바닥에 두고 뒤집어 뽑는다:
+    턱과 혀가 위로 서고 걸치는 면이 없다."""
+    add, cut = _seat()
+    t = cyl_z(PLATE_R, RING_TOP, PLATE_TOP) + add
+    return _check(solid(t - cut), "상판")
+
+
+@functools.cache
+def ring() -> Compound:
+    """테 (상판의 핀 구멍 방위각이 0°인 자리): 굴림대 위에서 돌고 상판을 받친다. 밑면의 둥근 홈이 굴림대를 물고, 치마
+    아래 테두리의 턱 위에 누름쇠가 온다. 윗면을 바닥에 두고 뒤집어 뽑는다: 치마와 턱이 위로 서고 걸치는 면이 없다."""
+    r = cyl_z(PLATE_R, PLATE_UNDER, RING_TOP)
+    r += _ring(SKIRT_RI, PLATE_R, SKIRT_BOTTOM, PLATE_UNDER + 0.01)
     bead = cyl_z(BEAD_R, SKIRT_BOTTOM, BEAD_FLAT_TOP) + _cone(
         BEAD_R, PLATE_R, BEAD_FLAT_TOP - 0.01, BEAD_TOP
     )
-    p += solid(bead - cyl_z(SKIRT_RI, SKIRT_BOTTOM - 1.0, BEAD_TOP + 1.0))
+    r += solid(bead - cyl_z(SKIRT_RI, SKIRT_BOTTOM - 1.0, BEAD_TOP + 1.0))
     half = BRG_W / 2 + TRACK_SIDE
-    p -= _ring(ROLLER_R - half, ROLLER_R + half, PLATE_UNDER - 0.01, TRACK_Z)
-    p -= cyl_z(HEAD_POCKET[0], CENTER_UNDER - 0.01, HEAD_POCKET[1])
-    p -= _pin_hole(PIN_R, 0.0, CENTER_UNDER, PLATE_TOP)
+    r -= _ring(ROLLER_R - half, ROLLER_R + half, PLATE_UNDER - 0.01, TRACK_Z)
+    r -= cyl_z(RING_IN, PLATE_UNDER - 1.0, RING_TOP + 1.0)
+    r_key, hw, az = KEY
+    s = KEY_SLACK
+    r -= _turn(
+        box(RING_IN - 1.0, r_key + s, -(hw + s), hw + s, PLATE_UNDER - 1.0, RING_TOP + 1.0), az
+    )
     w, d = TICK
     for k in range(24):
         az = 15 * k
         z0 = TICK_Z.get(az, TICK_Z_SHORT)
-        p -= _turn(box(PLATE_R - d, PLATE_R + 1.0, -w / 2, w / 2, z0, TICK_TOP), az)
-    return _check(solid(p), "판")
+        r -= _turn(box(PLATE_R - d, PLATE_R + 1.0, -w / 2, w / 2, z0, TICK_TOP), az)
+    return _check(solid(r), "테")
 
 
 @functools.cache
@@ -323,7 +407,7 @@ def pin() -> Compound:
 
 @functools.cache
 def plug() -> Compound:
-    """핀 구멍 마개: 손으로 돌릴 때(핀을 뺐을 때) 판의 구멍만 메운다. 통에 닿지 않는다."""
+    """핀 구멍 마개: 손으로 돌릴 때(핀을 뺐을 때) 상판의 구멍만 메운다. 통에 닿지 않는다."""
     return _check(_taper(CENTER_UNDER + 0.2, PIN_TOP), "마개")
 
 
@@ -371,9 +455,10 @@ def base() -> Compound:
         (LOCK_POST[0] - 1.0, 0.0, LOCK_Z),
         (1.0, 0.0, 0.0),
         LOCK_POST[1] - LOCK_POST[0] + 2.0,
-        j.K_M3_FREE_H,
+        j.M3_FREE_H,
         (0.0, 0.0, 1.0),
     )
+    # 흰색의 선 너트 홈 시험편 값이 없어 검정 값을 쓴다 (PROVISIONAL)
     lock += nut_trap(
         (LOCK_NUT_R, 0.0, LOCK_Z), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), LOCK_HW + 1.0, *j.K_NUT_SLOT
     )
@@ -390,13 +475,13 @@ def sleeve() -> Compound:
     """굴림대 통 (부품 좌표: 축이 z, 턱이 밑). 625ZZ의 5 mm 구멍에 끼워 M3 볼트로 기둥에 조인다."""
     d, t = SLEEVE_FLANGE
     s = cyl_z(d / 2, 0.0, t) + cyl_z(SLEEVE_OD / 2, 0.0, t + BRG_W)
-    return _check(solid(s - cyl_z(j.K_M3_FREE / 2, -1.0, t + BRG_W + 1.0)), "굴림대 통")
+    return _check(solid(s - cyl_z(j.M3_FREE / 2, -1.0, t + BRG_W + 1.0)), "굴림대 통")
 
 
 def clip(az: float = 0.0) -> Compound:
     """누름쇠: 기둥 위에 M3 × 8로 얹어, 안쪽 끝이 판 치마의 턱 위에 온다."""
     c = box(CLIP_IN, CLIP_POST[1] - 0.4, -CLIP_HW, CLIP_HW, CLIP_Z, CLIP_Z + CLIP_T)
-    c -= cyl_z(j.K_M3_FREE / 2, CLIP_Z - 1.0, CLIP_Z + CLIP_T + 1.0, CLIP_BOLT_R, 0.0)
+    c -= cyl_z(j.M3_FREE / 2, CLIP_Z - 1.0, CLIP_Z + CLIP_T + 1.0, CLIP_BOLT_R, 0.0)
     return _check(_turn(solid(c), az), "누름쇠")
 
 
@@ -408,7 +493,7 @@ def knob() -> Compound:
     for n in range(8):
         x, y = j.polar(r + 0.6, 45.0 * n)
         k -= cyl_z(1.6, -1.0, h + 1.0, x, y)
-    k -= cyl_z(j.K_M3_FREE / 2, -1.0, h + 1.0)
+    k -= cyl_z(j.M3_FREE / 2, -1.0, h + 1.0)
     k -= cyl_z(BOLT_HEAD[0] + 0.15, h - BOLT_HEAD[1] - 0.2, h + 1.0)
     return _check(solid(k), "손잡이")
 
@@ -570,7 +655,8 @@ class Placed:
 def assembly(plate_az: float = 0.0) -> list[Placed]:
     """조립한 돌림판 (돌림판 좌표). plate_az는 판이 돈 각 [°]이고, 통은 핀으로 판에 묶여 같이 돈다."""
     spin = [
-        Placed("판", _turn(plate(), plate_az), True, True),
+        Placed("테", _turn(ring(), plate_az), True, True),
+        Placed("상판", _turn(top(), plate_az), True, True),
         Placed("통", _turn(drum(), plate_az - 15.0), True, True),
         Placed("핀", _turn(pin(), plate_az), True, True),
     ]
@@ -624,14 +710,14 @@ def overlaps(parts: list[Placed], tol: float = 0.05) -> dict[tuple[str, str], fl
 
 
 def spin_gap(parts: list[Placed]) -> tuple[float, str, str]:
-    """도는 것과 안 도는 것 사이의 가장 좁은 틈 [mm]과 그 쌍 (굴림대와 판의 홈 바닥은 닿는 자리라 뺀다)."""
+    """도는 것과 안 도는 것 사이의 가장 좁은 틈 [mm]과 그 쌍 (굴림대와 테의 홈 바닥은 닿는 자리라 뺀다)."""
     best = (1e9, "", "")
     for a in parts:
         if not a.spins:
             continue
         for b in parts:
             rests = (
-                a.name == "판" and len(b.name.split()) == 2 and b.name.startswith("굴림대 ")
+                a.name == "테" and len(b.name.split()) == 2 and b.name.startswith("굴림대 ")
             ) or (a.name == "통" and b.name == "서보")
             if b.spins or rests:
                 continue
@@ -695,17 +781,36 @@ def checks() -> dict[str, float]:
         "서보 먼 끝 모서리 반지름": corner,
         "통 원판과 굴림대 기둥 사이": DISC_Z0 - POST_TOP,
         "통 원판과 굴림대 사이 (반지름)": (ROLLER_R - BRG_W / 2) - DISC_R,
-        "통과 판 가운데 밑면 사이": CENTER_UNDER - DRUM_TOP,
+        "통과 상판 턱 밑면 사이": CENTER_UNDER - DRUM_TOP,
+        "통과 테 밑면 사이": PLATE_UNDER - DRUM_TOP,
         "통의 테와 서보 앞면 사이": HORN_TOP - HORN_LIP[1] - (SERVO_SEAT + X330_BODY),
         "M2 머리(높이 2.0) 위의 빈자리": HEAD_POCKET[1] - (DRUM_TOP + 2.0),
-        "판 가운데의 남은 살": PLATE_TOP - HEAD_POCKET[1],
-        "굴림대 홈 위의 남은 살": PLATE_TOP - TRACK_Z,
-        "핀이 판에 든 길이": PIN_TOP - CENTER_UNDER,
+        "상판 가운데의 남은 살": PLATE_TOP - HEAD_POCKET[1],
+        "굴림대 홈 위의 테 살": RING_TOP - TRACK_Z,
+        "상판 두께": PLATE_TOP - RING_TOP,
+        "상판 턱이 테 구멍에 든 길이": RING_TOP - PLATE_UNDER,
+        "상판 턱과 테 구멍 사이 (반지름)": RING_IN - SPIGOT_R,
+        "혀와 테 홈 사이 (옆과 끝)": KEY_SLACK,
+        "테 홈 끝과 굴림대 홈 사이 (테 살)": ROLLER_R
+        - BRG_W / 2
+        - TRACK_SIDE
+        - (KEY[0] + KEY_SLACK),
+        "핀 구멍과 상판 턱 가장자리 사이": SPIGOT_R
+        - (PIN_R + (pin_d(RING_TOP + 0.5) + PIN_SLACK) / 2),
+        "핀 구멍과 M2 머리 자리 사이": PIN_R
+        - (pin_d(HEAD_POCKET[1]) + PIN_SLACK) / 2
+        - HEAD_POCKET[0],
+        "통의 핀 구멍 사이 벽": 2 * PIN_R * math.sin(math.pi / PIN_COUNT)
+        - (pin_d(DRUM_TOP + 0.5) + PIN_SLACK),
+        "통의 핀 구멍과 허브 사이 (반지름)": PIN_R
+        - (pin_d(DRUM_TOP + 0.5) + PIN_SLACK) / 2
+        - HUB_R,
+        "핀이 상판에 든 길이": PIN_TOP - CENTER_UNDER,
         "핀이 통에 든 길이": DRUM_TOP - DISC_Z0,
         "핀 밑과 굴림대 기둥 사이 (구멍이 0.15 크게 뽑혔을 때)": DISC_Z0
         - 0.15 / PIN_TAPER
         - POST_TOP,
-        "핀 윗면이 판 윗면보다 낮은 깊이 (구멍이 0.15 작게 뽑혔을 때)": PLATE_TOP
+        "핀 윗면이 상판 윗면보다 낮은 깊이 (구멍이 0.15 작게 뽑혔을 때)": PLATE_TOP
         - PIN_TOP
         - 0.15 / PIN_TAPER,
         "치마 밑과 받침 귀 사이": SKIRT_BOTTOM - NECK_T,
@@ -737,17 +842,19 @@ SIDE = (0.0, 1.0, 0.0)  # 카메라 받침: -y 면을 바닥에 두고 눕혀 �
 
 
 def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str, int]]:
-    """뽑는 부품: 형상, 뽑을 때 위, 색, 프리셋, 개수. 모두 검정이다 (흰 블록과 헷갈리지 않게)."""
+    """뽑는 부품: 형상, 뽑을 때 위, 색, 프리셋, 개수. 젠가 상판만 검정이다 (흰 블록이 얹히는 면을 블록과 다른
+    색으로 둔다. 검정이 모자라 나머지는 흰색)."""
     return {
-        "turntable_base": (base(), UP, "black", "strength", 1),
-        "turntable_plate": (plate(), DOWN, "black", "strength", 1),
-        "turntable_drum": (drum(), DOWN, "black", "strength", 1),
-        "turntable_pin": (pin(), DOWN, "black", "strength", 1),
-        "turntable_plug": (plug(), DOWN, "black", "strength", 1),
-        "turntable_sleeve": (sleeve(), UP, "black", "strength", 5),  # 넷과 예비 하나
-        "turntable_clip": (clip(), UP, "black", "strength", 3),
-        "turntable_knob": (knob(), UP, "black", "strength", 1),
-        "turntable_cam_stand": (stand(), SIDE, "black", "standard", 1),
+        "turntable_top": (top(), DOWN, "black", "strength", 1),
+        "turntable_ring": (ring(), DOWN, "white", "strength", 1),
+        "turntable_base": (base(), UP, "white", "strength", 1),
+        "turntable_drum": (drum(), DOWN, "white", "strength", 1),
+        "turntable_pin": (pin(), DOWN, "white", "strength", 1),
+        "turntable_plug": (plug(), DOWN, "white", "strength", 1),
+        "turntable_sleeve": (sleeve(), UP, "white", "strength", 5),  # 넷과 예비 하나
+        "turntable_clip": (clip(), UP, "white", "strength", 3),
+        "turntable_knob": (knob(), UP, "white", "strength", 1),
+        "turntable_cam_stand": (stand(), SIDE, "white", "standard", 1),
     }
 
 
