@@ -792,9 +792,17 @@ const DATA = __DATA__;
     requestAnimationFrame(tick);
   }
 
-  const start = Math.max(0, DATA.scenes.findIndex((s) => '#' + s.key === location.hash));
+  // "#장면" 또는 "#장면@단계": 단계를 주면 그 단계에서 멈춘다 (찍기용).
+  const [hashKey, hashStep] = location.hash.slice(1).split('@');
+  const start = Math.max(0, DATA.scenes.findIndex((s) => s.key === decodeURIComponent(hashKey)));
   resize();
   selectScene(start);
+  if (hashStep !== undefined && !Number.isNaN(Number(hashStep))) {
+    playing = false;
+    u = Math.min(cur.steps.length - 1, Math.max(0, Number(hashStep)));
+    applyU();
+    syncPlay();
+  }
   setView(viewMode, true);
   requestAnimationFrame(tick);
   window.addEventListener('hashchange', () => {
