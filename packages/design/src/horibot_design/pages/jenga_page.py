@@ -600,6 +600,16 @@ def arm_data() -> dict:
                 d["sg"] = 1 if p.name.startswith("finger+") else -1
                 fingers.append(d)
     arm["fingers"] = fingers
+    # D405 눈 보기 (페이지의 "D405 눈"): 컬러 눈 자리와 카메라 좌표는 표식 보이기 검사(studies/jenga_tool_view)와 같은
+    # studies/jenga.eyes의 것이다. 넓은 시야(가로)는 두 눈이 늘어선 쪽(J6 축에서 멀어지는 쪽), 좁은 시야(세로)는 카메라
+    # 윗면 쪽이다
+    color, _right, rot = jg._eyes_in_link5()
+    arm["cam"]["eye"] = {
+        "at": [round(float(v) / MM, 2) for v in color],
+        "up": [round(float(v), 4) for v in rot[:, 0]],
+        "right": [round(float(v), 4) for v in rot[:, 1]],
+        "axis": [round(float(v), 4) for v in rot[:, 2]],
+    }
     return arm
 
 

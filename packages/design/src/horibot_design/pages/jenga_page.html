@@ -85,6 +85,8 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; line-height: 1.15; le
 #gl:active { cursor: grabbing; }
 
 .tags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.eye-frame { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border: 2px dashed #2f6bd8; pointer-events: none; }
+.eye-frame span { position: absolute; left: 6px; top: 4px; font-size: 12px; color: #2f6bd8; background: rgba(255, 255, 255, 0.8); padding: 0 4px; border-radius: 3px; }
 .tag { position: absolute; left: 0; top: 0; width: 0; height: 0; }
 .tag .dot { position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--stage); }
 .tag .ln { position: absolute; left: 4px; top: 0; width: 12px; height: 1px; background: var(--ink); opacity: 0.55; }
@@ -179,10 +181,12 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; line-height: 1.15; le
       <div class="stage" id="stage">
         <canvas id="gl" aria-label="책상 위의 로봇팔과 젠가 탑 3D 그림. 끌어서 돌려 볼 수 있어요"></canvas>
         <div class="tags" id="tags" aria-hidden="true"></div>
+        <div class="eye-frame" id="eye-frame" hidden aria-hidden="true"><span>D405 사진 테두리</span></div>
         <div class="seg view-seg" role="group" aria-label="보는 자리" id="view-seg">
           <button type="button" id="view-all" data-view="all" aria-pressed="true">전체</button>
           <button type="button" id="view-near" data-view="near" aria-pressed="false">가까이</button>
           <button type="button" id="view-hand" data-view="hand" aria-pressed="false">손 따라가기</button>
+          <button type="button" id="view-eye" data-view="eye" aria-pressed="false">D405 눈</button>
         </div>
         <div class="titleblock"><span id="title-scene">장면</span><span>단위 mm · <b>젠가 13층</b></span></div>
         <p class="gl-error" id="gl-error" hidden>이 브라우저에서 3D를 그리지 못했어요. 다른 브라우저로 열거나 하드웨어 가속을 켜 보세요.</p>
@@ -612,6 +616,36 @@ const DATA = __DATA__;
   for (const t of A.tags) tag(frameOf(t.l), ...t.p, t.t, t.t.startsWith('J') ? 'j' : '');
   const fov = fovWedge(A.cam);
   frameOf(A.cam.l).add(fov);
+  // D405 눈 (보기 'eye'): 컬러 눈(왼쪽 센서) 자리에서 광축을 따라 본다. 자리와 방향은 표식 보이기 검사와 같은
+  // studies/jenga.eyes의 것이다 (A.cam.eye): 화면 가로가 두 눈이 늘어선 쪽, 세로가 카메라 윗면 쪽, 세로 시야 58°.
+  // three.js 카메라는 −Z를 보고 +Y가 위라서 X = 가로, Y = 윗면 쪽, Z = −광축으로 둔다 (가로 × 윗면 = −광축).
+  // 실제 사진과는 위아래·좌우가 뒤집혀 보일 수 있다.
+  const eye = new THREE.Object3D();
+  {
+    const e = A.cam.eye;
+    const u = new THREE.Vector3(...(e ? e.axis : A.cam.axis)).normalize();
+    const up = e ? new THREE.Vector3(...e.up).normalize() : new THREE.Vector3(...A.cam.wide).normalize();
+    const right = new THREE.Vector3().crossVectors(up, u.clone().negate()).normalize();
+    eye.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, u.clone().negate()));
+    eye.position.set(...(e ? e.at : A.cam.lens));
+  }
+  frameOf(A.cam.l).add(eye);
+  function placeEye() {
+    eye.getWorldPosition(camera.position);
+    eye.getWorldQuaternion(camera.quaternion);
+  }
+  // 눈 보기의 시야: D405 사진(가로 A.cam.fov[0]°, 세로 A.cam.fov[1]°)이 화면에 다 들어오게 세로 시야를 정하고, 사진의
+  // 테두리를 점선으로 보인다. 점선 밖은 실제 사진에 없는 곳이다.
+  const eyeFrame = $('eye-frame');
+  function fitEye() {
+    const w = Math.max(1, stageEl.clientWidth), h = Math.max(1, stageEl.clientHeight);
+    const tw = Math.tan(((A.cam.fov[0] / 2) * Math.PI) / 180), tv = Math.tan(((A.cam.fov[1] / 2) * Math.PI) / 180);
+    const tanV = Math.max(tv, tw / (w / h));
+    camera.fov = (2 * Math.atan(tanV) * 180) / Math.PI;
+    camera.updateProjectionMatrix();
+    eyeFrame.style.width = `${((w * tw) / (tanV * (w / h))).toFixed(1)}px`;
+    eyeFrame.style.height = `${((h * tv) / tanV).toFixed(1)}px`;
+  }
   const carry = new THREE.Object3D();
   flange.add(carry);
   function setQ(q) { links.forEach((g, i) => g.quaternion.setFromAxisAngle(g.userData.axis, q[i])); }
@@ -635,14 +669,16 @@ const DATA = __DATA__;
     if (cur.rel) setMatrix(carry, cur.rel);
     sceneText.textContent = cur.text;
     titleScene.textContent = cur.title;
-    fov.visible = fovToggle.checked && (cur.fov || false || fovToggle.dataset.all === '1');
+    fov.visible = viewMode !== 'eye' && fovToggle.checked && (cur.fov || false || fovToggle.dataset.all === '1');
     stepEl.max = String(Math.max(0, (cur.steps.length - 1) * 100));
     u = 0; hold = 0;
     playing = !reduce && cur.steps.length > 1;
     if (reduce) u = cur.steps.length - 1;
     applyU();
     syncPlay();
-    setView(viewMode === 'hand' ? 'hand' : cur.view === 'all' ? 'all' : 'near', false);
+    // 손 따라가기와 사용자가 고른 D405 눈은 장면을 바꿔도 이어 가고, 그 밖에는 장면이 정한 보기로 간다
+    const own = cur.view === 'eye' ? 'eye' : cur.view === 'all' ? 'all' : 'near';
+    setView(viewMode === 'hand' || (viewMode === 'eye' && eyeChosen) ? viewMode : own, false);
     try { history.replaceState(null, '', '#' + cur.key); } catch (e) { /* hash is a convenience only */ }
   }
   const lerp = (a, b, f) => a + (b - a) * f;
@@ -686,7 +722,7 @@ const DATA = __DATA__;
   stepEl.addEventListener('input', () => { playing = false; u = Number(stepEl.value) / 100; applyU(); syncPlay(); });
   let tagsOn = true;
   tagsToggle.addEventListener('change', () => { tagsOn = tagsToggle.checked; });
-  fovToggle.addEventListener('change', () => { fov.visible = fovToggle.checked && !!cur.fov; });
+  fovToggle.addEventListener('change', () => { fov.visible = viewMode !== 'eye' && fovToggle.checked && !!cur.fov; });
 
   // Camera: the whole desk, a closer look at the tower (or the low layers), or following the hand.
   const VIEWS = {
@@ -696,7 +732,7 @@ const DATA = __DATA__;
     hand: null,
   };
   const HAND_OFFSET = W(260, -300, 160);
-  let viewMode = 'all', userMoved = false, camTween = null;
+  let viewMode = 'all', userMoved = false, camTween = null, eyeChosen = false;
   controls.addEventListener('start', () => { userMoved = true; camTween = null; });
   const tmpA = new THREE.Vector3();
   function viewEnd() {
@@ -712,9 +748,20 @@ const DATA = __DATA__;
     return { p: v.target.clone().add(off), t: v.target.clone() };
   }
   function setView(mode, instant) {
+    const wasEye = viewMode === 'eye';
     viewMode = mode;
     viewBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === mode)));
     userMoved = false;
+    controls.enabled = mode !== 'eye';
+    eyeFrame.hidden = mode !== 'eye';
+    if (mode === 'eye') fitEye();
+    else { camera.fov = 30; camera.updateProjectionMatrix(); }
+    if (cur) fov.visible = mode !== 'eye' && fovToggle.checked && (cur.fov || false || fovToggle.dataset.all === '1');
+    if (mode === 'eye') { camTween = null; placeEye(); return; }
+    if (wasEye) {
+      // 눈 보기에서 나오면 OrbitControls가 다시 맡도록 과녁을 앞쪽에 둔다
+      controls.target.copy(camera.position).add(new THREE.Vector3(0, 0, -200).applyQuaternion(camera.quaternion));
+    }
     if (instant || reduce) {
       const e = viewEnd();
       camera.position.copy(e.p); controls.target.copy(e.t); controls.update(); camTween = null;
@@ -722,13 +769,14 @@ const DATA = __DATA__;
       camTween = { t: 0, p0: camera.position.clone(), q0: controls.target.clone() };
     }
   }
-  viewBtns.forEach((b) => b.addEventListener('click', () => setView(b.dataset.view, false)));
+  viewBtns.forEach((b) => b.addEventListener('click', () => { eyeChosen = b.dataset.view === 'eye'; setView(b.dataset.view, false); }));
   function resize() {
     const w = Math.max(1, stageEl.clientWidth), h = Math.max(1, stageEl.clientHeight);
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    if (!userMoved && !camTween && viewMode !== 'hand') setView(viewMode, true);
+    if (viewMode === 'eye') fitEye();
+    if (!userMoved && !camTween && viewMode !== 'hand' && viewMode !== 'eye') setView(viewMode, true);
   }
   if ('ResizeObserver' in window) new ResizeObserver(resize).observe(stageEl);
   else window.addEventListener('resize', resize);
@@ -786,14 +834,15 @@ const DATA = __DATA__;
       camera.position.lerp(e.p, 0.12);
       controls.target.lerp(e.t, 0.12);
     }
-    controls.update();
+    if (viewMode === 'eye') placeEye();
+    else controls.update();
     renderer.render(scene, camera);
     placeTags();
     requestAnimationFrame(tick);
   }
 
-  // "#장면" 또는 "#장면@단계": 단계를 주면 그 단계에서 멈춘다 (찍기용).
-  const [hashKey, hashStep] = location.hash.slice(1).split('@');
+  // "#장면", "#장면@단계", "#장면@단계@eye": 단계를 주면 그 단계에서 멈추고, eye면 D405 눈으로 본다 (찍기용).
+  const [hashKey, hashStep, hashView] = location.hash.slice(1).split('@');
   const start = Math.max(0, DATA.scenes.findIndex((s) => s.key === decodeURIComponent(hashKey)));
   resize();
   selectScene(start);
@@ -803,7 +852,8 @@ const DATA = __DATA__;
     applyU();
     syncPlay();
   }
-  setView(viewMode, true);
+  R.updateMatrixWorld(true);
+  setView(hashView === 'eye' ? 'eye' : viewMode, true);
   requestAnimationFrame(tick);
   window.addEventListener('hashchange', () => {
     const i = DATA.scenes.findIndex((s) => '#' + s.key === location.hash);
