@@ -20,8 +20,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+import numpy as np
 from build123d import Box, Compound, Pos, Rot, chamfer
 
+from horibot_design.parts import gripper as gp
 from horibot_design.parts import jenga as jb
 from horibot_design.parts.shapes import box, cyl_x, cyl_y, solid
 
@@ -118,6 +122,46 @@ def marks(leaf: float) -> list[tuple[float, float]]:
     mid = (p["leaf1"] + p["leaf2"]) / 2
     rail_x, mover_x = -(p["x_in"] + BAR_W / 2), p["x_in"] + BAR_W / 2
     return [(rail_x, mid + MARK_GAP / 2), (rail_x, mid - MARK_GAP / 2), (mover_x, mid)]
+
+
+VARIANTS = (SOFT, STIFF)  # 뽑아 견줄 휘는 손끝 (판 길이). studies/jenga_tool_view가 하나하나 본다
+
+
+@dataclass(frozen=True)
+class Mark:
+    """D405가 읽는 표식 하나 (도구 좌표 mm).
+
+    at은 표식 가운데(면 위), normal은 면의 바깥 법선, half는 가운데에서 표식 한쪽 끝까지(표식 줄 방향), part는 붙은
+    곳("frame" 틀 / "mover" 덩이), face는 벌의 이름이다. 휨은 한 벌(같은 face의 틀 표식과 덩이 표식)이 다 보여야 읽는다."""
+
+    at: tuple[float, float, float]
+    normal: tuple[float, float, float]
+    half: tuple[float, float, float]
+    part: str
+    face: str
+
+
+def mark_set(leaf: float = SOFT) -> list[Mark]:
+    """표식 전부 (studies/jenga_tool_view가 J6마다 가운데와 양 끝이 보이는지 본다). 지금은 −y 면 한 벌: 틀 기둥에
+    둘, 덩이 기둥에 하나. 표식은 기둥 폭을 가로지르는 줄이다."""
+    parts = ("frame", "frame", "mover")
+    return [
+        Mark((x, -BAR_HW, z), (0.0, -1.0, 0.0), (BAR_W / 2, 0.0, 0.0), part, "-y")
+        for (x, z), part in zip(marks(leaf), parts, strict=True)
+    ]
+
+
+def flange_t_tool() -> np.ndarray:
+    """도구 좌표 → 플랜지 좌표 [mm]. 도구 x = 플랜지 x, 도구 y = 그리퍼 z(−y가 D405 쪽) = 플랜지 −y, 도구 z(플랜지
+    쪽) = 플랜지 −z. 머리 윗면(도구 z = 0)이 손가락 어깨(플랜지에서 gp.H_SHOULDER)에 온다."""
+    return np.array(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, gp.H_SHOULDER],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
 
 
 def ink(leaf: float = SOFT) -> Compound:

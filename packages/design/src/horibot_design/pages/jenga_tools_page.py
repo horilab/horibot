@@ -41,16 +41,7 @@ HOLD_OPEN = 10.0  # 홈 안에서 벌린 손가락 폭 (블록 홈 잡기와 같
 FRONT_OPEN = 31.0  # 앞에서 양옆으로 물러 갈 때 (폭 25 + 3 mm씩)
 WAIT = np.radians(jp.WAIT_DEG)
 
-# 도구 좌표 → 플랜지 좌표: 도구 x = 도구 x, 도구 y = 그리퍼 z(−y가 D405 쪽) = 플랜지 −y, 도구 z(플랜지 쪽) = 플랜지 −z.
-# 머리 윗면(도구 z = 0)이 손가락 어깨(플랜지에서 H_SHOULDER)에 온다
-FLANGE_T_TOOL = np.array(
-    [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, -1.0, 0.0, 0.0],
-        [0.0, 0.0, -1.0, gp.H_SHOULDER],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
-)
+FLANGE_T_TOOL = jt.flange_t_tool()  # 도구 좌표 → 플랜지 좌표 (머리 윗면이 손가락 어깨에 온다)
 
 
 def _mesh_t(shape: Compound, T: np.ndarray, tol: float = 0.1) -> dict:
