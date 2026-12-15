@@ -1,0 +1,41 @@
+{
+ "name": "jenga-fit-black-1",
+ "made": "2026-12-15T12:07:01",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-black-e00306.3mf",
+   "image": "01-black-e00306.png",
+   "color": "black",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 83,
+   "grams": 37.1,
+   "parts": [
+    {
+     "file": "ttw_fit_tray_a.stl",
+     "label": "쟁반 시험 테 가 (약 · 중)",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "296034afa85d",
+     "height_mm": 11.6,
+     "base_mm2": 2949,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_tray_b.stl",
+     "label": "쟁반 시험 테 나 (센 · 두꺼운)",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "be86b16712d8",
+     "height_mm": 11.6,
+     "base_mm2": 2970,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

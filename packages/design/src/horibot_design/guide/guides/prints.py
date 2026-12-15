@@ -8,6 +8,17 @@ from __future__ import annotations
 
 from horibot_design.guide.model import PrintGuide
 
+JENGA_FIT = PrintGuide(
+    id="jenga-fit-print",
+    title="젠가 도구·돌림판 맞춤 시험편 출력",
+    sub=(
+        "흰 판 하나(돌림판 시험편 일곱: 보드 상자, 서보 자리, 혼에 무는 통, 굴림대 축, 굴림대 통 셋. 휘는 손끝 머리 하나와 "
+        "판 44 힘 재는 부분 하나)와 검정 판 하나(쟁반 시험 테 둘). 흰 판 2시간 25분, 검정 판 1시간 23분이라 밤 10시 전에 "
+        "둘 다 끝나게 늦어도 저녁 6시에 흰 판을 건다. 큰 부품(받침, 판, 상판, 나머지 힘 재는 부분 셋)은 이것으로 맞춰 본 뒤에 뽑는다"
+    ),
+    bundles=("jenga-fit-white-1", "jenga-fit-black-1"),
+)
+
 TURNTABLE = PrintGuide(
     id="turntable-print",
     title="돌림판 출력",

@@ -38,7 +38,12 @@ PUSH = 30.0  # 미는 깊이 (38 mm는 블록 무게 가운데가 받침 끝 밖
 HOLDER_AT = (30.0, 235.0)  # 거치대 가운데 (책상 왼쪽 뒤, 돌림판 옆)
 HOLDER_YAW = 0.0  # 칸이 로봇(−y) 쪽으로 열린다
 SHOW_X = 235.0  # 부품 보기 줄 (x)
-SHOW_Y = {50.0: 95.0, 44.0: 5.0, 39.0: -85.0, 35.0: -175.0}  # 판 길이마다 부품 보기 자리 (y)
+SHOW_Y = {44.0: 5.0}  # 부품 보기에서 선 도구 (판 44를 끼운 것 하나)의 자리 (y)
+SPARE_AT = {
+    50.0: (215.0, 95.0),
+    39.0: (215.0, -85.0),
+    35.0: (215.0, -175.0),
+}  # 눕힌 여벌의 가운데 (x, y)
 SHOW_Z = 30.0  # 부품 보기에서 도구 끝의 높이
 SWAP_LIFT = 28.0  # 끼우기 장면에서 머리를 들어 올린 양
 TIP_H = gp.H_SHOULDER + jt.length(jt.SOFT)  # 플랜지 면에서 도구 끝까지
@@ -52,6 +57,7 @@ FLANGE_T_TOOL = jt.flange_t_tool()  # 도구 좌표 → 플랜지 좌표 (머리
 
 # 먼저 뽑을 것 (맞춤 시험편과 도구 한 벌)을 책상 앞쪽에 뽑는 자세로 늘어놓는 자리 (x, y)
 COUPON_AT = {
+    "ttw_fit_box": (160.0, 35.0),
     "ttw_fit_tray_a": (215.0, -215.0),
     "ttw_fit_tray_b": (215.0, -105.0),
     "ttw_fit_seat": (110.0, -235.0),
@@ -154,6 +160,12 @@ def _holder_point(p: tuple[float, float, float]) -> np.ndarray:
 def _show_T(leaf: float) -> np.ndarray:
     """부품 보기: 끝이 밑, 도구의 xz 면(얇은 한 장)이 로봇 쪽(−x)을 본다. 도구 x = 베이스 −y, 도구 y = 베이스 +x."""
     return _frame(np.array([0.0, -1.0, 0.0]), Z, (SHOW_X, SHOW_Y[leaf], SHOW_Z + jt.length(leaf)))
+
+
+def _spare_T(leaf: float, at: tuple[float, float]) -> np.ndarray:
+    """여벌 힘 재는 부분: 뽑힌 그대로(−y 면이 책상) 눕혀, 긴 쪽이 베이스 x를 보게 at에 둔다."""
+    T = _bed_T(jt.cartridge(leaf), (0.0, 1.0, 0.0), (0.0, 0.0))
+    return _yaw(math.pi / 2, (at[0], at[1], 0.0)) @ T
 
 
 # ------------------------------------------------------------------------------------------------
@@ -280,6 +292,44 @@ def calib_path() -> tuple[list[np.ndarray], list[np.ndarray]]:
     return qs, _tool_steps(h, qs)
 
 
+SWEEP_J6 = (0.0, 20.0, 40.0, 60.0, 90.0, 180.0)  # 그리퍼 돌리기 장면: 닿는 자세의 J6에 더하는 각
+BLOCKERS = (("gripper", "그리퍼 몸"), ("도구", "도구"))  # 검사의 가린 까닭 → 쉬운 말
+OTHER_WHY = (("화면 밖", "화면 밖"), ("비스듬", "너무 비스듬"), ("거리", "거리"), ("뒷면", "뒷면"))
+
+
+def read_label(j6_deg: float) -> str:
+    """J6에서 설계 검사(studies/jenga_tool_view, 흔든 자세까지)가 본 표식 결과를 한 줄로."""
+    faces: dict[str, list[tv.MarkView]] = {}
+    for mv in tv.views(jt.SOFT, j6_deg):
+        faces.setdefault(mv.mark.face, []).append(mv)
+    whole = [face for face, mvs in faces.items() if all(mv.seen for mv in mvs)]
+    a = (j6_deg + 180.0) % 360.0 - 180.0
+    name = f"J6 {180.0 if abs(a + 180.0) < 1e-6 else a:.0f}°"
+    if len(whole) == len(faces):
+        return f"{name}: 줄 여섯 다 읽힘"
+    if whole:
+        return f"{name}: 카메라 쪽 한 벌(줄 셋) 읽힘"
+    why = " ".join(mv.why for mvs in faces.values() for mv in mvs if not mv.seen)
+    hidden = [ko for key, ko in BLOCKERS if key in why]
+    parts = (["·".join(hidden) + "에 가림"] if hidden else []) + [
+        ko for key, ko in OTHER_WHY if key in why
+    ]
+    return f"{name}: 못 읽음 ({', '.join(parts) or why})"
+
+
+def j6_sweep(contact: np.ndarray) -> tuple[list[np.ndarray], list[np.ndarray], list[str]]:
+    """닿는 자세에서 J6만 돌린 자세들, 그때의 도구 자리, 표식 결과. 카메라와 도구의 상대 자리는 J6만으로 정해져서, 검사의
+    결과가 이 자세에도 그대로 맞는다 (탑은 검사에 없다)."""
+    h = jg.arm(HOLD_OPEN, TOOL_G)
+    qs = []
+    for d in SWEEP_J6:
+        q = np.array(contact, dtype=float)
+        q[5] = float(contact[5]) + math.radians(d)
+        qs.append(q)
+    labels = [read_label(math.degrees(float(q[5]))) for q in qs]
+    return qs, _tool_steps(h, qs), labels
+
+
 # ------------------------------------------------------------------------------------------------
 # 물체
 
@@ -290,20 +340,28 @@ def tool_keys(key: str) -> list[str]:
 
 
 def extras(
-    push_tools: list[np.ndarray], hold_tools: list[np.ndarray], calib_tools: list[np.ndarray]
+    push_tools: list[np.ndarray],
+    hold_tools: list[np.ndarray],
+    calib_tools: list[np.ndarray],
+    sweep_tools: list[np.ndarray],
 ) -> dict[str, dict]:
     out: dict[str, dict] = {}
-    body = {leaf: Compound([jt.head(), jt.cartridge(leaf)]) for leaf in jt.VARIANTS}
+    body = Compound([jt.head(), jt.cartridge(jt.SOFT)])
     bolt = jt.clamp_bolt()
     ink = {leaf: jt.ink(leaf) for leaf in jt.VARIANTS}
 
-    def tool(key: str, T: np.ndarray, leaf: float = jt.SOFT) -> None:
-        out[key] = {**_mesh_t(body[leaf], T, 0.08), "c": "white"}
+    def tool(key: str, T: np.ndarray) -> None:
+        """머리 하나에 판 44를 끼운 도구 (판 중에 쓰는 것)."""
+        out[key] = {**_mesh_t(body, T, 0.08), "c": "white"}
         out[key + "-bolt"] = {**_mesh_t(bolt, T, 0.1), "c": "steel"}
-        out[key + "-ink"] = {**_mesh_t(ink[leaf], T, 0.05), "c": "ink"}
+        out[key + "-ink"] = {**_mesh_t(ink[jt.SOFT], T, 0.05), "c": "ink"}
 
-    for leaf in jt.VARIANTS:  # 부품 보기: 판 길이 넷
-        tool(f"show-{leaf:.0f}", _show_T(leaf), leaf)
+    # 부품 보기: 판 44를 끼운 도구 하나. 여벌 힘 재는 부분 셋은 뽑힌 그대로 책상에 눕혀 둔다 (도구가 넷으로 보이지 않게)
+    tool("show-44", _show_T(jt.SOFT))
+    for leaf, at in SPARE_AT.items():
+        T = _spare_T(leaf, at)
+        out[f"cart-{leaf:.0f}"] = {**_mesh_t(jt.cartridge(leaf), T, 0.08), "c": "white"}
+        out[f"cart-{leaf:.0f}-ink"] = {**_mesh_t(ink[leaf], T, 0.05), "c": "ink"}
     # 끼우기: 머리와 볼트를 들어 올린 모습 (판 44 자리)
     S = _show_T(jt.SOFT)
     out["swap-cart"] = {**_mesh_t(jt.cartridge(jt.SOFT), S, 0.08), "c": "white"}
@@ -317,11 +375,10 @@ def extras(
         tool(f"hold-{k}", T)
     for k, T in enumerate(calib_tools):
         tool(f"calib-{k}", T)
-    # 거치대와 칸 1의 단단한 도구
-    HT = _holder_T()
-    out["holder"] = {**_mesh_t(jt.holder(), HT, 0.1), "c": "white"}
-    hx, hy, hz = jt.tool_on_holder(1, jt.STIFF)
-    tool("holder-stiff", HT @ _frame(np.array([0.0, 1.0, 0.0]), Z, (hx, hy, hz)), jt.STIFF)
+    for k, T in enumerate(sweep_tools):
+        tool(f"sweep-{k}", T)
+    # 거치대 (도구는 하나라 칸 0에만 둔다. 칸 1은 둘째 머리를 뽑을 때의 자리)
+    out["holder"] = {**_mesh_t(jt.holder(), _holder_T(), 0.1), "c": "white"}
     # 눈금 접시: 걸이 구멍이 도구 끝의 가로 구멍에, 구멍 축이 도구 y
     T = calib_tools[0]
     hole = T @ np.array([0.0, 0.0, jt.layout(jt.SOFT)["tip_end"] + jt.HANG_HOLE[1], 1.0])
@@ -445,6 +502,7 @@ def scenes(paths: dict) -> list[dict]:
     grab_q = paths["grab"]
     hold_q, _ = paths["hold"]
     calib_q, _ = paths["calib"]
+    sweep_q, _, sweep_labels = paths["sweep"]
     hf = jg.arm(FRONT_OPEN, 0.0)
     rel = np.linalg.inv(jp._flange_mm(hf, grab_q[1])) @ out_blk
     push_steps = [
@@ -460,6 +518,10 @@ def scenes(paths: dict) -> list[dict]:
             **jp._step(push_q[2], HOLD_OPEN, pushed, False, f"{PUSH:.0f} mm 밀었음"),
             "x": tool_keys("push-2"),
         },
+    ]
+    sweep_steps = [
+        {**jp._step(q, HOLD_OPEN, block0, False, label), "x": tool_keys(f"sweep-{k}")}
+        for k, (q, label) in enumerate(zip(sweep_q, sweep_labels, strict=True))
     ]
     hi_z = jt.SEAT_Z + jt.LEDGE_UP
     sy = SHOW_Y[jt.SOFT]
@@ -510,31 +572,34 @@ def scenes(paths: dict) -> list[dict]:
         scene(
             "variants",
             "휘는 손끝",
-            "바꿔 끼우는 힘 재는 부분 넷",
-            f"판 길이({leaves} mm)만 다르고 바깥 꼴, 표식, 길이가 같아요. 머리는 하나로 두고 힘 재는 부분만 바꿔 끼워요 "
-            "(사용자 생각). 넷을 한 번에 뽑아 눈금을 매기고, 블록을 밀어 보며 실제로 잘 맞는 단단함을 골라요. 셈(PLA E 3 GPa "
-            "가정)으로는 "
+            "도구는 하나, 힘 재는 부분만 바꿔 끼움",
+            "도구는 하나예요. 위의 작은 머리(그리퍼가 쥐는 곳)는 한 번만 뽑고, 그 밑의 힘 재는 부분만 바꿔 끼워요 (사용자 "
+            "생각). 힘 재는 부분은 속의 작은 조각이 아니라 머리 밑에서 끝까지의 몸이에요: 얇은 판은 틀·움직이는 덩이와 한 "
+            "번에 뽑아야 흔들림 없이 힘을 재서, 이 몸째로 바꿔요. 서 있는 것이 판 44를 끼운 도구이고, 눕혀 둔 셋은 바꿔 "
+            f"끼울 여벌이에요 (뽑힌 모양 그대로). 판 길이({leaves} mm)만 다르고 바깥 꼴, 표식, 길이가 같아요. 하나씩 끼워 "
+            "눈금을 매기고 블록을 밀어 보아 잘 맞는 단단함을 골라요. 셈(PLA E 3 GPa 가정)으로는 "
             + ", ".join(
                 f"판 {leaf:.0f} mm {k[leaf]:.2f} N/mm (멈춤턱 {stop[leaf]:.1f} N)"
                 for leaf in jt.VARIANTS
             )
             + "예요. 판 두께가 조금만 달라도 단단함이 크게 달라져 뽑은 것마다 눈금을 매겨요. 발 밑면의 금 개수(1 ~ 4)로 "
-            "어느 것인지 가려요. 모두 흰 PLA를 눕혀 뽑아, 판이 벽 줄로 그려져요.",
-            [key for leaf in jt.VARIANTS for key in tool_keys(f"show-{leaf:.0f}")],
+            "어느 것인지 가려요.",
+            tool_keys("show-44")
+            + [key for leaf in SPARE_AT for key in (f"cart-{leaf:.0f}", f"cart-{leaf:.0f}-ink")],
             tags=[
-                {
-                    "p": at_show(0.0, 8.0 + 12.0 * n, leaf),
-                    "t": f"판 {leaf:.0f} mm · {k[leaf]:.2f} N/mm",
-                }
-                for n, leaf in enumerate(jt.VARIANTS)
+                {"p": at_show(0.0, 6.0), "t": "머리 (하나만 뽑음)"},
+                {"p": at_show(0.0, p["leaf1"]), "t": "힘 재는 부분 (판 44, 끼운 것)"},
+                *(
+                    {
+                        "p": [at[0], at[1], 2 * jt.BODY_HW + 3.0],
+                        "t": f"여벌: 판 {leaf:.0f} mm · {k[leaf]:.2f} N/mm",
+                    }
+                    for leaf, at in SPARE_AT.items()
+                ),
             ],
             cam=_cam(
-                (
-                    SHOW_X + 470.0,
-                    (SHOW_Y[50.0] + SHOW_Y[35.0]) / 2 - 60.0,
-                    SHOW_Z + jt.length() + 230.0,
-                ),
-                (SHOW_X, (SHOW_Y[50.0] + SHOW_Y[35.0]) / 2, SHOW_Z + jt.length() - 60.0),
+                (SHOW_X + 420.0, -40.0 - 60.0, SHOW_Z + jt.length() + 260.0),
+                (SHOW_X - 10.0, -40.0, 40.0),
             ),
         ),
         scene(
@@ -566,10 +631,19 @@ def scenes(paths: dict) -> list[dict]:
             "거치대에서 집기",
             f"도구는 머리를 위로 해서 거치대 칸에 걸쳐 둬요. 칸 폭 {jt.SLOT_W:.0f} mm로 힘 재는 부분(두께 8)이 내려가고, "
             "머리가 양옆에 얹혀요. 머리 자리 둘레의 45° 비탈이 조금 틀려도 머리를 제자리로 미끄러뜨려요. 팔은 위에서 내려와 "
-            "손가락 끝을 홈에 넣고 벌려 쥐고, 들어 올려 앞(칸이 열린 쪽)으로 빼요. 블록을 집을 때와 같은 움직임이에요. 칸이 "
-            f"둘이라 머리를 하나 더 뽑으면 두 단단함을 사람 없이 바꿔 써요 (오른쪽 칸은 판 {jt.STIFF:.0f} mm). 이 자세의 "
-            f"J6는 {hold_j6:.0f}°이고, 이때도 표식이 읽혀요.",
-            ["holder", *tool_keys("holder-stiff")],
+            "손가락 끝을 홈에 넣고 벌려 쥐고, 들어 올려 앞(칸이 열린 쪽)으로 빼요. 블록을 집을 때와 같은 움직임이에요. 칸은 "
+            "둘이지만 도구는 하나라 한 칸만 써요. 판 중에 두 단단함을 다 써야 한다고 나오면 그때 머리를 하나 더 뽑아 빈 칸에 "
+            f"둬요 (사람 손 없이 바꿔 쓰려고). 이 자세의 J6는 {hold_j6:.0f}°이고, 이때도 표식이 읽혀요.",
+            ["holder"],
+            tags=[
+                {
+                    "p": [
+                        round(v, 1)
+                        for v in _holder_point((jt.SLOT_X[1], jt.TOOL_Y, jt.SHELF_Z + 10.0))
+                    ],
+                    "t": "빈 칸 (둘째 머리를 뽑을 때)",
+                }
+            ],
             steps=[
                 {
                     **jp._step(hold_q[0], HOLD_OPEN, None, False, "45 mm 위"),
@@ -639,6 +713,22 @@ def scenes(paths: dict) -> list[dict]:
             view="eye",
         ),
         scene(
+            "push-j6",
+            "한 수",
+            "그리퍼를 돌리면 (D405 눈)",
+            "밀기에서 닿은 자세 그대로 J6만 돌려 본 모습이에요. D405는 J6 몸통에 달려 그리퍼와 같이 돌지 않아서, J6를 "
+            "돌리면 카메라 앞에서 도구만 돌아요. 단계를 넘기면 J6가 "
+            + " → ".join(f"{d:.0f}" for d in SWEEP_J6)
+            + "°로 가고, 단계 이름이 설계 검사(도구를 ±2 mm·±2° 흔든 자세까지)의 결과예요. "
+            f"J6 {span[0]:.0f}° ~ +{span[1]:.0f}°와 그 반대편(180° 둘레)에서는 적어도 카메라 쪽 한 벌(줄 셋)이 다 보이고, "
+            "그 사이(45° ~ 135°)는 도구와 그리퍼 몸에 가려 못 읽어요. 그래서 밀기 자세는 표식이 읽히는 J6로만 풀어요. "
+            "끝이 8 × 8이라 J6가 달라도 미는 자리는 같아요. 검사는 탑을 넣지 않아서, 탑이 가리는지는 이 그림으로 봐요.",
+            turntable_keys(180.0),
+            tower=no_target,
+            steps=sweep_steps,
+            view="eye",
+        ),
+        scene(
             "turntable",
             "돌림판",
             "돌림판 길 1",
@@ -646,7 +736,7 @@ def scenes(paths: dict) -> list[dict]:
             f"{2 * tw.BASE_R:.0f}, 판 지름 {2 * tw.PLATE_R:.0f}, 탑 밑면은 책상에서 {tw.TOWER_Z:.1f} mm예요 (가로 : 높이 "
             f"{2 * tw.BASE_R / tw.TOWER_Z:.1f} : 1). 판이 탑보다 커서 탑 모서리가 판 밖으로 나오지 않아요. 검정 젠가 상판이 "
             f"1층을 잡아요 (치수가 조금 달라도 잡는 누름판 쟁반). 굴림대 625ZZ {len(tw.ROLLER_AZ)}개가 판을 받쳐요. 보드 "
-            "OpenRB-150은 작은 상자에 따로 넣고, XL330에 딸려 온 18 cm 선으로 이어요.",
+            "OpenRB-150은 받침 옆에 붙은 작은 상자에 넣고(받침과 한 부품), XL330에 딸려 온 18 cm 선으로 이어요.",
             turntable_keys(),
             tower=tower,
             tags=[
@@ -730,9 +820,11 @@ def scenes(paths: dict) -> list[dict]:
             "돌림판",
             "보드 상자 속 OpenRB-150",
             "OpenRB-150은 위가 트인 작은 상자 안 기둥 넷에 M2 × 6으로 달아요. 보드 밑의 핀과 소켓(사용자가 잰 10, 11 mm)에 "
-            "여유를 두고 띄웠어요. 상자는 돌림판에 붙이지 않고 따로 놓아요. 다이나믹셀 단자가 돌림판 쪽을 보고, USB-C는 "
-            f"옆 끝으로 꽂아 hori3(파이)에 이어요. 18 cm 선 가운데 {tw.cable_length():.0f} mm를 써요. 서보 전원은 USB에서 "
-            "받아요.",
+            "여유를 두고 띄웠어요. 상자는 바닥판으로 받침에 붙어 받침과 한 번에 뽑아요 (사용자 생각, 12-15): 따로 두면 "
+            "상자가 밀리거나 USB 선이 당겨질 때 짧은 서보 선이 받침 속 커넥터를 당겨요. 서보 선은 받침의 선 홈에서 바닥판의 "
+            "홈을 따라 상자 벽 앞까지 가고, 벽을 따라 올라 트인 곳으로 단자에 꽂아요. 다이나믹셀 단자가 돌림판 쪽을 보고, "
+            f"USB-C는 옆 끝으로 꽂아 hori3(파이)에 이어요. 18 cm 선 가운데 {tw.cable_length():.0f} mm를 써요. 서보 전원은 "
+            "USB에서 받아요.",
             turntable_keys(),
             tags=[
                 {"p": _tt(tw.BOX_AT[0], tw.BOX_AT[1], tw.BOARD_Z + 12.0), "t": "OpenRB-150"},
@@ -741,6 +833,12 @@ def scenes(paths: dict) -> list[dict]:
                     "t": "USB-C 쪽",
                 },
                 {"p": _tt(*tw.groove_exit()[:2], 8.0), "t": "서보 선 (18 cm)"},
+                {
+                    "p": _tt(
+                        tw._box_wall_x() + 4.0, tw.BOX_AT[1] - tw.BOX[0] / 2 + 6.0, tw.FLOOR_T + 1.0
+                    ),
+                    "t": "바닥판 (받침과 상자를 한 부품으로)",
+                },
             ],
             cam=_cam(
                 (LAY[0] + tw.BOX_AT[0] + 120.0, LAY[1] + tw.BOX_AT[1] + 150.0, 160.0),
@@ -754,12 +852,14 @@ def scenes(paths: dict) -> list[dict]:
             "큰 부품 전에 먼저 뽑아 맞춰 보는 것들을 뽑는 자세로 늘어놓았어요. 오른쪽 검정 둘은 쟁반 시험 테예요: 누름 힘이 "
             "서로 다른 누름판이 있어서 블록 셋을 놓아 보고 놓기 쉽고 잘 잡는 것을 골라요 (블록 너비와 길이도 이때 재요). "
             "가운데 흰 것은 서보 자리(선을 꽂은 서보가 앉는지), 혼에 무는 통(M2가 물리는지, 눌러서 움직이는지), 굴림대 축, "
-            "굴림대 통 셋(지름 4.95 · 5.00 · 5.05 가운데 맞는 것)이에요. 왼쪽은 도구 머리 하나와 판 44 mm 힘 재는 부분 하나로, "
-            "끼워 보고 흔들리지 않는지 봐요.",
+            "굴림대 통 셋(지름 4.95 · 5.00 · 5.05 가운데 맞는 것)이에요. 뒤쪽 상자는 받침에 붙는 보드 상자와 같은 꼴이라, "
+            "OpenRB-150을 M2 × 6으로 달고 USB-C와 서보 선을 꽂아 봐요. 왼쪽은 도구 머리 하나와 판 44 mm 힘 재는 부분 하나로, "
+            "끼워 보고 흔들리지 않는지 봐요 (머리는 이것 하나로 계속 써요).",
             [f"cp-{name}" for name in COUPON_AT],
             tags=[
                 {"p": [*COUPON_AT[name], 14.0], "t": label}
                 for name, label in (
+                    ("ttw_fit_box", "보드 상자 (OpenRB 끼워 보기)"),
                     ("ttw_fit_tray_a", "쟁반 시험 테 가 (검정)"),
                     ("ttw_fit_tray_b", "쟁반 시험 테 나 (검정)"),
                     ("ttw_fit_seat", "서보 자리"),
@@ -799,6 +899,7 @@ def scenes(paths: dict) -> list[dict]:
 
 def page_info() -> dict:
     k = {leaf: jt.stiffness(leaf) for leaf in jt.VARIANTS}
+    span = _readable_span()
     return {
         "eyebrow": "HORIBOT · 젠가 · jenga 갈래 007 도구 · 006 돌림판 (2026-12-15 Fable 설계)",
         "title": TITLE,
@@ -818,9 +919,13 @@ def page_info() -> dict:
             ],
             [
                 "읽기",
-                "양 끝 턱 위 줄 여섯 (틀 둘, 덩이 하나씩) · J6 ±20°와 180° ± 20°에서 검사 통과",
+                f"양 끝 턱 위 줄 여섯 (틀 둘, 덩이 하나씩) · J6 {span[0]:.0f}° ~ +{span[1]:.0f}°와 그 반대편에서 읽힘 "
+                "(45° ~ 135°는 가림)",
             ],
-            ["거치대", f"칸 둘 · 선반 {jt.SHELF_Z:.0f} mm · 머리 자리 45° 비탈"],
+            [
+                "거치대",
+                f"칸 둘 (도구가 하나라 지금은 한 칸) · 선반 {jt.SHELF_Z:.0f} mm · 머리 자리 45° 비탈",
+            ],
             [
                 "돌림판 길 1",
                 f"받침 {2 * tw.BASE_R:.0f} · 판 {2 * tw.PLATE_R:.0f} · 탑 밑면 {tw.TOWER_Z:.1f} mm · "
@@ -840,11 +945,13 @@ def page_data() -> dict:
     grab_q = front_grab_path()
     hold_q, hold_tools = holder_path()
     calib_q, calib_tools = calib_path()
+    sweep_q, sweep_tools, sweep_labels = j6_sweep(push_q[1])
     paths = {
         "push": (push_q, push_tools),
         "grab": grab_q,
         "hold": (hold_q, hold_tools),
         "calib": (calib_q, calib_tools),
+        "sweep": (sweep_q, sweep_tools, sweep_labels),
     }
     t = TOWER
     return {
@@ -858,7 +965,7 @@ def page_data() -> dict:
             for k in range(1, jg.LAYERS + 1)
             for i in (-1, 0, 1)
         },
-        "extras": extras(push_tools, hold_tools, calib_tools),
+        "extras": extras(push_tools, hold_tools, calib_tools, sweep_tools),
         "scenes": scenes(paths),
         "page": page_info(),
     }

@@ -226,7 +226,7 @@ PRESSER = MID  # 상판에 쓰는 값 (시험 테로 고른 뒤 바꾼다)
 
 # ---- 보드 상자 (OpenRB-150 값은 parts/turntable.py) ----
 BOX = (75.0, 32.0, 19.0)  # 긴 쪽, 짧은 쪽, 높이
-BOX_AT = (-92.5, 20.0)  # 상자 가운데 (책상 뒤쪽. 따로 놓는 것이라 선 여유 안에서 옮겨도 된다)
+BOX_AT = (-92.5, 20.0)  # 상자 가운데 (책상 뒤쪽. 받침에 바닥판으로 붙는다)
 BOX_TURN = -90.0  # 상자를 돌린 각: 다이나믹셀 단자가 돌림판(+x)을, USB-C가 +y를 본다
 BOX_WALL = 2.0
 BOX_FLOOR = 1.2
@@ -247,19 +247,19 @@ PROVISIONAL = (
     "뽑은 블록의 실제 크기 (25 × 75 가정): 누름판이 힘 없이 선 자리(74.0)가 여기에 달렸다",
     "휘는 팔과 귀가 서로 붙지 않고 뽑히는지 (틈 0.9 ~ 1.2): 통 시험편에서 통을 눌러 0.5 mm쯤 움직이는지 본다",
     "볼트가 남아 있는지: M3 × 12 여섯(굴림대), M3 × 10 둘(누름쇠), M3 × 8 다섯(상판 넷, 서보 밀기), M2 × 6 여덟(혼, OpenRB)",
-    "OpenRB-150 다이나믹셀 단자 자리 (OMX 모형 값), M2를 조여 넣는 구멍 1.7",
+    "OpenRB-150 다이나믹셀 단자 자리 (OMX 모형 값), M2를 조여 넣는 구멍 1.7: 보드 상자 시험편에 보드를 달고 선을 꽂아 본다",
     "나중 집게 상판의 선: 판이 ±180° 돌 때 받침 안에서 130 mm쯤 쓴다 (셈). 18 cm 선이 판 위 서보까지 닿는지는 그때 잰다",
 )
 
 LABELS = {
-    "ttw_base": "돌림판 받침",
+    "ttw_base": "돌림판 받침 (보드 상자 붙음)",
     "ttw_plate": "도는 판",
     "ttw_top_jenga": "젠가 상판 (1층 쟁반)",
     "ttw_sleeve": "굴림대 통",
     "ttw_strap": "서보 누름쇠",
-    "ttw_board_box": "보드 상자",
 }
 COUPON_LABELS = {
+    "ttw_fit_box": "보드 상자 시험편 (OpenRB-150 끼워 보기)",
     "ttw_fit_seat": "서보 자리 시험편",
     "ttw_fit_hub": "통 시험편 (혼, 휘는 팔)",
     "ttw_fit_axle": "굴림대 축 시험편",
@@ -346,7 +346,8 @@ def groove_exit() -> tuple[float, float, float]:
 
 @functools.cache
 def base() -> Compound:
-    """받침 (흰색, 바닥을 판에 두고 그대로 뽑는다): 바닥, 접시 테, 서보 자리와 누름쇠 기둥, 굴림대 고리 벽, 선 홈."""
+    """받침 (흰색, 바닥을 판에 두고 그대로 뽑는다): 바닥, 접시 테, 서보 자리와 누름쇠 기둥, 굴림대 고리 벽, 선 홈, 바닥판으로
+    붙은 보드 상자."""
     b = cyl_z(BASE_R, 0.0, FLOOR_T)
     rim_in, rim_top = RIM
     b += _ring(rim_in, BASE_R, 0.0, rim_top - 1.2)
@@ -398,7 +399,38 @@ def base() -> Compound:
     cut += cyl_y(j.M3_TAP / 2, y0 - blen - 1.0, -(X330_NEAR + c) + 1.0, 0.0, SET_SCREW_Z)
     for s in (1.0, -1.0):
         cut += cyl_z(j.M3_TAP / 2, stop - STRAP_TAP_DEPTH, stop + 1.0, s * STRAP_BOLT_X, _strap_y())
-    return _check(solid(b - cut), "받침")
+    out = solid(b - cut)
+    # 보드 상자를 바닥판으로 이어 한 부품으로 뽑는다 (2026-12-15 사용자 생각: 상자를 따로 두면 상자가 밀리거나 USB 선이
+    # 당겨질 때 짧은 서보 선이 받침 속 커넥터를 당긴다). 선 홈은 바닥판을 따라 상자 벽 앞까지 잇는다
+    out = solid(out + _bridge() + _box_place(board_box()))
+    return _check(solid(out - _bridge_channel()), "받침")
+
+
+def _box_wall_x() -> float:
+    """상자의 돌림판 쪽 바깥 면 x (상자를 BOX_TURN −90°로 돌려 짧은 쪽이 x를 본다)."""
+    return BOX_AT[0] + BOX[1] / 2
+
+
+def _bridge() -> Compound:
+    """받침과 보드 상자를 잇는 바닥판 (받침 바닥과 같은 두께): 상자 벽에서 받침 테까지, 상자 길이만큼. 받침 테 안은
+    채우지 않는다 (선 홈과 플러그 자리가 있다)."""
+    y0, y1 = BOX_AT[1] - BOX[0] / 2, BOX_AT[1] + BOX[0] / 2
+    slab = box(_box_wall_x() - 0.5, 0.0, y0, y1, 0.0, FLOOR_T)
+    return solid(slab - cyl_z(BASE_R - 0.6, -1.0, FLOOR_T + 1.0))
+
+
+def channel_end() -> float:
+    """바닥판의 선 홈이 끝나는 곳: 선 홈 시작점에서 홈 방향으로 간 길이 (상자 벽 0.5 앞)."""
+    _, az, (x0, _y0) = GROOVE
+    return (_box_wall_x() - x0) / math.cos(math.radians(az)) - 0.5
+
+
+def _bridge_channel() -> Compound:
+    """받침의 선 홈을 바닥판에서 상자 벽 앞까지 잇는 홈 (바닥 살 SKIN을 남긴다)."""
+    gw = GROOVE[0] / 2
+    _, az, (x0, y0) = GROOVE
+    g = box(BASE_R - 20.0, channel_end(), -gw, gw, SKIN, FLOOR_T + 0.01)
+    return solid(Pos(x0, y0, 0.0) * (Rot(0, 0, az) * g))
 
 
 def _strap_y() -> float:
@@ -608,8 +640,9 @@ def _board_holes() -> list[tuple[float, float]]:
 
 @functools.cache
 def board_box() -> Compound:
-    """보드 상자 (흰색, 책상에 따로 놓는다, 위가 트임): 바닥, 낮은 벽, 보드 기둥 넷, USB-C 창과 다이나믹셀 단자 창.
-    상자 좌표는 보드의 긴 쪽이 x, USB-C 끝이 −x, 다이나믹셀 단자가 +y 쪽이고, 돌림판 옆에는 BOX_TURN만큼 돌려 놓는다."""
+    """보드 상자 (위가 트임): 바닥, 낮은 벽, 보드 기둥 넷, USB-C 창과 다이나믹셀 단자 창. 받침에 바닥판으로 붙어 한
+    부품으로 뽑히고, 따로는 맞춤 시험편으로만 뽑는다. 상자 좌표는 보드의 긴 쪽이 x, USB-C 끝이 −x, 다이나믹셀 단자가
+    +y 쪽이고, 돌림판 옆에는 BOX_TURN만큼 돌려 놓는다."""
     hx, hy, h = BOX[0] / 2, BOX[1] / 2, BOX[2]
     w = BOX_WALL
     b = box(-hx, hx, -hy, hy, 0.0, h)
@@ -689,19 +722,21 @@ def rollers() -> Compound:
 
 
 def cable_points() -> list[tuple[float, float, float]]:
-    """서보 선이 지나는 점들: −x 쪽 커넥터 → 플러그 자리 → 선 홈 → 접시 테 밖 → 상자의 다이나믹셀 단자."""
+    """서보 선이 지나는 점들: −x 쪽 커넥터 → 플러그 자리 → 선 홈 → 접시 테 밖 → 바닥판의 홈 끝(상자 벽 앞) → 벽을
+    따라 단자 앞 → 벽의 트인 곳을 넘어 상자의 다이나믹셀 단자."""
     (px0, px1), (py0, py1) = X330_PLUG
     plug = (-(px0 + px1) / 2, (py0 + py1) / 2)
     zg = SKIN + 0.8
     ex = groove_exit()
+    end = _groove_frame(channel_end() - 1.0, 0.0, zg)
     port = dxl_port()
     return [
         (plug[0], plug[1], SERVO_SEAT),
         (plug[0], plug[1], zg + 1.5),
         _groove_frame(1.0, 0.0, zg),
         ex,
-        (ex[0] - 3.0, ex[1] + 1.0, zg),
-        (port[0] + 6.0, port[1], zg + 2.0),
+        end,
+        (end[0], port[1], FLOOR_T + 1.2),
         (port[0] + 5.0, port[1], port[2]),
         port,
     ]
@@ -748,7 +783,6 @@ def placed() -> list[tuple[str, Compound, str]]:
         ("서보 누름쇠", strap(), "white"),
         ("도는 판", plate(), "white"),
         ("젠가 상판", top(), "cap"),
-        ("보드 상자", _box_place(board_box()), "white"),
         ("OpenRB-150", board(), "camera"),
         ("서보 선", cable(), "servo"),
     ]
@@ -962,7 +996,6 @@ def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str,
         "ttw_top_jenga": (top(), UP, "black", "strength", 1),
         "ttw_sleeve": (sleeve(), UP, "white", "strength", 7),  # 여섯과 예비 하나
         "ttw_strap": (strap(), (0.0, 1.0, 0.0), "white", "strength", 1),
-        "ttw_board_box": (board_box(), UP, "white", "strength", 1),
     }
 
 
@@ -994,8 +1027,10 @@ def coupon_tray(first: bool) -> Compound:
 
 
 def coupons() -> dict[str, tuple[Compound, tuple[float, float, float], str, str, int]]:
-    """맞춤 시험편 (큰 부품 전에 먼저 뽑는다). 뽑는 방향과 색이 본 부품과 같다."""
+    """맞춤 시험편 (큰 부품 전에 먼저 뽑는다). 뽑는 방향과 색이 본 부품과 같다. 보드 상자 시험편은 받침에 붙는 상자와
+    같은 형상이다 (보드를 기둥에 달아 보고, USB-C와 다이나믹셀 선을 꽂아 본다)."""
     return {
+        "ttw_fit_box": (board_box(), UP, "white", "strength", 1),
         "ttw_fit_seat": (coupon_seat(), UP, "white", "strength", 1),
         "ttw_fit_hub": (coupon_hub(), DOWN, "white", "strength", 1),
         "ttw_fit_axle": (coupon_axle(), UP, "white", "strength", 1),

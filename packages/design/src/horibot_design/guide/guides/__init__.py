@@ -8,16 +8,18 @@
 D405 받침 바꾸기도 끝나 뺐다 (2026-12-03에 달았다). 안내마다 같은 부품도 형상 파일이 따로 생겨(꼭짓점 반올림이 조금 달라
 해시가 다르다) 둘을 같이 두면 한 판의 파일 수 한도(511개)를 넘었다. 세운 보드 자리도 끝나(2026-12-04 밤에 찍었다) 목록과
 모듈에서 뺐다 (2026-12-06). 젠가 블록 재기도 끝나(2026-12-06에 쟀다) 같은 날 뺐다. 젠가 돌림판의 출력과 조립 안내를
-더했다 (2026-12-13, jenga 갈래 006).
+더했다 (2026-12-13, jenga 갈래 006). 돌림판을 길 1(parts/turntable_wide.py)로 다시 그려 옛 돌림판의 출력·조립 안내를
+목록에서 빼고, 젠가 도구·돌림판 맞춤 시험편의 출력 안내를 더했다 (2026-12-15, jenga 갈래 006·007). 옛 안내 모듈
+(guides/turntable.py, prints.TURNTABLE)은 길 1을 horibot 갈래 006으로 옮길 때 지운다.
 """
 
 from __future__ import annotations
 
-from horibot_design.guide.guides import prints, turntable
+from horibot_design.guide.guides import prints
 from horibot_design.guide.model import Guide, PrintGuide
 
-# 젠가 돌림판 (jenga 갈래 006, 2026-12-13): 출력과 조립
-ALL: tuple[Guide | PrintGuide, ...] = (turntable.GUIDE, prints.TURNTABLE)
+# 젠가 도구·돌림판 맞춤 시험편 (jenga 갈래 006·007, 2026-12-15): 출력
+ALL: tuple[Guide | PrintGuide, ...] = (prints.JENGA_FIT,)
 
 # 목록에 있는 안내에 남은, 알고 있는 검사 결과: (안내 id, 단계 id) → 까닭. guide check가 알리기만 하고 막지 않는다.
 # 안내를 실제로 한 대로 고치거나 목록에서 빼면 지운다.

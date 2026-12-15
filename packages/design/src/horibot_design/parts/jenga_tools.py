@@ -522,10 +522,11 @@ LABELS = {
 
 
 def printed() -> dict[str, tuple[Compound, Up, str, str, int]]:
-    """뽑는 부품: 형상, 뽑을 때 위, 색, 프리셋, 개수. 모두 흰색이다 (표식은 홈에 어두운 펜). 머리는 둘(거치대 두 칸),
-    힘 재는 부분은 단단함마다 하나다 (고른 뒤에 여벌을 더 뽑는다)."""
+    """뽑는 부품: 형상, 뽑을 때 위, 색, 프리셋, 개수. 모두 흰색이다 (표식은 홈에 어두운 펜). 머리는 하나이고 힘 재는
+    부분을 바꿔 끼워 단단함을 고른다 (2026-12-15 사용자). 힘 재는 부분은 단단함마다 하나다 (고른 뒤에 여벌을 더 뽑는다).
+    판 중에 두 단단함을 사람 없이 바꿔 써야 한다고 나오면 그때 머리를 하나 더 뽑아 거치대의 둘째 칸에 둔다."""
     out: dict[str, tuple[Compound, Up, str, str, int]] = {
-        "jenga_tool_head": (head(), (0.0, 0.0, 1.0), "white", "strength", 2),
+        "jenga_tool_head": (head(), (0.0, 0.0, 1.0), "white", "strength", 1),
     }
     for leaf in VARIANTS:
         out[f"jenga_tool_force_{leaf:.0f}"] = (

@@ -186,7 +186,7 @@ def test_clearances_and_bolts() -> None:
 
 def test_wires_reach() -> None:
     c = tw.checks()
-    # 서보에 딸려 온 18 cm 선이 선 홈을 지나 상자의 단자에 닿고 5 cm 넘게 남는다 (상자를 그만큼 옮겨 놓을 수 있다)
+    # 서보에 딸려 온 18 cm 선이 선 홈과 바닥판의 홈을 지나 상자의 단자에 닿고 5 cm 넘게 남는다
     assert c["서보 선이 쓰는 길이"] < tw.CABLE - 50.0
     # 선 홈은 굴림대 축 자리 사이로 접시 테를 나간다
     ex = tw.groove_exit()
@@ -227,7 +227,7 @@ def test_parts_print_without_support() -> None:
     over = overhangs(shape, up)
     assert over.total == pytest.approx(over.flat) and 1500.0 < over.flat < 1900.0
     assert all(spot[1] == pytest.approx(1.0) for spot in over.spots)  # 높이 0.6 (반올림)
-    for name in ("ttw_top_jenga", "ttw_sleeve", "ttw_board_box", "ttw_fit_hub", "ttw_fit_tray_a"):
+    for name in ("ttw_top_jenga", "ttw_sleeve", "ttw_fit_box", "ttw_fit_hub", "ttw_fit_tray_a"):
         shape, up, *_ = {**made, **fits}[name]
         assert overhangs(shape, up).total < 1.0, name
 
@@ -247,7 +247,6 @@ def test_assembly_does_not_overlap_and_the_plate_turns_free() -> None:
         "서보",
         "도는 판",
         "젠가 상판",
-        "보드 상자",
         "OpenRB-150",
         "서보 선",
     } <= set(names)
@@ -353,7 +352,10 @@ def test_tray_grips_a_first_layer_and_lifts_off() -> None:
 def test_base_seats_the_servo_and_routes_the_wire() -> None:
     base = tw.base()
     b = base.bounding_box()
-    assert b.min.Z == pytest.approx(0.0) and b.size.X == pytest.approx(2 * tw.BASE_R, abs=0.05)
+    assert b.min.Z == pytest.approx(0.0) and b.size.Y == pytest.approx(2 * tw.BASE_R, abs=0.05)
+    # x는 붙은 보드 상자의 바깥 벽(−x)에서 받침 테(+x)까지
+    assert b.min.X == pytest.approx(tw.BOX_AT[0] - tw.BOX[1] / 2, abs=0.05)
+    assert b.max.X == pytest.approx(tw.BASE_R, abs=0.05)
     # 서보는 자리에 앉고, 양옆 벽은 플러그 자리에서 위까지 트인다
     assert solid(base & tw.servo()).volume < 0.01
     assert base.is_inside((0.0, 5.0, tw.SERVO_SEAT - 0.3))
@@ -365,8 +367,8 @@ def test_base_seats_the_servo_and_routes_the_wire() -> None:
         assert not base.is_inside((s * (tw.POCKET_HX - 1.0), plug[1], tw.SERVO_SEAT + 5.0)), s
         assert base.is_inside((s * (tw.POCKET_HX - 1.0), -5.0, tw.SERVO_SEAT + 5.0)), s
         assert base.is_inside((s * (tw.POCKET_HX - 1.0), 20.0, tw.SERVO_SEAT + 5.0)), s
-    # 선 홈이 −x 쪽 플러그 틈에서 접시 테 밖까지 이어진다 (바닥 살이 남는다)
-    for s_along in (2.0, 20.0, 31.0, 45.0, 55.0):
+    # 선 홈이 −x 쪽 플러그 틈에서 접시 테 밖, 바닥판을 지나 상자 벽 앞까지 이어진다 (바닥 살이 남는다)
+    for s_along in (2.0, 20.0, 31.0, 45.0, 55.0, 60.0, tw.channel_end() - 0.5):
         x, y, _ = tw._groove_frame(s_along)
         assert not base.is_inside((x, y, tw.SKIN + 0.5)), s_along
         assert base.is_inside((x, y, tw.SKIN - 0.3)), s_along
@@ -404,6 +406,35 @@ def test_board_box_takes_the_pins() -> None:
     # 다이나믹셀 단자 앞의 벽이 트여 있다
     port = tw.dxl_port()
     assert not placed_box.is_inside((port[0] + 2.5, port[1], port[2]))
+
+
+@shapes
+def test_board_box_is_part_of_the_base() -> None:
+    """보드 상자는 받침과 한 부품이다 (2026-12-15 사용자): 받침이 상자의 기둥을 품고, 바닥판이 받침 테와 상자를 잇는다.
+    보드는 받침과 겹치지 않고, 선 홈 끝은 상자 벽에 닿지 않는다."""
+    base = tw.base()
+    a = math.radians(tw.BOX_TURN)
+
+    def placed(x: float, y: float) -> tuple[float, float]:
+        return (
+            tw.BOX_AT[0] + x * math.cos(a) - y * math.sin(a),
+            tw.BOX_AT[1] + x * math.sin(a) + y * math.cos(a),
+        )
+
+    for x, y in tw._board_holes():
+        assert base.is_inside((*placed(x + tw.STANDOFF_R - 0.4, y), tw.BOARD_Z - 0.2)), (x, y)
+        assert not base.is_inside((*placed(x, y), tw.BOARD_Z - 1.0)), (x, y)  # M2 구멍
+    # 바닥판: 받침 테와 상자 벽 사이 (선 홈 밖)
+    rim_x = -math.sqrt(tw.BASE_R**2 - tw.BOX_AT[1] ** 2)
+    mid = ((rim_x + tw._box_wall_x()) / 2, tw.BOX_AT[1])
+    assert base.is_inside((*mid, tw.FLOOR_T / 2))
+    assert not base.is_inside((*mid, tw.FLOOR_T + 0.3))  # 바닥판 위는 비었다
+    # 상자가 받침 둘레의 테 밖에 있어 도는 판(반지름 PLATE_R)과 멀다
+    assert -tw._box_wall_x() > tw.BASE_R + 5.0
+    assert solid(tw.board() & base).volume < 0.01
+    # 상자 시험편은 받침에 붙는 상자와 같은 형상이다
+    fit = tw._box_place(tw.coupons()["ttw_fit_box"][0])
+    assert solid(fit & base).volume == pytest.approx(fit.volume, rel=1e-3)
 
 
 @shapes

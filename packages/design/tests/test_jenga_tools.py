@@ -156,7 +156,7 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
         shape, up, _color, preset, _n = made[f"jenga_tool_force_{leaf:.0f}"]
         assert up == (0.0, 1.0, 0.0) and preset == "strength"
         assert shape.bounding_box().size.Y == pytest.approx(2 * jt.BODY_HW)
-    assert made["jenga_tool_head"][4] == 2  # 거치대 두 칸
+    assert made["jenga_tool_head"][4] == 1  # 머리 하나에 힘 재는 부분을 바꿔 끼운다
 
 
 @shapes

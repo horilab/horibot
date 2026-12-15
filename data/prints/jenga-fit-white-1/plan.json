@@ -1,0 +1,118 @@
+{
+ "name": "jenga-fit-white-1",
+ "made": "2026-12-15T12:06:38",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-412720.3mf",
+   "image": "01-white-412720.png",
+   "color": "white",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 145,
+   "grams": 71.4,
+   "parts": [
+    {
+     "file": "jenga_tool_force_44.stl",
+     "label": "힘 재는 부분 (판 44 mm)",
+     "module": "jenga_tools",
+     "count": 1,
+     "sha": "087ef1cb7733",
+     "height_mm": 8.0,
+     "base_mm2": 2281,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_box.stl",
+     "label": "보드 상자 시험편 (OpenRB-150 끼워 보기)",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "4495fb014f1f",
+     "height_mm": 19.0,
+     "base_mm2": 2400,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_seat.stl",
+     "label": "서보 자리 시험편",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "a146d97a0a8c",
+     "height_mm": 25.2,
+     "base_mm2": 2180,
+     "overhang_mm2": 8,
+     "slender": false
+    },
+    {
+     "file": "jenga_tool_head.stl",
+     "label": "휘는 손끝 머리",
+     "module": "jenga_tools",
+     "count": 1,
+     "sha": "37cd6f4d9b03",
+     "height_mm": 22.0,
+     "base_mm2": 465,
+     "overhang_mm2": 81,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_axle.stl",
+     "label": "굴림대 축 시험편",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "b2c056a036a6",
+     "height_mm": 29.8,
+     "base_mm2": 171,
+     "overhang_mm2": 10,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_hub.stl",
+     "label": "통 시험편 (혼, 휘는 팔)",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "0190aad89374",
+     "height_mm": 4.0,
+     "base_mm2": 1926,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_sleeve_495.stl",
+     "label": "굴림대 통 4.95",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "e37742f1f634",
+     "height_mm": 5.4,
+     "base_mm2": 29,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_sleeve_500.stl",
+     "label": "굴림대 통 5.00",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "f2e34523faa6",
+     "height_mm": 5.4,
+     "base_mm2": 29,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_fit_sleeve_505.stl",
+     "label": "굴림대 통 5.05",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "b44be215f13e",
+     "height_mm": 5.4,
+     "base_mm2": 29,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

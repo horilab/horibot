@@ -698,6 +698,11 @@ def _module_items(module: str, part: str | None, color: str | None, cfg: PrintCo
     mod = importlib.import_module(f"horibot_design.parts.{module}")
     printed: dict[str, tuple[Any, ...]] = mod.printed()
     labels: dict[str, str] = getattr(mod, "LABELS", {})
+    if part is not None and part not in printed and hasattr(mod, "coupons"):
+        # 부품 모듈의 맞춤 시험편 (coupons(), COUPON_LABELS)은 이름으로만 고른다. 모듈 이름만 주면 printed()의 부품만 든다
+        fits: dict[str, tuple[Any, ...]] = mod.coupons()
+        if part in fits:
+            printed, labels = fits, getattr(mod, "COUPON_LABELS", {})
     out: list[Item] = []
     for name in [part] if part else list(printed):
         if name not in printed:

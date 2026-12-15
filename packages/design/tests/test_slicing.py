@@ -306,6 +306,21 @@ def test_item_specs() -> None:
         sl.parse_items(["wrist.wrist_body:0"], CFG)
 
 
+@pytest.mark.shapes
+def test_part_module_coupons_are_picked_by_name() -> None:
+    """부품 모듈의 맞춤 시험편(coupons())은 이름으로 고르고, 모듈 이름만 주면 들지 않는다."""
+    items = sl.parse_items(["turntable_wide.ttw_fit_box", "turntable_wide.ttw_fit_tray_a"], CFG)
+    assert [(i.module, i.name, i.color, i.count) for i in items] == [
+        ("turntable_wide", "ttw_fit_box", "white", 1),
+        ("turntable_wide", "ttw_fit_tray_a", "black", 1),
+    ]
+    assert items[0].label.startswith("보드 상자 시험편")
+    whole = {i.name for i in sl.parse_items(["turntable_wide"], CFG)}
+    assert "ttw_base" in whole and not any(name.startswith("ttw_fit") for name in whole)
+    with pytest.raises(ValueError, match="없다"):
+        sl.parse_items(["turntable_wide.ttw_fit_nothing"], CFG)
+
+
 @pytest.mark.parametrize(
     ("up", "height"),
     [

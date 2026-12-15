@@ -503,7 +503,9 @@ def _printed_shape(module: str, name: str, cache: dict[str, Any]) -> Any:
         return oriented(make(), (0.0, 0.0, 1.0)) if make else None
     if module not in cache:
         try:
-            cache[module] = importlib.import_module(f"horibot_design.parts.{module}").printed()
+            mod = importlib.import_module(f"horibot_design.parts.{module}")
+            # 부품 모듈의 맞춤 시험편(coupons())도 출력 준비 도구처럼 이름으로 찾는다
+            cache[module] = {**(mod.coupons() if hasattr(mod, "coupons") else {}), **mod.printed()}
         except (ImportError, AttributeError):
             cache[module] = {}
     entry = cache[module].get(name)
