@@ -30,7 +30,7 @@ PUSH_MAX = 1.7  # 밀 때 탑 아래로 전해지는 가장 큰 힘 [N] (휘는 
 def test_stack_is_low_and_wide() -> None:
     # 쌓임: 바닥 살 + 플러그 자리 + 서보와 혼 + 통 + 당김 + 상판 = 탑 밑면
     stack = tw.SKIN + tw.PLUG_ROOM + tt.X330_HORN_TOP + tw.HUB_T + tw.PULL + tw.TOP_T
-    assert stack == pytest.approx(tw.TOWER_Z) and tw.TOWER_Z == pytest.approx(39.8)
+    assert stack == pytest.approx(tw.TOWER_Z) and tw.TOWER_Z == pytest.approx(42.4)
     assert tw.PLUG_ROOM >= 7.0  # 12-13 설계가 서보 뒷면 밑에 둔 자리 (잰 값이 아니다)
     # 받침 바닥 130 ~ 150, 도는 판 약 120, 판이 탑의 대각선(106)보다 크다
     assert 130.0 <= 2 * tw.BASE_R <= 150.0

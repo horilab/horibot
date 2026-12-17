@@ -6,9 +6,10 @@
 벽은 −x와 −y 쪽이고 누름판은 +x와 +y 쪽이다.
 
 정한 것과 까닭
-- 높이: 탑 밑면 39.8 mm. 쌓임은 바닥 살 0.6 + 플러그 자리 7.4 + 서보와 혼 26 + 혼에 무는 통 2.4 + 당김 0.4 + 상판 3.0이다.
-  서보 뒷면에 꽂는 플러그 자리(7.4, 확인 필요)가 높이를 정한다. 통을 판 속에 넣어 12-14 셈(44)보다 4 mm 낮다.
-- 넓이: 받침 바닥 지름 140, 도는 판 122, 상판 121. 가로 : 높이는 3.5 : 1이다. 치마가 받침 속을 다 덮어, 보이는 것은
+- 높이: 탑 밑면 42.4 mm. 쌓임은 바닥 살 0.6 + 플러그 자리 10.0 + 서보와 혼 26 + 혼에 무는 통 2.4 + 당김 0.4 + 상판 3.0이다.
+  서보 뒷면에 꽂는 플러그 자리가 높이를 정한다. 플러그가 뒷면에서 나오는 길이는 공식 치수에 없고 재지 않아, 12-13
+  가정(7.4)보다 2.6 넉넉히 두었다 (2026-12-17: 시험편 없이 진짜 부품을 바로 뽑기로 해서).
+- 넓이: 받침 바닥 지름 140, 도는 판 122, 상판 121. 가로 : 높이는 3.3 : 1이다. 치마가 받침 속을 다 덮어, 보이는 것은
   낮은 북 하나와 그 둘레의 접시 테뿐이다.
 - 굴림대는 625ZZ 여섯 (가진 것 20개), 반지름 48. 받치는 여섯모의 가장 좁은 폭이 41.6 mm라 1층(37.5 ~ 39)이 어느 쪽으로도
   그 안이다. 넷이면 같은 반지름에서 33.9 mm라 1층 가장자리가 받침 밖으로 나간다.
@@ -72,12 +73,12 @@ BASE_R = 70.0
 FLOOR_T = 2.4
 RIM = (67.0, 6.0)  # 접시 테: 안쪽 반지름, 윗면 높이
 SKIN = 0.6  # 선 홈과 플러그 자리 밑에 남기는 바닥 살
-SERVO_SEAT = 8.0  # 서보 뒷면이 앉는 높이
+SERVO_SEAT = 10.6  # 서보 뒷면이 앉는 높이
 PLUG_ROOM = (
     SERVO_SEAT - SKIN
-)  # 서보 뒷면 밑의 플러그와 꺾은 선 자리 7.4 (확인 필요: 12-13 설계의 7과 같은 가정)
-BODY_TOP = SERVO_SEAT + X330_BODY  # 31
-HORN_TOP = SERVO_SEAT + tt.X330_HORN_TOP  # 34
+)  # 서보 뒷면 밑의 플러그와 꺾은 선 자리 10.0 (확인 필요: 재지 않아 12-13 가정 7.4보다 2.6 넉넉히, 2026-12-17)
+BODY_TOP = SERVO_SEAT + X330_BODY  # 33.6
+HORN_TOP = SERVO_SEAT + tt.X330_HORN_TOP  # 36.6
 POCKET_WALL = 2.4
 POCKET_TOP = 24.0  # 서보 자리 벽의 높이
 POCKET_HX = X330_HW + SERVO_CLEAR + POCKET_WALL  # 12.7
@@ -118,15 +119,15 @@ RING_BOSS = (RING_FACE - 7.0, 4.5)  # 축 자리 돋움: 안쪽 반지름, 반�
 # ---- 도는 판 ----
 HUB_T = 2.4  # 혼에 무는 통의 두께
 PULL = 0.4  # 혼이 통을 당겨 내리는 양 (셈. 높이 오차 ±0.4를 받아 0 ~ 0.8)
-PLATE_TOP = HORN_TOP + HUB_T + PULL  # 36.8
+PLATE_TOP = HORN_TOP + HUB_T + PULL  # 39.4
 PLATE_T = 4.0
-PLATE_UNDER = PLATE_TOP - PLATE_T  # 32.8
+PLATE_UNDER = PLATE_TOP - PLATE_T  # 35.4
 PLATE_R = 61.0
 TRACK_DEPTH = 1.0
-TRACK_Z = PLATE_UNDER + TRACK_DEPTH  # 굴림대 꼭대기 33.8
+TRACK_Z = PLATE_UNDER + TRACK_DEPTH  # 굴림대 꼭대기 36.4
 TRACK_SIDE = 0.8  # 굴림대 길 홈과 굴림대 옆면 사이 (가운데는 혼이 잡는다. 홈은 닿지 않는다)
-ROLLER_Z = TRACK_Z - BRG_OD / 2  # 축 높이 25.8
-RING_TOP = ROLLER_Z + 4.0  # 고리 벽 윗면 29.8
+ROLLER_Z = TRACK_Z - BRG_OD / 2  # 축 높이 28.4
+RING_TOP = ROLLER_Z + 4.0  # 고리 벽 윗면 32.4
 SKIRT = (59.0, PLATE_R, FLOOR_T + 1.0)  # 치마: 안·바깥 반지름, 아래 끝 높이
 HUB_R = 12.5
 HORN_LIP = (
@@ -166,7 +167,7 @@ RELIEF = 0.6  # 누름판이 판에 끌리지 않게 판 윗면을 낮춘 깊이
 # ---- 젠가 상판 ----
 TOP_R = 60.5
 TOP_T = 3.0
-TOWER_Z = PLATE_TOP + TOP_T  # 탑 밑면 39.8
+TOWER_Z = PLATE_TOP + TOP_T  # 탑 밑면 42.4
 TOP_HOLE_R = 8.6  # 가운데 구멍 (혼 나사 M2 머리 자리. 가운데 블록이 덮는다)
 BLOCK = jb.LENGTH  # 75
 TRAY_IN = BLOCK  # 기준 벽 사이에 드는 1층의 이름 너비
@@ -255,7 +256,9 @@ LABELS = {
     "ttw_base": "돌림판 받침 (보드 상자 붙음)",
     "ttw_plate": "도는 판",
     "ttw_top_jenga": "젠가 상판 (1층 쟁반)",
-    "ttw_sleeve": "굴림대 통",
+    "ttw_sleeve": "굴림대 통 5.00",
+    "ttw_sleeve_495": "굴림대 통 4.95",
+    "ttw_sleeve_505": "굴림대 통 5.05",
     "ttw_strap": "서보 누름쇠",
 }
 COUPON_LABELS = {
@@ -994,7 +997,11 @@ def printed() -> dict[str, tuple[Compound, tuple[float, float, float], str, str,
         "ttw_base": (base(), UP, "white", "strength", 1),
         "ttw_plate": (plate(), DOWN, "white", "strength", 1),
         "ttw_top_jenga": (top(), UP, "black", "strength", 1),
-        "ttw_sleeve": (sleeve(), UP, "white", "strength", 7),  # 여섯과 예비 하나
+        # 굴림대 통은 바깥 지름 셋을 일곱씩(여섯과 예비 하나) 뽑아 베어링에 맞는 것을 쓴다 (2026-12-17: 시험편 없이
+        # 바로 뽑는다. 프린터를 수리 보내기 전이라 다시 뽑을 수 없을 수 있다)
+        "ttw_sleeve": (sleeve(), UP, "white", "strength", 7),
+        "ttw_sleeve_495": (sleeve(4.95), UP, "white", "strength", 7),
+        "ttw_sleeve_505": (sleeve(5.05), UP, "white", "strength", 7),
         "ttw_strap": (strap(), (0.0, 1.0, 0.0), "white", "strength", 1),
     }
 

@@ -8,6 +8,28 @@ from __future__ import annotations
 
 from horibot_design.guide.model import PrintGuide
 
+JENGA_TOOL = PrintGuide(
+    id="jenga-tool-print",
+    title="젠가 휘는 손끝 출력 (도구 하나)",
+    sub=(
+        "흰 판 하나: 휘는 손끝 머리 하나와 판 44 힘 재는 부분 하나 (1시간 1분, 31.1 g). 돌림판과 거치대는 이 도구를 실물로 "
+        '본 뒤에 뽑는다 (사용자 2026-12-15 "돌림판말고 도구만"). M3 × 8 하나와 M3 너트 하나로 묶고, 표식 홈 여섯에 펜을 '
+        "칠한다"
+    ),
+    bundles=("jenga-tool-white-1",),
+)
+
+JENGA_TURNTABLE = PrintGuide(
+    id="jenga-turntable-print",
+    title="젠가 돌림판 출력 (길 1)",
+    sub=(
+        "흰 두 판과 검정 한 판: 도는 판·서보 누름쇠·굴림대 통 세 크기 (2시간 4분, 67.2 g), 받침 (3시간 5분, 103.8 g), "
+        '젠가 상판 (1시간 7분, 37.6 g). 시험편 없이 진짜 부품을 바로 뽑는다 (사용자 2026-12-17 "돌림판은 너말대로"). '
+        "굴림대 통은 베어링에 맞는 크기 하나를 골라 쓴다"
+    ),
+    bundles=("jenga-turntable-rest-1", "jenga-turntable-base-1", "jenga-turntable-top-1"),
+)
+
 JENGA_FIT = PrintGuide(
     id="jenga-fit-print",
     title="젠가 도구·돌림판 맞춤 시험편 출력",

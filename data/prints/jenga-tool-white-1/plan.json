@@ -1,0 +1,41 @@
+{
+ "name": "jenga-tool-white-1",
+ "made": "2026-12-15T13:12:07",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-888bdc.3mf",
+   "image": "01-white-888bdc.png",
+   "color": "white",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 61,
+   "grams": 31.1,
+   "parts": [
+    {
+     "file": "jenga_tool_head.stl",
+     "label": "휘는 손끝 머리",
+     "module": "jenga_tools",
+     "count": 1,
+     "sha": "37cd6f4d9b03",
+     "height_mm": 22.0,
+     "base_mm2": 465,
+     "overhang_mm2": 81,
+     "slender": false
+    },
+    {
+     "file": "jenga_tool_force_44.stl",
+     "label": "힘 재는 부분 (판 44 mm)",
+     "module": "jenga_tools",
+     "count": 1,
+     "sha": "087ef1cb7733",
+     "height_mm": 8.0,
+     "base_mm2": 2281,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

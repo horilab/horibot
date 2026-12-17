@@ -1,0 +1,30 @@
+{
+ "name": "jenga-turntable-top-1",
+ "made": "2026-12-17T16:26:11",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-black-08fcfa.3mf",
+   "image": "01-black-08fcfa.png",
+   "color": "black",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 67,
+   "grams": 37.6,
+   "parts": [
+    {
+     "file": "ttw_top_jenga.stl",
+     "label": "젠가 상판 (1층 쟁반)",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "21ed4a9ba8ea",
+     "height_mm": 11.6,
+     "base_mm2": 10500,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

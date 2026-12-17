@@ -1,6 +1,8 @@
 """젠가 도구 (jenga 갈래 007, 2026-12-15 설계): 그리퍼가 집어 쓰는 출력 도구.
 
-- 휘는 손끝 (`flex_tip`) = 머리 (`head`) + 바꿔 끼우는 힘 재는 부분 (`cartridge`) + 조임 볼트 하나.
+- 휘는 손끝 (`flex_tip`) = 머리 (`head`) + 힘 재는 부분 (`cartridge`) + 조임 볼트 하나. 도구는 하나(판 길이 LEAF)다.
+  머리는 홈이 위로, 힘 재는 부분은 눕혀 뽑아야 해서(머리가 두께 방향으로 몸보다 넓다) 두 조각으로 뽑고 볼트 하나로 한 번
+  묶는다 (바꿔 끼우려는 것이 아니다, 2026-12-15 사용자 "도구 교체말고 도구 하나로").
   - 머리: 블록을 짧게 자른 꼴에 블록과 같은 홈(parts/jenga.slot). 오므린 손가락 끝을 넣고 벌려 쥔다. 손가락 어깨가
     얹히는 곳이 x ±13 mm까지라 길이를 30 mm로 줄였다: 머리 끝 모서리가 표식의 시선을 덜 가린다. 밑면에 제비꼬리 홈.
   - 힘 재는 부분: 한 덩어리로 눕혀 뽑는다 (도구 y가 위). 단면이 xz 평면 한 장이라 얇은 판의 단면(두께 × 길이)이 벽 줄로
@@ -8,9 +10,9 @@
     - 틀: 제비꼬리, 머리 밑의 판, −x 기둥. 덩이: +x 기둥, 발, 가는 끝, 양 끝의 바깥 기둥. 판 두 장이 틀 기둥과 덩이
       기둥을 나란히 잇는다. 끝을 밀면 덩이가 도구 축을 따라 곧게 움직인다.
     - 멈춤턱 둘 (STOP): 덩이 기둥 위 끝과 틀 판 밑, 틀 기둥 밑 끝과 발. 끝이 미는 줄(x = 0)의 양쪽에 있다.
-    - 단단함 (셈, PLA E 3 GPa 가정): 2 × E × 판 폭 × 판 두께³ ÷ 판 길이³. 바깥 꼴과 표식 자리는 모두 같고 판 길이만
-      다르다 (VARIANTS). 뽑은 것마다 눈금 접시로 잰다.
-  - 끼우기: 힘 재는 부분의 제비꼬리를 머리 밑 홈에 +y 쪽에서 밀어 넣어 막힌 끝에 대고, 머리 +x 끝면의 M3 × 8 볼트
+    - 단단함 (셈, PLA E 3 GPa 가정): 2 × E × 판 폭 × 판 두께³ ÷ 판 길이³. 판 길이로만 바뀐다. 실물에서 다른 단단함이
+      필요하다고 나오면 판 길이 후보(VARIANTS)로 도구를 하나 더 뽑는다. 뽑은 것마다 눈금 접시로 잰다.
+  - 조립: 힘 재는 부분의 제비꼬리를 머리 밑 홈에 +y 쪽에서 밀어 넣어 막힌 끝에 대고, 머리 +x 끝면의 M3 × 8 볼트
     (2.5 mm 렌치) 하나를 조인다. 볼트 끝이 제비꼬리의 기운 옆면을 밀어 반대쪽 옆면에 붙이고, 기운 면이 판을 머리
     밑면으로 당겨 붙인다. 자리는 고정 옆면(x), 머리 밑면(z), 막힌 끝(y)이 정한다. 미는 힘은 판 윗면에서 머리 밑면으로
     바로 간다.
@@ -22,7 +24,8 @@
     RULER만큼 달라, 그 어긋남이 그 자리의 "z 1 mm가 몇 화소"를 준다 (초점 거리, 깊이, 쥔 자리를 쓰지 않는다).
   - 턱은 축을 보는 면이라 카메라가 −y 쪽(J6 0° 둘레)에 있든 +y 쪽(180° 둘레)에 있든 같은 턱을 읽는다.
   - 몸이 xz 평면의 얇은 한 장(두께 8 mm)이라 밀 때 카메라에는 모로 선다: 과녁 블록과 그 둘레가 처음 그림만큼 보인다.
-- 거치대 (`holder`): 머리가 얹히는 선반(칸 둘). 힘 재는 부분은 칸의 틈으로 내려간다. 뒤판을 바닥에 눕혀 뽑는다.
+- 거치대 (`holder`): 머리가 얹히는 선반(칸 둘: 둘째 칸은 도구를 하나 더 뽑을 때의 자리). 힘 재는 부분은 칸의 틈으로
+  내려간다. 뒤판을 바닥에 눕혀 뽑는다.
 - 눈금 접시 (`dish`): 끝의 가로 구멍에 M3 × 12 볼트로 거는 접시. 블록(잰 값 11.93 g)을 0 ~ 5개 얹는다.
 
 좌표 (도구): x가 손가락이 벌어지는 쪽(머리 길이), y가 머리 폭(−y가 J6 0°에서 D405 쪽), z가 플랜지 쪽이고 머리 윗면이
@@ -105,9 +108,11 @@ MARK = (1.2, 0.4)  # 표식 홈의 폭(y)과 깊이(z)
 MARK_HALF = 1.5  # 표식 줄의 반길이 (x)
 ID_NOTCH_X = 10.0  # 판 길이를 가르는 금의 첫 자리 (−x 쪽, 3 mm 간격)
 E_PLA = 3000.0  # N/mm² (확인 필요)
-# 뽑아 견줄 힘 재는 부분 (판 길이). 셈 단단함 0.20, 0.29, 0.41, 0.57 N/mm. studies/jenga_tool_view가 하나하나 본다
+# 판 길이 후보 (셈 단단함 0.20, 0.29, 0.41, 0.57 N/mm). studies/jenga_tool_view가 하나하나 본다. 도구는 LEAF 하나로
+# 뽑고, 실물에서 다른 단단함이 필요하다고 나오면 이 가운데 하나로 도구를 머리째 하나 더 뽑는다 (2026-12-15 사용자:
+# "도구 교체말고 도구 하나로")
 VARIANTS = (50.0, 44.0, 39.0, 35.0)
-SOFT, STIFF = 44.0, 35.0  # 거치대 두 칸에 두는 둘 (머리 둘)
+LEAF = 44.0  # 뽑는 도구의 판 길이: 멈춤턱에 닿는 힘(셈 0.87 N)이 탑 전체가 판에서 밀리기 시작하는 힘(셈 약 0.9 N)과 같다
 
 
 def layout(leaf: float) -> dict[str, float]:
@@ -247,8 +252,8 @@ def _mark_groove(x: float, z: float) -> Compound:
     )
 
 
-def cartridge(leaf: float = SOFT) -> Compound:
-    """바꿔 끼우는 힘 재는 부분 한 덩어리 (도구 좌표, 머리 밑면 SEAT_Z에 앉는다). −y 면을 바닥에 놓고 뽑는다."""
+def cartridge(leaf: float = LEAF) -> Compound:
+    """힘 재는 부분 한 덩어리 (도구 좌표, 머리 밑면 SEAT_Z에 앉는다). −y 면을 바닥에 놓고 뽑는다."""
     if leaf not in VARIANTS:
         raise ValueError(f"판 길이 {leaf}는 VARIANTS에 없다")
     p = layout(leaf)
@@ -319,7 +324,8 @@ def cartridge(leaf: float = SOFT) -> Compound:
     for s in (1, -1):
         for x, z, _part in mark_points():
             body = solid(body - _mark_groove(s * x, z))
-    # 판 길이를 눈으로 가르는 금: 발 밑면의 −x 쪽(힘이 지나지 않는 쪽)에 VARIANTS의 차례 + 1개 (무른 것이 하나)
+    # 판 길이를 눈으로 가르는 금: 발 밑면의 −x 쪽(힘이 지나지 않는 쪽)에 VARIANTS의 차례 + 1개 (무른 것이 하나). 도구를
+    # 하나 더 뽑으면 둘을 이것으로 가른다
     for k in range(VARIANTS.index(leaf) + 1):
         x = -(ID_NOTCH_X + 3.0 * k)
         body = solid(body - bar(x - 1.2, x, p["foot_bot"] - 1.0, p["foot_bot"] + 1.0))
@@ -328,7 +334,7 @@ def cartridge(leaf: float = SOFT) -> Compound:
     return body
 
 
-def flex_tip(leaf: float = SOFT) -> Compound:
+def flex_tip(leaf: float = LEAF) -> Compound:
     """휘는 손끝: 머리에 힘 재는 부분을 끼우고 볼트를 조인 모습 (머리 윗면이 z = 0). 가림 검사가 이 형상을 쓴다."""
     return Compound([head(), cartridge(leaf), clamp_bolt()])
 
@@ -347,7 +353,7 @@ class Mark:
     face: str
 
 
-def mark_set(leaf: float = SOFT) -> list[Mark]:
+def mark_set(leaf: float = LEAF) -> list[Mark]:
     """표식 전부 (studies/jenga_tool_view가 J6마다 가운데와 양 끝이 보이는지 본다): 도구의 +x 끝과 −x 끝에 한 벌씩,
     벌마다 틀 둘과 덩이 하나. 모두 도구 축을 보는 턱(법선 +z) 위의 x 방향 줄이다. 판 길이와 상관없이 같은 자리다."""
     return [
@@ -370,7 +376,7 @@ def flange_t_tool() -> np.ndarray:
     )
 
 
-def ink(leaf: float = SOFT) -> Compound:
+def ink(leaf: float = LEAF) -> Compound:
     """표식 홈에 칠한 펜 (그림용 얇은 판)."""
     out = Compound([])
     w, depth = MARK
@@ -380,7 +386,7 @@ def ink(leaf: float = SOFT) -> Compound:
     return solid(out)
 
 
-def length(leaf: float = SOFT) -> float:
+def length(leaf: float = LEAF) -> float:
     """머리 윗면에서 끝까지 [mm]."""
     return -layout(leaf)["tip_end"]
 
@@ -466,7 +472,7 @@ def holder() -> Compound:
     return out
 
 
-def tool_on_holder(slot: int, leaf: float = SOFT) -> tuple[float, float, float]:
+def tool_on_holder(slot: int, leaf: float = LEAF) -> tuple[float, float, float]:
     """칸 slot(0, 1)에 얹힌 도구의 머리 윗면 가운데 (거치대 좌표). 도구의 x는 거치대의 y다 (볼트가 뒤판 쪽)."""
     return (SLOT_X[slot], TOOL_Y, SHELF_Z + HEAD[2])
 
@@ -515,27 +521,19 @@ def dish() -> Compound:
 # ---- 출력 ----
 LABELS = {
     "jenga_tool_head": "휘는 손끝 머리",
-    **{f"jenga_tool_force_{leaf:.0f}": f"힘 재는 부분 (판 {leaf:.0f} mm)" for leaf in VARIANTS},
+    f"jenga_tool_force_{LEAF:.0f}": f"힘 재는 부분 (판 {LEAF:.0f} mm)",
     "jenga_tool_holder": "도구 거치대",
     "jenga_tool_dish": "눈금 접시",
 }
 
 
 def printed() -> dict[str, tuple[Compound, Up, str, str, int]]:
-    """뽑는 부품: 형상, 뽑을 때 위, 색, 프리셋, 개수. 모두 흰색이다 (표식은 홈에 어두운 펜). 머리는 하나이고 힘 재는
-    부분을 바꿔 끼워 단단함을 고른다 (2026-12-15 사용자). 힘 재는 부분은 단단함마다 하나다 (고른 뒤에 여벌을 더 뽑는다).
-    판 중에 두 단단함을 사람 없이 바꿔 써야 한다고 나오면 그때 머리를 하나 더 뽑아 거치대의 둘째 칸에 둔다."""
+    """뽑는 부품: 형상, 뽑을 때 위, 색, 프리셋, 개수. 모두 흰색이다 (표식은 홈에 어두운 펜). 도구 하나 = 머리 하나 + 힘 재는
+    부분(판 LEAF) 하나 (2026-12-15 사용자 "도구 교체말고 도구 하나로"). 다른 단단함은 실물 시험 뒤 도구째 하나 더 뽑는다."""
     out: dict[str, tuple[Compound, Up, str, str, int]] = {
         "jenga_tool_head": (head(), (0.0, 0.0, 1.0), "white", "strength", 1),
+        f"jenga_tool_force_{LEAF:.0f}": (cartridge(LEAF), (0.0, 1.0, 0.0), "white", "strength", 1),
     }
-    for leaf in VARIANTS:
-        out[f"jenga_tool_force_{leaf:.0f}"] = (
-            cartridge(leaf),
-            (0.0, 1.0, 0.0),
-            "white",
-            "strength",
-            1,
-        )
     out["jenga_tool_holder"] = (holder(), (0.0, -1.0, 0.0), "white", "standard", 1)
     out["jenga_tool_dish"] = (dish(), (1.0, 0.0, 0.0), "white", "standard", 1)
     return out

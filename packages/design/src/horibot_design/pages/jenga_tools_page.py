@@ -38,15 +38,10 @@ PUSH = 30.0  # 미는 깊이 (38 mm는 블록 무게 가운데가 받침 끝 밖
 HOLDER_AT = (30.0, 235.0)  # 거치대 가운데 (책상 왼쪽 뒤, 돌림판 옆)
 HOLDER_YAW = 0.0  # 칸이 로봇(−y) 쪽으로 열린다
 SHOW_X = 235.0  # 부품 보기 줄 (x)
-SHOW_Y = {44.0: 5.0}  # 부품 보기에서 선 도구 (판 44를 끼운 것 하나)의 자리 (y)
-SPARE_AT = {
-    50.0: (215.0, 95.0),
-    39.0: (215.0, -85.0),
-    35.0: (215.0, -175.0),
-}  # 눕힌 여벌의 가운데 (x, y)
+SHOW_Y = {jt.LEAF: 5.0}  # 부품 보기에서 선 도구 하나의 자리 (y)
 SHOW_Z = 30.0  # 부품 보기에서 도구 끝의 높이
 SWAP_LIFT = 28.0  # 끼우기 장면에서 머리를 들어 올린 양
-TIP_H = gp.H_SHOULDER + jt.length(jt.SOFT)  # 플랜지 면에서 도구 끝까지
+TIP_H = gp.H_SHOULDER + jt.length(jt.LEAF)  # 플랜지 면에서 도구 끝까지
 HOLD_OPEN = 10.0  # 홈 안에서 벌린 손가락 폭 (블록 홈 잡기와 같음)
 FRONT_OPEN = 31.0  # 앞에서 양옆으로 물러 갈 때 (폭 25 + 3 mm씩)
 TOOL_G = 31.0  # 도구 무게 [g] (설계 A의 셈 약 30 g)
@@ -162,12 +157,6 @@ def _show_T(leaf: float) -> np.ndarray:
     return _frame(np.array([0.0, -1.0, 0.0]), Z, (SHOW_X, SHOW_Y[leaf], SHOW_Z + jt.length(leaf)))
 
 
-def _spare_T(leaf: float, at: tuple[float, float]) -> np.ndarray:
-    """여벌 힘 재는 부분: 뽑힌 그대로(−y 면이 책상) 눕혀, 긴 쪽이 베이스 x를 보게 at에 둔다."""
-    T = _bed_T(jt.cartridge(leaf), (0.0, 1.0, 0.0), (0.0, 0.0))
-    return _yaw(math.pi / 2, (at[0], at[1], 0.0)) @ T
-
-
 # ------------------------------------------------------------------------------------------------
 # 팔 자세
 
@@ -203,7 +192,7 @@ def _tool_steps(h, qs: list[np.ndarray]) -> list[np.ndarray]:  # type: ignore[no
 def reads_marks(q: np.ndarray) -> bool:
     """자세 q의 J6에서 D405가 표식 한 벌을 읽는가 (studies/jenga_tool_view, 흔든 자세까지). 카메라에 대한 도구 자리는
     J6 하나로 정해진다."""
-    return tv.readable(jt.SOFT, math.degrees(float(q[5]))) is not None
+    return tv.readable(jt.LEAF, math.degrees(float(q[5]))) is not None
 
 
 ROLLS = (0.0, 180.0, 30.0, 330.0, 150.0, 210.0, 90.0, 270.0, 60.0, 120.0, 240.0, 300.0)
@@ -300,7 +289,7 @@ OTHER_WHY = (("화면 밖", "화면 밖"), ("비스듬", "너무 비스듬"), ("
 def read_label(j6_deg: float) -> str:
     """J6에서 설계 검사(studies/jenga_tool_view, 흔든 자세까지)가 본 표식 결과를 한 줄로."""
     faces: dict[str, list[tv.MarkView]] = {}
-    for mv in tv.views(jt.SOFT, j6_deg):
+    for mv in tv.views(jt.LEAF, j6_deg):
         faces.setdefault(mv.mark.face, []).append(mv)
     whole = [face for face, mvs in faces.items() if all(mv.seen for mv in mvs)]
     a = (j6_deg + 180.0) % 360.0 - 180.0
@@ -346,26 +335,21 @@ def extras(
     sweep_tools: list[np.ndarray],
 ) -> dict[str, dict]:
     out: dict[str, dict] = {}
-    body = Compound([jt.head(), jt.cartridge(jt.SOFT)])
+    body = Compound([jt.head(), jt.cartridge(jt.LEAF)])
     bolt = jt.clamp_bolt()
-    ink = {leaf: jt.ink(leaf) for leaf in jt.VARIANTS}
+    ink = jt.ink(jt.LEAF)
 
     def tool(key: str, T: np.ndarray) -> None:
-        """머리 하나에 판 44를 끼운 도구 (판 중에 쓰는 것)."""
+        """도구 하나 (머리 + 힘 재는 부분 판 LEAF + 볼트)."""
         out[key] = {**_mesh_t(body, T, 0.08), "c": "white"}
         out[key + "-bolt"] = {**_mesh_t(bolt, T, 0.1), "c": "steel"}
-        out[key + "-ink"] = {**_mesh_t(ink[jt.SOFT], T, 0.05), "c": "ink"}
+        out[key + "-ink"] = {**_mesh_t(ink, T, 0.05), "c": "ink"}
 
-    # 부품 보기: 판 44를 끼운 도구 하나. 여벌 힘 재는 부분 셋은 뽑힌 그대로 책상에 눕혀 둔다 (도구가 넷으로 보이지 않게)
-    tool("show-44", _show_T(jt.SOFT))
-    for leaf, at in SPARE_AT.items():
-        T = _spare_T(leaf, at)
-        out[f"cart-{leaf:.0f}"] = {**_mesh_t(jt.cartridge(leaf), T, 0.08), "c": "white"}
-        out[f"cart-{leaf:.0f}-ink"] = {**_mesh_t(ink[leaf], T, 0.05), "c": "ink"}
-    # 끼우기: 머리와 볼트를 들어 올린 모습 (판 44 자리)
-    S = _show_T(jt.SOFT)
-    out["swap-cart"] = {**_mesh_t(jt.cartridge(jt.SOFT), S, 0.08), "c": "white"}
-    out["swap-cart-ink"] = {**_mesh_t(ink[jt.SOFT], S, 0.05), "c": "ink"}
+    tool("show-44", _show_T(jt.LEAF))  # 부품 보기: 도구 하나
+    # 조립: 머리와 볼트를 들어 올린 모습 (두 조각을 볼트 하나로 한 번 묶는다)
+    S = _show_T(jt.LEAF)
+    out["swap-cart"] = {**_mesh_t(jt.cartridge(jt.LEAF), S, 0.08), "c": "white"}
+    out["swap-cart-ink"] = {**_mesh_t(ink, S, 0.05), "c": "ink"}
     lifted = _move(S, (0.0, 0.0, SWAP_LIFT))
     out["swap-head"] = {**_mesh_t(jt.head(), lifted, 0.08), "c": "white"}
     out["swap-bolt"] = {**_mesh_t(bolt, lifted, 0.1), "c": "steel"}
@@ -377,11 +361,11 @@ def extras(
         tool(f"calib-{k}", T)
     for k, T in enumerate(sweep_tools):
         tool(f"sweep-{k}", T)
-    # 거치대 (도구는 하나라 칸 0에만 둔다. 칸 1은 둘째 머리를 뽑을 때의 자리)
+    # 거치대 (도구는 하나라 칸 0에만 둔다. 칸 1은 도구를 하나 더 뽑을 때의 자리)
     out["holder"] = {**_mesh_t(jt.holder(), _holder_T(), 0.1), "c": "white"}
     # 눈금 접시: 걸이 구멍이 도구 끝의 가로 구멍에, 구멍 축이 도구 y
     T = calib_tools[0]
-    hole = T @ np.array([0.0, 0.0, jt.layout(jt.SOFT)["tip_end"] + jt.HANG_HOLE[1], 1.0])
+    hole = T @ np.array([0.0, 0.0, jt.layout(jt.LEAF)["tip_end"] + jt.HANG_HOLE[1], 1.0])
     dish_T = _frame(T[:3, 1], Z, hole[:3])
     out["dish"] = {**_mesh_t(jt.dish(), dish_T, 0.1), "c": "white"}
     floor = -jt.HANGER[2]
@@ -434,7 +418,7 @@ def _block() -> Compound:
 
 def _eye_numbers() -> dict[str, float]:
     """J6 0°에서 D405가 본 표식 (흔들지 않은 자세): 비스듬함과 1 mm 휨의 화소, 거리의 범위."""
-    mvs = tv.views(jt.SOFT, 0.0, shake=False)
+    mvs = tv.views(jt.LEAF, 0.0, shake=False)
     inc = [mv.incidence for mv in mvs]
     shift = [mv.shift_px for mv in mvs if mv.mark.part == "mover"]
     dist = [mv.dist for mv in mvs]
@@ -451,9 +435,9 @@ def _eye_numbers() -> dict[str, float]:
 def _readable_span() -> tuple[float, float]:
     """J6 0° 둘레에서 표식이 읽히는 범위 [°] (5° 간격, 흔든 자세까지)."""
     lo = hi = 0.0
-    while tv.readable(jt.SOFT, lo - 5.0) is not None and lo > -90.0:
+    while tv.readable(jt.LEAF, lo - 5.0) is not None and lo > -90.0:
         lo -= 5.0
-    while tv.readable(jt.SOFT, hi + 5.0) is not None and hi < 90.0:
+    while tv.readable(jt.LEAF, hi + 5.0) is not None and hi < 90.0:
         hi += 5.0
     return lo, hi
 
@@ -462,13 +446,12 @@ def scenes(paths: dict) -> list[dict]:
     tower = jp._layers(jg.LAYERS)
     no_target = jp._layers(jg.LAYERS, skip=TARGET)
     wait = [jp._step(WAIT, 16.0, None, False, "팔은 대기 자세")]
-    p = jt.layout(jt.SOFT)
+    p = jt.layout(jt.LEAF)
     eye = _eye_numbers()
     span = _readable_span()
-    k = {leaf: jt.stiffness(leaf) for leaf in jt.VARIANTS}
-    stop = {leaf: k[leaf] * jt.STOP for leaf in jt.VARIANTS}
+    k = {jt.LEAF: jt.stiffness(jt.LEAF)}
 
-    def at_show(x: float, z: float, leaf: float = jt.SOFT, y: float = -jt.BODY_HW) -> list[float]:
+    def at_show(x: float, z: float, leaf: float = jt.LEAF, y: float = -jt.BODY_HW) -> list[float]:
         # 부품 보기 도구 위 점: 도구 좌표 (x, y, z) → 베이스 (도구 x = −y, 도구 y = +x)
         return [
             round(SHOW_X + y - 0.5, 1),
@@ -524,12 +507,11 @@ def scenes(paths: dict) -> list[dict]:
         for k, (q, label) in enumerate(zip(sweep_q, sweep_labels, strict=True))
     ]
     hi_z = jt.SEAT_Z + jt.LEDGE_UP
-    sy = SHOW_Y[jt.SOFT]
+    sy = SHOW_Y[jt.LEAF]
     show_cam = _cam(
         (SHOW_X - 185.0, sy - 55.0, SHOW_Z + jt.length() + 70.0),
         (SHOW_X, sy, SHOW_Z + jt.length() - 45.0),
     )
-    leaves = " · ".join(f"{leaf:.0f}" for leaf in jt.VARIANTS)
     push_j6 = math.degrees(float(push_q[1][5]))
     calib_j6 = math.degrees(float(calib_q[0][5]))
     hold_j6 = math.degrees(float(hold_q[1][5]))
@@ -546,8 +528,11 @@ def scenes(paths: dict) -> list[dict]:
             f"폭 {jt.LEAF_W:.0f})이 잇고, 끝으로 블록을 밀면 덩이가 머리 쪽으로 곧게 밀리다가 {jt.STOP:.0f} mm에서 멈춤턱에 "
             "닿아요. 양 끝의 턱 위에 펜으로 칠한 짧은 줄이 셋씩 있어요: 틀의 낮은 줄, 틀의 높은 줄, 덩이의 줄. 휘지 않으면 "
             f"덩이 줄과 틀의 높은 줄이 같은 높이이고, 휜 만큼 어긋나요. 틀의 두 줄은 높이가 {jt.RULER:.0f} mm 달라서 화면 "
-            f"속 자가 돼요. 휨 × 단단함(셈 {k[jt.SOFT]:.2f} N/mm) = 미는 힘. 끝은 {jt.TIP[0]:.0f} × {jt.TIP[1]:.0f} mm라 "
-            f"블록 사이 18 mm 칸에 위아래 5 mm씩 남고, 길이는 {jt.length():.0f} mm예요.",
+            f"속 자가 돼요. 휨 × 단단함(셈 {k[jt.LEAF]:.2f} N/mm) = 미는 힘. 멈춤턱에 닿는 힘은 셈으로 "
+            f"{k[jt.LEAF] * jt.STOP:.2f} N이라 탑 전체가 판에서 밀리기 시작하는 힘(셈 약 0.9 N)과 같아서, 멈춤턱에 닿으면 "
+            f"너무 빡빡하다는 뜻이에요. 끝은 {jt.TIP[0]:.0f} × {jt.TIP[1]:.0f} mm라 블록 사이 18 mm 칸에 위아래 5 mm씩 "
+            f"남고, 길이는 {jt.length():.0f} mm예요. 도구는 이것 하나를 먼저 뽑아 실물로 보고, 다른 단단함이 필요하면 "
+            "도구째 하나 더 뽑아요.",
             tool_keys("show-44"),
             tags=[
                 {"p": at_show(0.0, 2.0), "t": "블록과 같은 홈 (손가락으로 벌려 쥠)"},
@@ -570,47 +555,15 @@ def scenes(paths: dict) -> list[dict]:
             cam=show_cam,
         ),
         scene(
-            "variants",
-            "휘는 손끝",
-            "도구는 하나, 힘 재는 부분만 바꿔 끼움",
-            "도구는 하나예요. 위의 작은 머리(그리퍼가 쥐는 곳)는 한 번만 뽑고, 그 밑의 힘 재는 부분만 바꿔 끼워요 (사용자 "
-            "생각). 힘 재는 부분은 속의 작은 조각이 아니라 머리 밑에서 끝까지의 몸이에요: 얇은 판은 틀·움직이는 덩이와 한 "
-            "번에 뽑아야 흔들림 없이 힘을 재서, 이 몸째로 바꿔요. 서 있는 것이 판 44를 끼운 도구이고, 눕혀 둔 셋은 바꿔 "
-            f"끼울 여벌이에요 (뽑힌 모양 그대로). 판 길이({leaves} mm)만 다르고 바깥 꼴, 표식, 길이가 같아요. 하나씩 끼워 "
-            "눈금을 매기고 블록을 밀어 보아 잘 맞는 단단함을 골라요. 셈(PLA E 3 GPa 가정)으로는 "
-            + ", ".join(
-                f"판 {leaf:.0f} mm {k[leaf]:.2f} N/mm (멈춤턱 {stop[leaf]:.1f} N)"
-                for leaf in jt.VARIANTS
-            )
-            + "예요. 판 두께가 조금만 달라도 단단함이 크게 달라져 뽑은 것마다 눈금을 매겨요. 발 밑면의 금 개수(1 ~ 4)로 "
-            "어느 것인지 가려요.",
-            tool_keys("show-44")
-            + [key for leaf in SPARE_AT for key in (f"cart-{leaf:.0f}", f"cart-{leaf:.0f}-ink")],
-            tags=[
-                {"p": at_show(0.0, 6.0), "t": "머리 (하나만 뽑음)"},
-                {"p": at_show(0.0, p["leaf1"]), "t": "힘 재는 부분 (판 44, 끼운 것)"},
-                *(
-                    {
-                        "p": [at[0], at[1], 2 * jt.BODY_HW + 3.0],
-                        "t": f"여벌: 판 {leaf:.0f} mm · {k[leaf]:.2f} N/mm",
-                    }
-                    for leaf, at in SPARE_AT.items()
-                ),
-            ],
-            cam=_cam(
-                (SHOW_X + 420.0, -40.0 - 60.0, SHOW_Z + jt.length() + 260.0),
-                (SHOW_X - 10.0, -40.0, 40.0),
-            ),
-        ),
-        scene(
             "swap",
             "휘는 손끝",
-            "끼우기: 제비꼬리와 볼트 하나",
-            "머리를 들어 올려 보인 모습이에요. 힘 재는 부분 위의 제비꼬리를 머리 밑 홈의 트인 옆에서 밀어 넣으면 막힌 "
-            "끝에서 멈춰요. 머리 끝의 M3 × 8 볼트를 2.5 mm 육각렌치로 조이면 볼트 끝이 제비꼬리의 기운 "
-            "옆면을 밀어, 반대쪽 옆면에 붙이고 판을 머리 밑면으로 끌어 올려요. 미는 힘은 판 윗면에서 머리 밑면으로 바로 가고, "
-            "볼트가 풀려도 제비꼬리가 걸려 빠지지 않아요. 바꿀 때는 볼트를 한 바퀴 풀고 밀어 빼요. 표식 여섯은 모두 힘 재는 "
-            "부분에 있어서, 끼운 자리가 조금 달라도 읽는 값은 같아요.",
+            "조립: 두 조각을 볼트 하나로",
+            "도구는 하나인데 두 조각으로 뽑아 한 번 묶어요. 머리는 홈이 위로, 힘 재는 부분은 얇은 판이 바르게 나오게 눕혀 "
+            f"뽑아야 하고, 머리(두께 방향 {jt.HEAD[1]:.0f} mm)가 몸({2 * jt.BODY_HW:.0f} mm)보다 넓어 한 덩어리로는 못 눕히기 "
+            "때문이에요. 그림은 머리를 들어 올려 보인 모습이에요. 힘 재는 부분 위의 제비꼬리를 머리 밑 홈의 트인 옆에서 밀어 "
+            "넣으면 막힌 끝에서 멈춰요. 머리 끝의 M3 × 8 볼트를 2.5 mm 육각렌치로 조이면 볼트 끝이 제비꼬리의 기운 옆면을 "
+            "밀어, 반대쪽 옆면에 붙이고 판을 머리 밑면으로 끌어 올려요. 미는 힘은 판 윗면에서 머리 밑면으로 바로 가고, 볼트가 "
+            "풀려도 제비꼬리가 걸려 빠지지 않아요.",
             ["swap-cart", "swap-cart-ink", "swap-head", "swap-bolt"],
             tags=[
                 {"p": at_show(0.0, jt.SEAT_Z + SWAP_LIFT - 2.0), "t": "머리 밑 제비꼬리 홈"},
@@ -632,8 +585,8 @@ def scenes(paths: dict) -> list[dict]:
             f"도구는 머리를 위로 해서 거치대 칸에 걸쳐 둬요. 칸 폭 {jt.SLOT_W:.0f} mm로 힘 재는 부분(두께 8)이 내려가고, "
             "머리가 양옆에 얹혀요. 머리 자리 둘레의 45° 비탈이 조금 틀려도 머리를 제자리로 미끄러뜨려요. 팔은 위에서 내려와 "
             "손가락 끝을 홈에 넣고 벌려 쥐고, 들어 올려 앞(칸이 열린 쪽)으로 빼요. 블록을 집을 때와 같은 움직임이에요. 칸은 "
-            "둘이지만 도구는 하나라 한 칸만 써요. 판 중에 두 단단함을 다 써야 한다고 나오면 그때 머리를 하나 더 뽑아 빈 칸에 "
-            f"둬요 (사람 손 없이 바꿔 쓰려고). 이 자세의 J6는 {hold_j6:.0f}°이고, 이때도 표식이 읽혀요.",
+            "둘이지만 도구는 하나라 한 칸만 써요. 실물 시험에서 다른 단단함도 필요하다고 나오면 그 도구를 하나 더 뽑아 빈 칸에 "
+            f"둬요 (로봇이 사람 손 없이 골라 쓰려고). 이 자세의 J6는 {hold_j6:.0f}°이고, 이때도 표식이 읽혀요.",
             ["holder"],
             tags=[
                 {
@@ -641,7 +594,7 @@ def scenes(paths: dict) -> list[dict]:
                         round(v, 1)
                         for v in _holder_point((jt.SLOT_X[1], jt.TOOL_Y, jt.SHELF_Z + 10.0))
                     ],
-                    "t": "빈 칸 (둘째 머리를 뽑을 때)",
+                    "t": "빈 칸 (도구를 하나 더 뽑을 때)",
                 }
             ],
             steps=[
@@ -853,8 +806,8 @@ def scenes(paths: dict) -> list[dict]:
             "서로 다른 누름판이 있어서 블록 셋을 놓아 보고 놓기 쉽고 잘 잡는 것을 골라요 (블록 너비와 길이도 이때 재요). "
             "가운데 흰 것은 서보 자리(선을 꽂은 서보가 앉는지), 혼에 무는 통(M2가 물리는지, 눌러서 움직이는지), 굴림대 축, "
             "굴림대 통 셋(지름 4.95 · 5.00 · 5.05 가운데 맞는 것)이에요. 뒤쪽 상자는 받침에 붙는 보드 상자와 같은 꼴이라, "
-            "OpenRB-150을 M2 × 6으로 달고 USB-C와 서보 선을 꽂아 봐요. 왼쪽은 도구 머리 하나와 판 44 mm 힘 재는 부분 하나로, "
-            "끼워 보고 흔들리지 않는지 봐요 (머리는 이것 하나로 계속 써요).",
+            "OpenRB-150을 M2 × 6으로 달고 USB-C와 서보 선을 꽂아 봐요. 왼쪽 둘은 도구 하나의 두 조각(머리, 판 44 mm 힘 재는 "
+            "부분)이에요. 볼트 하나로 묶고 흔들리지 않는지 본 뒤, 로봇이 쥐고 휨이 사진에서 읽히는지 봐요.",
             [f"cp-{name}" for name in COUPON_AT],
             tags=[
                 {"p": [*COUPON_AT[name], 14.0], "t": label}
@@ -898,14 +851,14 @@ def scenes(paths: dict) -> list[dict]:
 
 
 def page_info() -> dict:
-    k = {leaf: jt.stiffness(leaf) for leaf in jt.VARIANTS}
+    k = jt.stiffness(jt.LEAF)
     span = _readable_span()
     return {
-        "eyebrow": "HORIBOT · 젠가 · jenga 갈래 007 도구 · 006 돌림판 (2026-12-15 Fable 설계)",
+        "eyebrow": "HORIBOT · 젠가 · jenga 갈래 007 도구 · 006 돌림판 (2026-12-15 Fable 설계, Claude 고침)",
         "title": TITLE,
-        "lede": "2026-12-15 Fable이 설계한 휘는 손끝과 돌림판이에요. 휘는 손끝은 머리 하나에 힘 재는 부분(단단함 넷)을 "
-        "바꿔 끼우고, 손목 카메라가 양 끝 턱 위의 줄로 휨을 읽어요. 돌림판은 낮고 넓게, 1층은 치수가 조금 달라도 잡는 "
-        "누름판 쟁반이에요. 숫자는 셈이고 아직 뽑지 않았어요. 맞춤 시험편부터 뽑아 실물로 맞춰요.",
+        "lede": "2026-12-15 Fable이 설계한 휘는 손끝과 돌림판이에요. 휘는 손끝은 도구 하나(판 44)이고, 손목 카메라가 양 끝 "
+        "턱 위의 줄로 휨을 읽어요. 돌림판은 낮고 넓게, 1층은 치수가 조금 달라도 잡는 누름판 쟁반이고, 보드 상자는 받침에 "
+        "붙었어요. 숫자는 셈이고 아직 뽑지 않았어요. 맞춤 시험편과 도구 하나를 먼저 뽑아 실물로 봐요.",
         "spec": [
             [
                 "휘는 손끝",
@@ -914,8 +867,8 @@ def page_info() -> dict:
             ],
             [
                 "단단함 (셈)",
-                " · ".join(f"판 {leaf:.0f}: {k[leaf]:.2f} N/mm" for leaf in jt.VARIANTS)
-                + " (PLA E 3 GPa 가정)",
+                f"판 {jt.LEAF:.0f}: {k:.2f} N/mm, 멈춤턱에서 {k * jt.STOP:.2f} N (PLA E 3 GPa 가정). 다른 단단함이 "
+                "필요하면 도구째 하나 더",
             ],
             [
                 "읽기",
@@ -975,7 +928,7 @@ def render() -> str:
     template = (HERE / "jenga_page.html").read_text(encoding="utf-8")
     data = json.dumps(page_data(), ensure_ascii=False, separators=(",", ":"))
     search = (
-        "젠가 로봇이 집어 쓰는 출력 도구(바꿔 끼우는 휘는 손끝, 거치대, 눈금 접시)와 탑을 돌리는 돌림판(누름판 쟁반)의 "
+        "젠가 로봇이 집어 쓰는 출력 도구(휘는 손끝, 거치대, 눈금 접시)와 탑을 돌리는 돌림판(누름판 쟁반)의 "
         "3D 설계 페이지. 장면을 골라 팔이 도구로 블록을 미는 모습, D405 눈으로 본 모습, 먼저 뽑을 시험편을 본다."
     )
     page = template.replace(

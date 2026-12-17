@@ -27,9 +27,11 @@ shapes = pytest.mark.shapes
 
 
 def test_four_stiffnesses_span_the_range_with_one_outline() -> None:
-    """단단함 넷이 셈으로 0.2 ~ 0.6 N/mm를 고르게 덮는다 (이웃끼리 1.3 ~ 1.6배). 멈춤턱에서 판 겉의 늘어남은 0.6 %를
-    넘지 않는다. 판 길이는 기둥 안쪽 면만 바꿔, 바깥 꼴과 높이 자리와 표식이 모두 같다."""
-    assert len(jt.VARIANTS) >= 4 and {jt.SOFT, jt.STIFF} <= set(jt.VARIANTS)
+    """판 길이 후보 넷(도구를 하나 더 뽑을 때 고른다)이 셈으로 0.2 ~ 0.6 N/mm를 고르게 덮는다 (이웃끼리 1.3 ~ 1.6배).
+    멈춤턱에서 판 겉의 늘어남은 0.6 %를 넘지 않는다. 판 길이는 기둥 안쪽 면만 바꿔, 바깥 꼴과 높이 자리와 표식이 모두
+    같다. 처음 뽑는 도구(LEAF)는 멈춤턱에 닿는 힘이 탑 전체가 판에서 밀리기 시작하는 힘(셈 약 0.9 N) 둘레다."""
+    assert len(jt.VARIANTS) >= 4 and jt.LEAF in jt.VARIANTS
+    assert 0.8 <= jt.stiffness(jt.LEAF) * jt.STOP <= 0.95
     ks = [jt.stiffness(leaf) for leaf in jt.VARIANTS]
     assert 0.19 <= ks[0] <= 0.21 and 0.55 <= ks[-1] <= 0.60
     assert all(1.3 <= b / a <= 1.6 for a, b in itertools.pairwise(ks))
@@ -81,7 +83,7 @@ def test_mover_travels_to_two_stops_on_both_sides_of_the_push_line(leaf: float) 
 def test_force_part_slides_into_the_head_and_one_bolt_clamps_it() -> None:
     """힘 재는 부분은 +y 쪽에서 밀려 들어와 막힌 끝에서 멈추고, 앉은 자리에서 머리와 겹치지 않는다. 제비꼬리가 걸려
     아래로는 빠지지 않는다. M3 × 8 볼트는 머리가 끝면에 닿기 전에 제비꼬리 옆면에 닿는다. 너트 홈 둘레에 살이 남는다."""
-    head, part, bolt = jt.head(), jt.cartridge(jt.SOFT), jt.clamp_bolt()
+    head, part, bolt = jt.head(), jt.cartridge(jt.LEAF), jt.clamp_bolt()
     assert solid(head & part).volume < 0.01
     assert head.distance_to(part) < 0.01  # 고정 옆면과 앉는 면이 맞닿는다
     for dy in (20.0, 10.0, 3.0):  # 밀어 넣는 길 (틈의 가운데로)
@@ -122,7 +124,7 @@ def test_head_is_held_like_a_block() -> None:
     assert solid(gp.tip(jb.grasp_x() + 0.3) & in_grip).volume > 0.1
     assert jt.HEAD[0] / 2 - jb.EDGE - (jb.grasp_x() + gp.SHANK_U) >= 1.0
     rest = jb.in_gripper(
-        solid(Pos(0.0, 0.0, jt.HEAD[2]) * Compound([jt.cartridge(jt.SOFT), jt.clamp_bolt()])),
+        solid(Pos(0.0, 0.0, jt.HEAD[2]) * Compound([jt.cartridge(jt.LEAF), jt.clamp_bolt()])),
         jt.HEAD[2],
     )
     assert gp.finger(jb.grasp_x()).distance_to(rest) > 5.0
@@ -151,12 +153,15 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
             assert over.total - over.flat < 90.0, over.total - over.flat
         else:
             assert over.total < 1.0, (name, over.total)
+    # 도구 하나: 머리 하나와 힘 재는 부분(판 LEAF) 하나 (2026-12-15 사용자 "도구 교체말고 도구 하나로")
+    force = [name for name in made if name.startswith("jenga_tool_force_")]
+    assert force == [f"jenga_tool_force_{jt.LEAF:.0f}"] and made["jenga_tool_head"][4] == 1
     # 힘 재는 부분은 −y 면을 바닥에 놓는다: 판의 단면(두께 × 길이)이 층마다 벽 줄로 그려진다
-    for leaf in jt.VARIANTS:
-        shape, up, _color, preset, _n = made[f"jenga_tool_force_{leaf:.0f}"]
-        assert up == (0.0, 1.0, 0.0) and preset == "strength"
-        assert shape.bounding_box().size.Y == pytest.approx(2 * jt.BODY_HW)
-    assert made["jenga_tool_head"][4] == 1  # 머리 하나에 힘 재는 부분을 바꿔 끼운다
+    shape, up, _color, preset, n = made[force[0]]
+    assert up == (0.0, 1.0, 0.0) and preset == "strength" and n == 1
+    assert shape.bounding_box().size.Y == pytest.approx(2 * jt.BODY_HW)
+    # 머리가 두께 방향(y)으로 몸보다 넓어, 한 덩어리로 눕혀 뽑을 수 없다 (두 조각을 볼트 하나로 묶는 까닭)
+    assert made["jenga_tool_head"][0].bounding_box().size.Y > 2 * jt.BODY_HW + 10.0
 
 
 @shapes
@@ -164,7 +169,7 @@ def test_tool_rests_on_the_holder_and_clears_the_slot() -> None:
     """도구는 머리 밑면으로 선반에 얹히고, 힘 재는 부분과 볼트는 칸의 틈에서 1.5 mm 넘게 뜬다. 위로 들어 올리는 길과
     조금 들어 앞으로 빼는 길 모두 걸리지 않는다. 가는 끝은 책상에서 10 mm 넘게 뜬다."""
     hold = jt.holder()
-    head, part, bolt = jt.head(), jt.cartridge(jt.STIFF), jt.clamp_bolt()
+    head, part, bolt = jt.head(), jt.cartridge(jt.VARIANTS[-1]), jt.clamp_bolt()
     for slot in (0, 1):
         x, y, z = jt.tool_on_holder(slot)
         seat = Pos(x, y, z) * Rot(0, 0, 90)  # 도구 x가 거치대 y
@@ -213,4 +218,4 @@ def test_top_centre_push_and_calibration_poses_read_the_marks() -> None:
             j6 = math.degrees(q[5])
             turned = abs((j6 + 180.0) % 360.0 - 180.0)
             assert turned <= 20.0 or turned >= 160.0, j6
-            assert tv.readable(jt.SOFT, j6) is not None, j6
+            assert tv.readable(jt.LEAF, j6) is not None, j6

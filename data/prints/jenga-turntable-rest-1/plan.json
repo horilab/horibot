@@ -1,0 +1,74 @@
+{
+ "name": "jenga-turntable-rest-1",
+ "made": "2026-12-17T16:25:46",
+ "studio": "02.09.01.70",
+ "profiles": "02.09.00.81",
+ "bed_type": "Textured PEI Plate",
+ "plates": [
+  {
+   "file": "01-white-16d3fe.3mf",
+   "image": "01-white-16d3fe.png",
+   "color": "white",
+   "preset": "0.20mm Strength @BBL X1C",
+   "minutes": 124,
+   "grams": 67.2,
+   "parts": [
+    {
+     "file": "ttw_plate.stl",
+     "label": "도는 판",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "4d4353879f21",
+     "height_mm": 36.0,
+     "base_mm2": 9144,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_strap.stl",
+     "label": "서보 누름쇠",
+     "module": "turntable_wide",
+     "count": 1,
+     "sha": "3855a053e6a4",
+     "height_mm": 6.0,
+     "base_mm2": 122,
+     "overhang_mm2": 7,
+     "slender": false
+    },
+    {
+     "file": "ttw_sleeve.stl",
+     "label": "굴림대 통 5.00",
+     "module": "turntable_wide",
+     "count": 7,
+     "sha": "f2e34523faa6",
+     "height_mm": 5.4,
+     "base_mm2": 29,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_sleeve_495.stl",
+     "label": "굴림대 통 4.95",
+     "module": "turntable_wide",
+     "count": 7,
+     "sha": "e37742f1f634",
+     "height_mm": 5.4,
+     "base_mm2": 29,
+     "overhang_mm2": 0,
+     "slender": false
+    },
+    {
+     "file": "ttw_sleeve_505.stl",
+     "label": "굴림대 통 5.05",
+     "module": "turntable_wide",
+     "count": 7,
+     "sha": "b44be215f13e",
+     "height_mm": 5.4,
+     "base_mm2": 29,
+     "overhang_mm2": 0,
+     "slender": false
+    }
+   ]
+  }
+ ]
+}

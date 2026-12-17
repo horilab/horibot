@@ -15,7 +15,7 @@ def test_checker_sees_the_ledge_marks_and_catches_hidden_ones(
     """검사가 헛돌지 않는다. J6 0°에서 흔들지 않고 보면 양 끝 두 벌의 표식 여섯이 다 보이고, 덩이 표식은 1 mm 휨에 2화소
     넘게 움직인다. 같은 검사가 머리 끝 가까이(x 18)의 턱에 둔 표식은 머리에 가린다고, 턱 밑면의 표식은 뒷면이라고, 처음
     그림처럼 옆면(법선 −y)에 둔 표식은 비스듬하다고 잡는다."""
-    front = tv.views(tools.SOFT, 0.0, shake=False)
+    front = tv.views(tools.LEAF, 0.0, shake=False)
     assert len(front) == 6 and [mv.why for mv in front] == [""] * 6
     assert all(mv.shift_px > tv.MIN_SHIFT_PX for mv in front if mv.mark.part == "mover")
     assert all(mv.incidence < 45.0 for mv in front)
@@ -30,8 +30,8 @@ def test_checker_sees_the_ledge_marks_and_catches_hidden_ones(
         ),
         tools.Mark((x_out, -tools.BODY_HW, -45.0), (0.0, -1.0, 0.0), half, "mover", "c"),
     ]
-    monkeypatch.setattr(tools, "mark_set", lambda leaf=tools.SOFT: fakes)
-    near_head, back, side = tv.views(tools.SOFT, 0.0, shake=False)
+    monkeypatch.setattr(tools, "mark_set", lambda leaf=tools.LEAF: fakes)
+    near_head, back, side = tv.views(tools.LEAF, 0.0, shake=False)
     assert near_head.why.startswith("도구에 가림")
     assert back.why == "뒷면"
     assert side.why.startswith("비스듬") and side.incidence > tv.INCIDENCE_MAX
@@ -54,7 +54,7 @@ def test_both_sets_are_readable_at_once_around_j6_zero_and_half_turn() -> None:
     for j6 in (-10.0, 0.0, 10.0, 170.0, 180.0, 190.0):
         hidden = [
             f"{mv.mark.face}/{mv.mark.part}: {mv.why}"
-            for mv in tv.views(tools.SOFT, j6)
+            for mv in tv.views(tools.LEAF, j6)
             if not mv.seen
         ]
         assert not hidden, (j6, hidden)
@@ -63,9 +63,9 @@ def test_both_sets_are_readable_at_once_around_j6_zero_and_half_turn() -> None:
 def test_marks_sit_in_the_grooves_of_the_printed_shape() -> None:
     """표식 자리(mark_set)가 형상의 홈과 같다: 표식 가운데와 양 끝 가까이의 바로 밑(홈 깊이의 절반)은 비어 있고, 홈 옆(y로
     ±1.5 mm)과 줄 끝 바깥의 같은 깊이는 차 있다. 판 길이가 달라도 자리가 같다."""
-    marks = tools.mark_set(tools.SOFT)
+    marks = tools.mark_set(tools.LEAF)
     assert all(tools.mark_set(leaf) == marks for leaf in tools.VARIANTS)
-    body = tools.cartridge(tools.SOFT).solids()[0]
+    body = tools.cartridge(tools.LEAF).solids()[0]
     depth = tools.MARK[1]
     for m in marks:
         at, half, n = np.array(m.at), np.array(m.half), np.array(m.normal)
