@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import pytest
-from build123d import Pos
+from build123d import Compound, Pos
 
 from horibot_design.parts import jenga as jb
 from horibot_design.parts import turntable as tt
@@ -155,7 +156,10 @@ def test_clearances_and_bolts() -> None:
     assert c["굴림대 볼트가 고리 벽에 물린 길이"] > 6.0
     assert c["누름쇠 볼트가 기둥에 물린 길이"] > 6.0 and c["서보 밀기 나사가 물린 길이"] > 6.0
     assert c["상판 나사가 판에 물린 길이"] >= 5.0 and c["상판 나사 끝과 돋움 밑 사이"] >= 1.0
-    assert c["혼 나사 M2가 혼에 드는 길이"] == pytest.approx(3.6)
+    # XL330 공식 도면(ROBOTIS X330, 2020-05-28): 혼 구멍은 지름 1.6, 깊이 3.0까지, M2 태핑이다. 통을 지난 나사가 이보다
+    # 깊이 들면 서보 앞면에 닿는다. 당기기 전(통이 0.4 떠 있을 때)에도 다섯 바퀴쯤은 물린다
+    into = c["혼 나사 M2가 혼에 드는 길이"]
+    assert into <= tw.HORN_HOLE and into - tw.PULL > 2.0
     assert c["상자: M2 × 6이 기둥에 든 길이"] > 4.0
     # 서보 밀기 나사는 판을 얹기 전에 옆에서 조인다: ㄱ자 렌치의 짧은 쪽(18 mm)이 고리 벽 안에 든다
     assert c["서보 밀기 나사 머리와 고리 벽 사이 (렌치 자리)"] > 18.0
@@ -179,15 +183,31 @@ def test_clearances_and_bolts() -> None:
     count: dict[str, int] = {}
     for size, n, _use in tw.BOLTS:
         count[size] = count.get(size, 0) + n
-    assert count == {"M3 × 12": 6, "M3 × 10": 2, "M3 × 8": 5, "M2 × 6": 8}
+    assert count == {"M3 × 12": 6, "M3 × 10": 2, "M3 × 8": 5, "M2 × 5": 4, "M2 × 6": 4}
     assert len(tw.ROLLER_AZ) == 6 and tw.ROLLER_BOLT == 12.0 and tw.STRAP_BOLT == 10.0
-    assert tw.TOP_BOLT == 8.0 and tw.SET_BOLT == 8.0 and tw.HORN_SCREW == 6.0 == tt.ORB_SCREW
+    assert tw.TOP_BOLT == 8.0 and tw.SET_BOLT == 8.0 and tt.ORB_SCREW == 6.0
 
 
 def test_wires_reach() -> None:
     c = tw.checks()
-    # 서보에 딸려 온 18 cm 선이 선 홈과 바닥판의 홈을 지나 상자의 단자에 닿고 5 cm 넘게 남는다
-    assert c["서보 선이 쓰는 길이"] < tw.CABLE - 50.0
+    # 서보에 딸려 온 18 cm 선이 벽의 따낸 자리를 넘고 선 홈을 지나 상자의 단자에 닿고 3 cm쯤 남는다
+    assert c["서보 선이 쓰는 길이"] < tw.CABLE - 25.0
+    # 고리 벽 밑의 굴은 플러그의 가장 작은 면보다 작다: 굴의 가장 긴 대각선이 그 면의 긴 변에 못 미친다 (12-22에 뽑은 뒤 알았다).
+    # 그래서 선은 벽 꼭대기의 따낸 자리로 넘기고, 플러그는 어느 구멍도 지나지 않는다 (위가 트인 것은 아래 형상 시험)
+    face = sorted(tw.PLUG)[:2]
+    gw = tw.GROOVE[0] / 2
+    eave, peak = tw.PASS_TOP - tw.SKIN, tw.PASS_TOP + gw - tw.SKIN
+    assert max(math.hypot(2 * gw, eave), math.hypot(gw, peak)) < face[1]
+    # 따낸 자리에는 가장 굵은 선 세 가닥이 나란히 눕고, 벽에 바짝 접혀도 벽 꼭대기보다 낮아 도는 판과 3 mm 넘게 뜬다
+    n_az, n_width, n_depth = tw.NOTCH
+    assert n_width >= 3 * tw.WIRE_OD + 1.0
+    assert c["벽을 넘는 선과 도는 판 밑면 사이"] > tw.PLATE_UNDER - tw.RING_TOP
+    assert max(z for *_xy, z in tw.notch_arc()) + tw.WIRE_OD / 2 < tw.RING_TOP
+    # 굴림대 둘의 가운데라 양쪽으로 8 mm 넘게 떨어지고, 축 자리 돋움을 건드리지 않는다
+    for az in tw.ROLLER_AZ:
+        off = math.radians(abs((n_az - az + 180.0) % 360.0 - 180.0)) * tw.RING_FACE
+        assert off - n_width / 2 - tw.BRG_OD / 2 > 8.0, az
+    assert tw.RING_TOP - n_depth > tw.PASS_TOP + gw + 10.0  # 굴과 이어지지 않는다
     # 선 홈은 굴림대 축 자리 사이로 접시 테를 나간다
     ex = tw.groove_exit()
     assert math.hypot(ex[0], ex[1]) == pytest.approx(tw.BASE_R)
@@ -372,6 +392,27 @@ def test_base_seats_the_servo_and_routes_the_wire() -> None:
         x, y, _ = tw._groove_frame(s_along)
         assert not base.is_inside((x, y, tw.SKIN + 0.5)), s_along
         assert base.is_inside((x, y, tw.SKIN - 0.3)), s_along
+    # 선은 위에서 눕힌다: 서보의 왼쪽 틈에서 상자 앞까지 선 위를 막는 것이 없어, 플러그가 어느 구멍도 지나지 않는다.
+    # 12-22에 뽑은 그대로(벽을 따내기 전)는 고리 벽이 길을 막는다
+    printed = tw.base(notched=False)
+
+    def blocked(shape: Compound) -> list[tuple[float, float, float]]:
+        route = tw.cable_points()[2:-3]
+        found = []
+        for p, q in itertools.pairwise(route):
+            for x, y, z in (p, tuple((u + w) / 2 for u, w in zip(p, q, strict=True))):
+                lo = z + tw.WIRE_OD / 2 + 0.1
+                if any(shape.is_inside((x, y, lo + 1.5 * k)) for k in range(24)):
+                    found.append((x, y, z))
+        return found
+
+    assert blocked(base) == []
+    assert blocked(printed) != []
+    # 뽑은 받침에서 그 조각만 따내면 새 받침과 같다
+    piece = tw.wire_notch()
+    assert piece.volume == pytest.approx(7.0 * 5.0 * 2.5, rel=0.02)
+    assert printed.volume - base.volume == pytest.approx(piece.volume, abs=0.1)
+    assert solid(base & piece).volume < 0.01
     # 굴림대 축 구멍 여섯이 고리 벽을 뚫고, 통의 턱이 닿는 면이 평평하다
     for az in tw.ROLLER_AZ:
         a = math.radians(az)

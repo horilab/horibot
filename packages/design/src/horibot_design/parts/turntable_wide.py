@@ -59,7 +59,8 @@ from horibot_design.printcheck import (
 E_PLA = 3000.0  # [MPa] 확인 필요: 가정. 뽑은 누름판은 시험 테에서 누름 힘으로 고른다
 G_PLA = E_PLA / 2.7
 
-# ---- 서보 XL330-M288 (확인 필요: parts/turntable.py와 같은 OMX 조립 STEP의 모형 값) ----
+# ---- 서보 XL330-M288 (parts/turntable.py의 값. 2026-12-22에 ROBOTIS 공식 도면·STEP과 맞대 봤다: 몸통 20 × 34 × 23,
+# 혼 지름 16·높이 3, 커넥터 자리가 같고, 공식 모형을 넣어도 겹치지 않는다. OpenRB-150도 같다) ----
 X330_HW = tt.X330_HW
 X330_NEAR, X330_FAR = tt.X330_NEAR, tt.X330_FAR
 X330_BODY = tt.X330_BODY
@@ -67,6 +68,13 @@ X330_HORN_R = tt.X330_HORN_R
 X330_HORN_PCD = tt.X330_HORN_PCD
 X330_PLUG = tt.X330_PLUG
 SERVO_CLEAR = tt.SERVO_CLEAR
+HORN_HOLE = 3.0  # 혼 나사 구멍 넷의 깊이 (공식 도면: 지름 1.6, 깊이 3.0까지, M2 태핑). 더 긴 나사는 서보 앞면에 닿는다
+PLUG = (
+    9.5,
+    3.8,
+    7.1,
+)  # 서보 선 두 끝의 플러그: 폭, 두께, 길이 (JST EH 카탈로그의 EHR-3. 서보와 보드의 공식 커넥터)
+WIRE_OD = 1.9  # 선 한 가닥의 가장 굵은 겉지름 (그 플러그의 단자 SEH-001T가 받는 값 1.0 ~ 1.9. 선은 재지 않았다)
 
 # ---- 받침 ----
 BASE_R = 70.0
@@ -102,6 +110,12 @@ STRAP_TAB_T = 2.4
 STRAP_BOLT = 10.0  # M3 × 10
 STRAP_TAP_DEPTH = 9.0
 GROOVE = (5.0, 172.0, (-POCKET_HX, 5.0))  # 선 홈: 폭, 방위각, 시작점 (−x 쪽 플러그 틈)
+PASS_TOP = FLOOR_T + 2.0  # 고리 벽 밑 굴의 옆면 꼭대기 (그 위는 45° 지붕)
+# 선이 고리 벽을 넘는 자리 (벽 꼭대기를 낮춘 곳): 방위각, 폭, 깊이. 위가 트여 있어 선 끝의 플러그가 어느 구멍도 지나지 않는다.
+# 벽 밑 굴(폭 5.0, 가운데 높이 6.3)은 플러그의 가장 작은 면(3.8 × 7.1)보다 작아 못 지나간다 (2026-12-22, 뽑은 뒤에 알았다).
+# 그날 뽑은 받침에는 이 자리가 없어 니퍼로 따낸다 (wire_notch). 깊이 4 ~ 10, 폭 6 ~ 14, 방위각 ±6°로 어긋나게 따내도 선이
+# 도는 것에 닿지 않는다
+NOTCH = (150.0, 7.0, 5.0)
 
 # ---- 굴림대 (625ZZ: 5 × 16 × 5) ----
 BRG_ID, BRG_OD, BRG_W = 5.0, 16.0, 5.0
@@ -137,7 +151,7 @@ HORN_LIP = (
 )  # 혼 둘레를 감싸는 테: 안·바깥 반지름, 내려온 길이 (확인 필요: 틈 0.2)
 CENTER_HOLE = 6.4
 M2_FREE = tt.M2_FREE
-HORN_SCREW = 6.0  # M2 × 6: 통 2.4 + 혼 3.6 (확인 필요: 혼 구멍 깊이, 가진 M2가 물리는지)
+HORN_SCREW = 5.0  # M2 × 5: 통 2.4 + 혼 2.6 (HORN_HOLE 안. M2 × 6은 3.6이 들어 서보 앞면에 닿는다)
 ARM_T = 1.0  # 휘는 팔의 두께 (판 윗면 쪽 다섯 층)
 ARM_R = (16.5, 22.5)  # 팔 띠의 안·바깥 반지름
 ARM_SWEEP = 98.0
@@ -240,14 +254,13 @@ BOARD_DX = (
 CABLE = 180.0  # XL330에 딸려 온 선
 
 PROVISIONAL = (
-    "XL330 치수와 혼 구멍 (OMX STEP 모형 값): 서보 자리 시험편과 통 시험편에 실물을 끼워 본다",
-    "서보 뒷면에서 플러그와 꺾은 선이 나오는 길이 (자리 7.4 mm): 서보 자리 시험편에 선을 꽂은 서보를 앉혀 본다",
-    "가진 M2 × 6이 혼의 구멍에 물리는지, 혼 구멍 깊이 (통 2.4 + 혼 3.6)",
-    "굴림대 통(지름 5.0)이 625ZZ 구멍에 맞는지: 축 시험편의 통 셋(4.95, 5.00, 5.05)으로 고른다",
+    "서보 뒷면에서 플러그와 꺾은 선이 나오는 길이 (자리 10.0 mm): 조립할 때 서보가 뜨지 않고 앉는지 본다",
+    "가진 M2 × 5(둥근머리 십자)가 혼의 지름 1.6 구멍에 물리는지",
+    "굴림대 통이 625ZZ 구멍에 맞는지: 세 크기(4.95, 5.00, 5.05)를 일곱씩 뽑아 맞는 여섯을 쓴다",
     "누름판의 누름 힘: PLA E 3 GPa와 벽 두께 0.84가 가정이다. 쟁반 시험 테 둘(약·중, 센·두꺼운)에 블록을 놓고 밀어 고른다",
     "뽑은 블록의 실제 크기 (25 × 75 가정): 누름판이 힘 없이 선 자리(74.0)가 여기에 달렸다",
     "휘는 팔과 귀가 서로 붙지 않고 뽑히는지 (틈 0.9 ~ 1.2): 통 시험편에서 통을 눌러 0.5 mm쯤 움직이는지 본다",
-    "볼트가 남아 있는지: M3 × 12 여섯(굴림대), M3 × 10 둘(누름쇠), M3 × 8 다섯(상판 넷, 서보 밀기), M2 × 6 여덟(혼, OpenRB)",
+    "볼트가 남아 있는지: M3 × 12 여섯(굴림대), M3 × 10 둘(누름쇠), M3 × 8 다섯(상판 넷, 서보 밀기), M2 × 5 넷(혼), M2 × 6 넷(OpenRB)",
     "OpenRB-150 다이나믹셀 단자 자리 (OMX 모형 값), M2를 조여 넣는 구멍 1.7: 보드 상자 시험편에 보드를 달고 선을 꽂아 본다",
     "나중 집게 상판의 선: 판이 ±180° 돌 때 받침 안에서 130 mm쯤 쓴다 (셈). 18 cm 선이 판 위 서보까지 닿는지는 그때 잰다",
 )
@@ -278,7 +291,7 @@ BOLTS = (
     ("M3 × 10", 2, "서보 누름쇠"),
     ("M3 × 8", 4, "젠가 상판"),
     ("M3 × 8", 1, "서보 밀기"),
-    ("M2 × 6", 4, "통을 혼에"),
+    ("M2 × 5", 4, "통을 혼에 (둥근머리 십자. 모자라면 M2 × 4)"),
     ("M2 × 6", 4, "OpenRB-150을 상자에"),
 )
 
@@ -348,9 +361,9 @@ def groove_exit() -> tuple[float, float, float]:
 
 
 @functools.cache
-def base() -> Compound:
+def base(notched: bool = True) -> Compound:
     """받침 (흰색, 바닥을 판에 두고 그대로 뽑는다): 바닥, 접시 테, 서보 자리와 누름쇠 기둥, 굴림대 고리 벽, 선 홈, 바닥판으로
-    붙은 보드 상자."""
+    붙은 보드 상자. notched가 거짓이면 선이 벽을 넘는 자리(NOTCH)가 없는, 2026-12-22에 뽑은 그대로다."""
     b = cyl_z(BASE_R, 0.0, FLOOR_T)
     rim_in, rim_top = RIM
     b += _ring(rim_in, BASE_R, 0.0, rim_top - 1.2)
@@ -389,13 +402,15 @@ def base() -> Compound:
     arch = [
         (-gw, SKIN),
         (gw, SKIN),
-        (gw, FLOOR_T + 2.0),
-        (0.0, FLOOR_T + 2.0 + gw),
-        (-gw, FLOOR_T + 2.0),
+        (gw, PASS_TOP),
+        (0.0, PASS_TOP + gw),
+        (-gw, PASS_TOP),
     ]
     g += j.prism_x(arch, 24.0, 40.0)  # 고리 벽 밑 (45° 지붕)
     g += box(RIM[0] - 17.0, BASE_R + 10.0, -gw, gw, SKIN, rim_top + 1.0)  # 접시 테
     cut += solid(Pos(GROOVE[2][0], GROOVE[2][1], 0.0) * (Rot(0, 0, GROOVE[1]) * solid(g)))
+    if notched:
+        cut += _notch_box()
     # 나사 구멍: 굴림대 축 여섯, 서보 밀기, 누름쇠 둘
     for az in ROLLER_AZ:
         cut += _turn(cyl_x(j.M3_TAP / 2, RING_BOSS[0] - 1.0, RING_FACE + 1.0, 0.0, ROLLER_Z), az)
@@ -407,6 +422,20 @@ def base() -> Compound:
     # 당겨질 때 짧은 서보 선이 받침 속 커넥터를 당긴다). 선 홈은 바닥판을 따라 상자 벽 앞까지 잇는다
     out = solid(out + _bridge() + _box_place(board_box()))
     return _check(solid(out - _bridge_channel()), "받침")
+
+
+def _notch_box() -> Compound:
+    """선이 고리 벽을 넘는 자리를 따내는 상자 (벽의 안팎과 위로 1 넘친다)."""
+    az, width, depth = NOTCH
+    lo = RING_TOP - depth
+    cut = box(RING_WALL[0] - 1.0, RING_WALL[1] + 1.0, -width / 2, width / 2, lo, RING_TOP + 1.0)
+    return _turn(cut, az)
+
+
+def wire_notch() -> Compound:
+    """12-22에 뽑은 받침에서 니퍼로 따낼 조각: 고리 벽 꼭대기의 NOTCH 자리."""
+    lo = RING_TOP - NOTCH[2]
+    return solid(_ring(RING_WALL[0], RING_WALL[1], lo, RING_TOP) & _notch_box())
 
 
 def _box_wall_x() -> float:
@@ -536,7 +565,7 @@ def _hub_parts() -> Compound:
 @functools.cache
 def plate() -> Compound:
     """도는 판 (흰색, 윗면을 바닥에 두고 뒤집어 뽑는다): 굴림대에 얹히는 판, 치마, 상판 나사 돋움 넷, 가운데의 통과
-    휘는 팔. 통을 M2 × 6 넷으로 혼에 조인다."""
+    휘는 팔. 통을 M2 × 5 넷으로 혼에 조인다."""
     pt, pu = PLATE_TOP, PLATE_UNDER
     p = cyl_z(PLATE_R, pu, pt)
     p += _ring(SKIRT[0], SKIRT[1], SKIRT[2], pu + 0.01)
@@ -724,25 +753,55 @@ def rollers() -> Compound:
     return out
 
 
-def cable_points() -> list[tuple[float, float, float]]:
-    """서보 선이 지나는 점들: −x 쪽 커넥터 → 플러그 자리 → 선 홈 → 접시 테 밖 → 바닥판의 홈 끝(상자 벽 앞) → 벽을
-    따라 단자 앞 → 벽의 트인 곳을 넘어 상자의 다이나믹셀 단자."""
+def notch_arc(bend: float = 3.0) -> list[tuple[float, float, float]]:
+    """선이 고리 벽을 넘는 활 (선 가운데 줄): 안쪽 굽힘 반지름 bend로 따낸 자리의 두 모서리에 걸친다."""
+    az, _width, depth = NOTCH
+    mid, half = (RING_WALL[0] + RING_WALL[1]) / 2, (RING_WALL[1] - RING_WALL[0]) / 2
+    zc, rc = RING_TOP - depth - math.sqrt(bend**2 - half**2), bend + WIRE_OD / 2
+    out = []
+    for k in range(-4, 5):
+        a = math.radians(17.5 * k)
+        out.append((*j.polar(mid + rc * math.sin(a), az), zc + rc * math.cos(a)))
+    return out
+
+
+def cable_inside() -> list[tuple[float, float, float]]:
+    """서보 선의 앞 토막: −x 쪽 커넥터 → 플러그 자리 → 왼쪽 틈(누름쇠 기둥 앞) → 벽의 따낸 자리를 넘어 → 바깥 선 홈 →
+    접시 테 밖."""
     (px0, px1), (py0, py1) = X330_PLUG
     plug = (-(px0 + px1) / 2, (py0 + py1) / 2)
-    zg = SKIN + 0.8
-    ex = groove_exit()
-    end = _groove_frame(channel_end() - 1.0, 0.0, zg)
-    port = dxl_port()
+    zg = SKIN + WIRE_OD / 2
+    az = NOTCH[0]
     return [
         (plug[0], plug[1], SERVO_SEAT),
-        (plug[0], plug[1], zg + 1.5),
-        _groove_frame(1.0, 0.0, zg),
-        ex,
-        end,
-        (end[0], port[1], FLOOR_T + 1.2),
-        (port[0] + 5.0, port[1], port[2]),
+        (plug[0], plug[1] - 1.4, 4.2),
+        (-POCKET_HX, 5.2, 3.4),
+        (-STRAP_BOSS[1] - 1.6, 5.2, 5.0),
+        (*j.polar(33.0, az + 9.0), 14.0),
+        *notch_arc(),
+        (*j.polar(48.5, az + 3.0), 13.0),
+        (*j.polar(51.0, az + 9.0), 4.5),
+        _groove_frame(41.0, 0.0, zg),
+        _groove_frame(62.0, 0.0, zg),
+    ]
+
+
+def cable_outside() -> list[tuple[float, float, float]]:
+    """서보 선의 뒤 토막: 접시 테 밖 → 상자 벽을 따라 → 벽의 트인 곳을 넘어 상자의 다이나믹셀 단자."""
+    port = dxl_port()
+    x = _box_wall_x() + 3.4
+    return [
+        _groove_frame(62.0, 0.0, SKIN + WIRE_OD / 2),
+        (x, port[1] - 15.0, FLOOR_T + 1.2),
+        (x, port[1] - 5.0, 11.0),
+        (port[0] + 3.0, port[1], port[2]),
         port,
     ]
+
+
+def cable_points() -> list[tuple[float, float, float]]:
+    """서보 선이 지나는 점들 (서보의 −x 쪽 커넥터에서 보드의 단자까지)."""
+    return [*cable_inside(), *cable_outside()[1:]]
 
 
 def cable_length() -> float:
@@ -984,6 +1043,9 @@ def checks() -> dict[str, float]:
         - BOLT_HEAD[1],
         "보드 밑과 상자 바닥 사이 (핀 10, 소켓 11)": PIN_ROOM,
         "상자: M2 × 6이 기둥에 든 길이": tt.ORB_SCREW - tt.ORB[2],
+        # 벽에 바짝 붙여 접은 선의 꼭대기: 따낸 자리 바닥 + 벽 두께의 반 + 선 굵기
+        "벽을 넘는 선과 도는 판 밑면 사이": PLATE_UNDER
+        - (RING_TOP - NOTCH[2] + (RING_WALL[1] - RING_WALL[0]) / 2 + WIRE_OD),
         "서보 선이 쓰는 길이": cable_length(),
         "서보 선의 남는 길이 (18 cm)": CABLE - cable_length(),
         "나중 집게 선이 받침 안에서 쓰는 길이 (±180°)": loop_length(),
