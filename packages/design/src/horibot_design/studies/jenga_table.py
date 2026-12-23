@@ -228,7 +228,7 @@ def main() -> None:
     ap.add_argument("--at", type=float, nargs=2, action="append", required=True)
     ap.add_argument("--base", type=float, default=42.4)
     args = ap.parse_args()
-    spots = [Spot(*at, args.base) for at in args.at]
+    spots = [Spot(x, y, args.base) for x, y in args.at]
     old = json.loads(args.table.read_text(encoding="utf-8"))
     place = re.match(r"\s*([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)", old["made"]["tower"])
     assert place is not None
