@@ -19,6 +19,7 @@ use serde::Deserialize;
 use crate::correction::{self, Correction};
 use crate::installation::Installation;
 use crate::kinematics::Kinematics;
+use crate::trial::GAINS;
 
 /// 관절 이름. MJCF, URDF, 메시지와 같은 이름이고(docs/conventions.md), 서보 ID는 관절 번호다 (0024).
 pub const JOINT_NAMES: [&str; 6] = ["j1", "j2", "j3", "j4", "j5", "j6"];
@@ -215,8 +216,35 @@ pub struct Joint {
     pub torque_limit: Option<i32>,
     /// 이 관절에 적은 이동 한계 (0032의 관절마다 이동 한계). 적지 않은 값은 실행 루프의 값이다
     pub limits: JointLimits,
+    /// 균형 자세의 게인 (0042의 균형 자세의 떨림). 적지 않으면 늘 구운 게인이다
+    pub balance: Option<Balance>,
     /// 서보에 구울 EEPROM 값 (값 적용의 목표, 주소 순). ID와 통신 속도는 빠진다
     pub eeprom: Vec<(Register, i32)>,
+}
+
+impl Joint {
+    /// 서보에 구울 P 게인 (EEPROM 값이 없으면 0): 시뮬레이션 서보에 알린다.
+    pub fn p_gain(&self) -> i32 {
+        self.eeprom
+            .iter()
+            .find(|(register, _)| *register == reg::P_GAIN)
+            .map_or(0, |&(_, value)| value)
+    }
+}
+
+/// 균형 자세의 게인 (docs/decisions/0042-servo-gains-and-sag.md의 균형 자세의 떨림, `[joints.<이름>.balance]`): 관절에
+/// 걸리는 버팀 토크가 0에 가까우면 기어 유격의 양쪽을 오가며 떤다. 그 동안만 서보에 다른 게인을 쓴다. 다른 자세에서는
+/// 구운 게인 그대로다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Balance {
+    /// 버팀 토크의 크기가 이보다 작아지면 `soft`를 쓴다 [N·m]
+    pub enter: f64,
+    /// 버팀 토크의 크기가 이보다 커지면 `normal`로 되돌린다 [N·m]. `enter`보다 커서 경계에서 오락가락하지 않는다
+    pub leave: f64,
+    /// 균형 자세에서 쓰는 값
+    pub soft: Vec<(Register, i32)>,
+    /// 같은 칸에 구운 값 (로봇 설정)
+    pub normal: Vec<(Register, i32)>,
 }
 
 /// 관절 하나에 적은 이동 한계 (docs/decisions/0032-run-loop.md의 관절마다 이동 한계): `[joints.<이름>]`에 적은 값만
@@ -1355,6 +1383,7 @@ impl GripperFile {
             max_jerk_deg_s3: None,
             lead_fast_s: None,
             following_error_deg: None,
+            balance: None,
             registers: self.registers.clone(),
         };
         let rule = format!("{}~{} 가운데 하나", GRIPPER_IDS.start(), GRIPPER_IDS.end());
@@ -1409,8 +1438,73 @@ struct JointFile {
     max_jerk_deg_s3: Option<f64>,
     lead_fast_s: Option<f64>,
     following_error_deg: Option<f64>,
+    balance: Option<BalanceFile>,
     #[serde(default)]
     registers: BTreeMap<String, i64>,
+}
+
+/// `[joints.<이름>.balance]` ([`Balance`])
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BalanceFile {
+    enter_nm: f64,
+    leave_nm: f64,
+    registers: BTreeMap<String, i64>,
+}
+
+impl BalanceFile {
+    /// 토크의 차례와 게인의 범위(시험 값이 받는 범위, [`GAINS`])를 본다. `eeprom`은 그 서보에 구울 값이다.
+    fn check(&self, name: &str, eeprom: &[(Register, i32)]) -> Result<Balance, Vec<String>> {
+        let context = format!("joints.{name}.balance");
+        let mut problems = Vec::new();
+        if !(self.enter_nm.is_finite() && self.enter_nm > 0.0) {
+            problems.push(format!(
+                "{context}: enter_nm은 0보다 크다: {}",
+                self.enter_nm
+            ));
+        }
+        if !(self.leave_nm.is_finite() && self.leave_nm > self.enter_nm) {
+            problems.push(format!(
+                "{context}: leave_nm은 enter_nm보다 크다: {}",
+                self.leave_nm
+            ));
+        }
+        let (mut soft, mut normal) = (Vec::new(), Vec::new());
+        for (key, &value) in &self.registers {
+            let Some(&(register, low, high)) = GAINS.iter().find(|(r, _, _)| r.name == key) else {
+                let known: Vec<&str> = GAINS.iter().map(|(r, _, _)| r.name).collect();
+                problems.push(format!(
+                    "{context}.registers: {key}은 받지 않는다 ({})",
+                    known.join(", ")
+                ));
+                continue;
+            };
+            match i32::try_from(value) {
+                Ok(value) if (low..=high).contains(&value) => soft.push((register, value)),
+                _ => problems.push(format!(
+                    "{context}.registers: {key}은 {low} ~ {high}다: {value}"
+                )),
+            }
+            if let Some(&(_, burned)) = eeprom.iter().find(|(r, _)| *r == register) {
+                normal.push((register, burned));
+            }
+        }
+        if self.registers.is_empty() {
+            problems.push(format!("{context}: registers에 바꿀 게인을 적는다"));
+        } else if problems.is_empty() && soft == normal {
+            problems.push(format!("{context}: registers가 구운 값과 같다"));
+        }
+        if problems.is_empty() {
+            Ok(Balance {
+                enter: self.enter_nm,
+                leave: self.leave_nm,
+                soft,
+                normal,
+            })
+        } else {
+            Err(problems)
+        }
+    }
 }
 
 impl JointFile {
@@ -1622,6 +1716,10 @@ impl JointFile {
                 missing.join(", ")
             )]
         })?;
+        let balance = match &self.balance {
+            None => None,
+            Some(file) => Some(file.check(name, &eeprom)?),
+        };
         Ok(Joint {
             name,
             id: self.id,
@@ -1633,6 +1731,7 @@ impl JointFile {
             calibration,
             torque_limit,
             limits,
+            balance,
             eeprom,
         })
     }
@@ -1727,6 +1826,44 @@ mod tests {
 
     fn error(text: &str) -> String {
         Settings::parse(text).expect_err("읽히면 안 된다")
+    }
+
+    /// 균형 자세의 게인 (0042의 균형 자세의 떨림)
+    const BALANCE: &str = "\n[joints.j3.balance]\nenter_nm = 0.12\nleave_nm = 0.15\n\
+                           registers = { p_gain = 16, d_gain = 96 }";
+
+    /// 균형 자세의 게인을 읽고, 되돌릴 값은 서보에 구울 값에서 온다. 적지 않으면 없다.
+    #[test]
+    fn reads_the_balance_gains() {
+        let plain = Settings::parse(J3).unwrap();
+        assert_eq!(plain.joint("j3").unwrap().balance, None);
+        let settings = Settings::parse(&j3_with(BALANCE)).unwrap();
+        let balance = settings.joint("j3").unwrap().balance.clone().unwrap();
+        assert!(close(balance.enter, 0.12) && close(balance.leave, 0.15));
+        let named = |values: &[(Register, i32)]| -> BTreeMap<&str, i32> {
+            values.iter().map(|&(r, v)| (r.name, v)).collect()
+        };
+        assert_eq!(
+            named(&balance.soft),
+            BTreeMap::from([("p_gain", 16), ("d_gain", 96)])
+        );
+        assert_eq!(
+            named(&balance.normal),
+            BTreeMap::from([("p_gain", 32), ("d_gain", 32)])
+        );
+    }
+
+    #[test]
+    fn refuses_balance_gains_out_of_range() {
+        let with = |old: &str, new: &str| error(&j3_with(&BALANCE.replace(old, new)));
+        // 되돌리는 토크가 바꾸는 토크보다 커야 경계에서 오락가락하지 않는다
+        assert!(with("leave_nm = 0.15", "leave_nm = 0.12").contains("leave_nm"));
+        assert!(with("enter_nm = 0.12", "enter_nm = 0.0").contains("enter_nm"));
+        assert!(with("p_gain = 16", "p_gain = 8").contains("p_gain"));
+        assert!(with("d_gain = 96", "max_temperature = 70").contains("max_temperature"));
+        assert!(with("p_gain = 16, d_gain = 96", "").contains("registers"));
+        // 로봇 설정과 같은 값이면 바꿀 것이 없다
+        assert!(with("p_gain = 16, d_gain = 96", "p_gain = 32").contains("같다"));
     }
 
     #[test]

@@ -25,7 +25,9 @@ use horibot_servo::feetech::{Error as BusError, ServoBus};
 
 use crate::heat::Monitor;
 use crate::prepare::{model_name, plan};
-use crate::settings::{Calibration, Joint, JointLimits, LoopSettings, RAD_PER_STEP, angle_limits};
+use crate::settings::{
+    Balance, Calibration, Joint, JointLimits, LoopSettings, RAD_PER_STEP, angle_limits,
+};
 
 /// 토크를 켤 때 쓰는 상한. 토크 한도는 0.1 %, 속도는 서보의 속도 단위(phase 비트에 따라 다르다),
 /// 가속은 100 step/s² 단위다 (레지스터 표).
@@ -122,6 +124,8 @@ pub struct Servo {
     /// 관절에 적은 이동 한계 (0032의 관절마다 이동 한계): 서보 안 상한([`Caps::with_limits`])과 실행 루프의 관절마다
     /// 한계가 여기서 온다. 맨 서보는 비어 있다
     pub limits: JointLimits,
+    /// 균형 자세의 게인 (0042의 균형 자세의 떨림): 실행 루프가 바꾸고, 켜기 전 점검은 그 값이 남아 있어도 받는다
+    pub balance: Option<Balance>,
     /// 서보에 구워져 있어야 할 EEPROM 값 (로봇 설정의 값 적용 목표. 각도 한계와 위치 오프셋은 이 서보의 영점과
     /// 소프트 한계로 다시 계산한다). 비어 있으면 토크를 켤 때 위치 오프셋만 견준다
     pub eeprom: Vec<(Register, i32)>,
@@ -139,6 +143,7 @@ impl Servo {
             max_raw,
             torque_limit: None,
             limits: JointLimits::default(),
+            balance: None,
             eeprom: Vec::new(),
             calibration: None,
         }
@@ -180,6 +185,7 @@ impl Servo {
             max_raw: a.max(b).round() as i32,
             torque_limit: joint.torque_limit,
             limits: joint.limits,
+            balance: joint.balance.clone(),
             eeprom,
             calibration: Some(calibration),
         })
@@ -613,11 +619,12 @@ impl<B: ServoBus> Joints<B> {
                 let memory = self.dump(id)?;
                 let mut changes = plan(&servo.eeprom, &memory)?;
                 // 이 관절 층이 잠근 채 써 둔 시험 값은 로봇 설정과 달라도 된다 (서보 전원을 껐다 켜 처음 값으로
-                // 돌아갔어도 된다)
+                // 돌아갔어도 된다). 균형 자세의 게인도 된다: 앞 컨트롤러가 그 자세에서 끊기면 서보에 남는다
+                let soft = servo.balance.as_ref().map_or(&[][..], |b| &b.soft[..]);
                 changes.retain(|change| {
                     !self.trials.iter().any(|&(known, register, value)| {
                         known == id && register == change.register && value == change.current
-                    })
+                    }) && !soft.contains(&(change.register, change.current))
                 });
                 if !changes.is_empty() {
                     let listed: Vec<String> = changes.iter().map(|c| c.describe()).collect();
@@ -921,6 +928,34 @@ mod tests {
         );
         joints.wire().servos[0].set(reg::POSITION_OFFSET, 300);
         assert_eq!(joints.enable(3).unwrap(), Enabled::TurnedOn);
+    }
+
+    /// 균형 자세의 게인(0042)을 쓴 채 끊긴 컨트롤러가 다시 뜨면 그 서보를 이어받는다: 그 칸의 그 값은 로봇 설정과
+    /// 다르다고 막지 않는다. 다른 값은 막는다.
+    #[test]
+    fn balance_gains_left_in_a_servo_are_not_a_mismatch() {
+        let text = format!(
+            "{TEST_J3}\n[joints.j3.balance]\nenter_nm = 0.12\nleave_nm = 0.15\n\
+             registers = {{ p_gain = 16, d_gain = 96 }}\n"
+        );
+        let mut joint = Settings::parse(&text).unwrap().joint("j3").unwrap().clone();
+        joint.calibration = Some(Calibration {
+            pin: 0.0,
+            zero_raw: 2048,
+            direction: Direction::Same,
+            position_offset: 0,
+        });
+        let servo = Servo::from_joint(&joint).unwrap();
+        let open = |p_gain: i32| {
+            let mut fake = programmed(FakeServo::with(3, 2825, 2048), &servo);
+            fake.set(reg::P_GAIN, p_gain);
+            fake.set(reg::D_GAIN, 96);
+            Joints::open(open_fake_bus([fake]), vec![servo.clone()], BENCH_CAPS).unwrap()
+        };
+        assert_eq!(open(16).enable(3).unwrap(), Enabled::TurnedOn);
+        let message = open(24).enable(3).unwrap_err();
+        assert!(message.contains("p_gain"), "{message}");
+        assert!(!message.contains("d_gain"), "{message}");
     }
 
     #[test]

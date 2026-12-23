@@ -1,0 +1,191 @@
+# 팔꿈치 균형 자세의 떨림, 둘째 재기 (docs/decisions/0042)
+# 첫 재기(elbow-balance.toml, 2026-12-23)에서 아홉 값 가운데 P 16·D 96만 균형 자리를 천천히 지날 때 떨지 않았다. 여기서는 그
+# 둘레의 값들을 같은 길로 되풀이해 견준다: 2°/s로 올라갔다 내려오고, 아래와 위에서 빨리 가 서서 2.5초씩 버틴다.
+# P 16이 무게를 얼마까지 받치는지 보려고 버팀 토크 −0.3, +0.2 N·m(셈)인 자세에서도 한 번씩 선다.
+# 사람이 하는 일: 시작에 A, 끝에 아래팔이 선반에 앉으면 A. 그리퍼는 비워 둔다. 준비와 조심할 것은 첫 재기와 같다.
+name = "팔꿈치 균형 자세의 떨림 재기 2"
+joints = ["j1", "j2", "j3", "j4", "j5", "j6"]
+speed_percent = 50
+start = "rest"
+
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = { j2 = 30.0 }
+[[steps]]
+move = { j1 = -46.5, j2 = 54.1, j3 = 117.5, j4 = 183.7, j5 = 50.0, j6 = 0.0 }
+
+# 1. 지금 값
+[[steps]]
+trial = ["j3:p_gain=48", "j3:d_gain=32"]
+[[steps]]
+move = { j3 = 129.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 117.5 }
+
+# 2. P 16, D 96
+[[steps]]
+trial = ["j3:p_gain=16", "j3:d_gain=96"]
+[[steps]]
+move = { j3 = 129.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+move = { j3 = 106.0 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 135.0 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+
+# 3. P 20, D 96
+[[steps]]
+trial = ["j3:p_gain=20", "j3:d_gain=96"]
+[[steps]]
+move = { j3 = 129.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 117.5 }
+
+# 4. P 24, D 96
+[[steps]]
+trial = ["j3:p_gain=24", "j3:d_gain=96"]
+[[steps]]
+move = { j3 = 129.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 117.5 }
+
+# 5. P 16, D 32
+[[steps]]
+trial = ["j3:p_gain=16", "j3:d_gain=32"]
+[[steps]]
+move = { j3 = 129.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 117.5 }
+
+# 6. P 16, D 96 다시
+[[steps]]
+trial = ["j3:p_gain=16", "j3:d_gain=96"]
+[[steps]]
+move = { j3 = 129.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 117.5 }
+
+# 7. 지금 값 다시
+[[steps]]
+trial = ["j3:p_gain=48", "j3:d_gain=32"]
+[[steps]]
+move = { j3 = 129.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 2.5
+[[steps]]
+move = { j3 = 117.5 }
+
+[[steps]]
+move = { j1 = -55.0, j2 = 30.0, j3 = 154.0, j4 = 329.0, j5 = 0.0, j6 = 0.0 }
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"
+[[steps]]
+release = true

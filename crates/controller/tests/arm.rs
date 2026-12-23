@@ -274,6 +274,7 @@ fn sim_servos(settings: &Settings) -> Vec<SimServo> {
             model: joint.model_number,
             direction: joint.calibration.map_or(1, |c| c.direction.number()),
             position_offset: joint.calibration.map_or(0, |c| c.position_offset),
+            p_gain: joint.p_gain(),
         })
         .collect()
 }

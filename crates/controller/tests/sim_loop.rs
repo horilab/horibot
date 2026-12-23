@@ -41,6 +41,7 @@ fn joint(&(name, id, model, model_number): &(&'static str, u8, &'static str, u16
         }),
         torque_limit: None,
         limits: JointLimits::default(),
+        balance: None,
         eeprom: Vec::new(),
     }
 }
@@ -82,6 +83,7 @@ fn tilt_and_hold(address: &str, sag_gain: f64) -> (f64, i32) {
             model,
             direction: 1,
             position_offset: 0,
+            p_gain: 0,
         })
         .collect();
     let bus = SimBus::connect(address, PERIOD, &sim).unwrap();
@@ -128,6 +130,7 @@ fn planned_joint_move_runs_on_the_simulated_arm() {
             model,
             direction: 1,
             position_offset: 0,
+            p_gain: 0,
         })
         .collect();
     let bus = SimBus::connect(&address, PERIOD, &sim).unwrap();

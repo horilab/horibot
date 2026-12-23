@@ -387,6 +387,7 @@ fn play_on_simulation(player: &mut Player) -> Played {
             model: joint.model_number,
             direction: joint.calibration.map_or(1, |c| c.direction.number()),
             position_offset: joint.calibration.map_or(0, |c| c.position_offset),
+            p_gain: joint.p_gain(),
         })
         .collect();
     // 서버는 서보를 흉내 내므로 관절 각 보정을 뺀 서보 각으로 시작한다 (실행 명령과 같다)

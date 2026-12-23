@@ -286,6 +286,11 @@ impl Script {
         self.gripper
     }
 
+    /// 서보 값을 바꿔 보는 단계가 있다: 실행 루프는 균형 자세의 게인을 꺼 둔다 (`RunLoop::set_balance`).
+    pub fn tries_values(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step, Step::Trial(_)))
+    }
+
     /// 마지막 단계가 토크 끄기다.
     pub fn releases(&self) -> bool {
         self.steps.last() == Some(&Step::Release)

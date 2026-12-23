@@ -27,6 +27,9 @@ pub struct SimServo {
     /// 영점을 잴 때 구운 위치 오프셋 (로봇 설정의 값, 재기 전이면 0). 관절 층은 토크를 켤 때 서보의 값을 로봇
     /// 설정과 견준다
     pub position_offset: i32,
+    /// 서보에 구운 P 게인 (로봇 설정의 값): 시뮬레이션의 강성은 이 P에서의 값이고, 잠근 채 다른 P를 쓰면 그 비율만큼
+    /// 달라진다. 0이면 모르는 것이라 강성이 늘 같다
+    pub p_gain: i32,
 }
 
 /// 시뮬레이션 서버에 붙은 서보 버스.
@@ -90,6 +93,7 @@ impl SimBus {
                     "model": s.model,
                     "direction": s.direction,
                     "position_offset": s.position_offset,
+                    "p_gain": s.p_gain,
                 })
             })
             .collect();

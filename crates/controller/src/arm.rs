@@ -1170,6 +1170,7 @@ impl<B: ServoBus> Arm<B> {
             Power::On(run) => {
                 run.pass_heat(heat_pass);
                 run.tick(dt);
+                self.outputs.notes.extend(run.take_notes());
             }
             Power::Off(_) | Power::Bus(_) => self.watch_off(),
             Power::Taken => {}
@@ -4780,6 +4781,7 @@ impl<B: ServoBus> Arm<B> {
         }
         // 꺼짐의 읽기가 판단 창과 쉬는 까닭을 이어받는다
         self.heat = run.heat().clone();
+        self.outputs.notes.extend(run.take_notes());
         let bus = (*run).into_joints().into_bus();
         self.power = self.reopen(bus);
         self.next_read = self.now;

@@ -1440,6 +1440,7 @@ fn run_script(options: &Options) -> Result<(), String> {
                 // 영점이 없는 관절은 위 Servo::from_joint에서 이미 걸렀다
                 direction: joint.calibration.map_or(1, |c| c.direction.number()),
                 position_offset: joint.calibration.map_or(0, |c| c.position_offset),
+                p_gain: joint.p_gain(),
             })
             .collect();
         // 시뮬레이션은 순서의 시작 자세에서 시작한다 (없으면 범위 가운데). 서버는 서보를 흉내 내므로, 팔 관절 여섯을
@@ -1580,6 +1581,7 @@ fn sim_servos(settings: &Settings) -> Result<Vec<SimServo>, String> {
             model: joint.model_number,
             direction: joint.calibration.map_or(1, |c| c.direction.number()),
             position_offset: joint.calibration.map_or(0, |c| c.position_offset),
+            p_gain: joint.p_gain(),
         })
         .collect())
 }
@@ -2864,6 +2866,12 @@ fn drive_loop<B: ServoBus>(
     {
         return Err(fail(error, Some(ServoLink::of(run.joints().bus()))));
     }
+    // 서보 값을 바꿔 보는 순서에서는 실행 루프가 게인을 바꾸지 않는다: 시험 값을 쓰기 전 값과 되돌릴 값이 섞인다
+    if (runner.script().tries_values() || !job.trials.is_empty())
+        && let Err(error) = run.set_balance(false)
+    {
+        return Err(fail(error, Some(ServoLink::of(run.joints().bus()))));
+    }
     // 직교 조그는 실행 루프가 도구 끝점을 단 기구학으로 박자마다 관절 속도를 낸다 (0043). 조그는 여섯 관절을 다 켠다
     if runner.has_jog()
         && let Err(error) = run.set_kinematics(job.settings.kinematics.clone())
@@ -2941,7 +2949,7 @@ fn drive_loop<B: ServoBus>(
         let now = tick(&mut run, &label, &mut stats);
         last_t = now;
         let status = runner.tick(&mut run, &mut console, now);
-        for event in runner.take_events() {
+        for event in runner.take_events().into_iter().chain(run.take_notes()) {
             push_event(records, dropped, now, &label, event);
         }
         for warning in run.warnings() {

@@ -44,7 +44,7 @@ pub use crate::heat::READING_TICKS;
 use crate::heat::{Level, Limits, Monitor};
 use crate::joints::{Joints, MAX_FAILURES, Snapshot};
 use crate::kinematics::Kinematics;
-use crate::settings::{GripperSettings, JointMotion, Lead, LoopSettings, RAD_PER_STEP};
+use crate::settings::{Balance, GripperSettings, JointMotion, Lead, LoopSettings, RAD_PER_STEP};
 
 /// 조그 명령이 이 시간 [s] 안에 다시 오지 않으면 멈춘다 (펜던트나 게임패드가 누르는 동안 거듭 보낸다).
 /// 임시 값이다: 펜던트 기기에서 파이까지 왕복 시간을 잰 뒤 정한다 (0023)
@@ -88,6 +88,11 @@ const VERTICAL_JOINT: &str = "j1";
 /// 버티는 관절이 마찰 폭을 건널 때 그쪽 끝에서 이만큼 [서보 칸] 앞에서 멈추고 나머지는 처짐 보정이 쌓는다: 끝은
 /// 그때의 자세와 마찰에서 잰 값이라 조금 어긋날 수 있다
 const CROSS_MARGIN_STEPS: f64 = 2.0;
+/// 균형 자세의 게인을 쓰지 못했을 때 다시 써 보기까지 [s]
+const BALANCE_RETRY_S: f64 = 0.5;
+/// 게인을 바꿀 때 처짐 보정에 옮기는 가장 큰 양 [rad] (0.5°): 이미 떨고 있을 때 바꾸면 그 박자의 차이가 커서, 다 옮기면
+/// 팔이 튄다
+const BALANCE_CARRY_RAD: f64 = 0.5 * std::f64::consts::PI / 180.0;
 /// 시간이 붙은 관절 궤적: 점마다 시작에서의 시각 [s]과 관절 각 [rad] (루프의 관절 순서).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trajectory {
@@ -156,6 +161,16 @@ impl AngleCorrection {
         self.correction
             .servo_for(&self.design, &joint, self.payload, start)
     }
+}
+
+/// 균형 자세의 게인을 보는 관절 하나 ([`RunLoop::watch_balance`]).
+#[derive(Debug, Clone)]
+struct BalanceWatch {
+    balance: Balance,
+    /// 지금 서보에 균형 자세의 게인을 써 두었다
+    soft: bool,
+    /// 쓰지 못한 뒤 다시 써 보기까지 남은 시간 [s]
+    wait: f64,
 }
 
 /// 루프의 상태.
@@ -349,6 +364,12 @@ pub struct RunLoop<B: ServoBus> {
     breaking: Vec<Option<Breaking>>,
     /// 관절마다 이번 버티기의 마찰 폭 건너기
     crossing: Vec<Crossing>,
+    /// 관절마다 균형 자세의 게인 (0042의 균형 자세의 떨림). 로봇 설정에 적지 않은 관절은 없다
+    balances: Vec<Option<BalanceWatch>>,
+    /// 균형 자세의 게인을 쓴다 ([`RunLoop::set_balance`])
+    balancing: bool,
+    /// 위층이 가져가 기록에 남길 글 ([`RunLoop::take_notes`])
+    notes: Vec<String>,
     /// 관절마다 세운 축으로 도는지 ([`VERTICAL_JOINT`])
     vertical: Vec<bool>,
     /// 이번 박자의 앞당김 [rad] (관절 순서): 궤적에서 앞당김 시간 뒤의 자리 - 목표. 궤적을 재생하지 않으면 0
@@ -449,10 +470,31 @@ impl<B: ServoBus> RunLoop<B> {
                 return Err((joints, error));
             }
         }
-        let ids = all
+        let ids: Vec<u8> = all
             .into_iter()
             .filter(|&id| Some(id) != gripper_id)
             .collect();
+        // 균형 자세의 게인: 앞 컨트롤러가 그 자세에서 끊겼으면 서보에 남은 것을 이어받는다
+        let mut balances = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let balance = joints
+                .servo(id)
+                .ok()
+                .and_then(|servo| servo.balance.clone());
+            let Some(balance) = balance else {
+                balances.push(None);
+                continue;
+            };
+            let registers: Vec<Register> = balance.soft.iter().map(|&(r, _)| r).collect();
+            match joints.read(id, &registers) {
+                Ok(values) => balances.push(Some(BalanceWatch {
+                    soft: values == balance.soft,
+                    balance,
+                    wait: 0.0,
+                })),
+                Err(error) => return Err((joints, error)),
+            }
+        }
         let gripper = gripper.map(|g| Gripper {
             id: g.joint.id,
             radius: g.pinion_radius,
@@ -483,6 +525,9 @@ impl<B: ServoBus> RunLoop<B> {
             edges: Vec::new(),
             breaking: Vec::new(),
             crossing: Vec::new(),
+            balances,
+            balancing: true,
+            notes: Vec::new(),
             vertical: Vec::new(),
             leads: Vec::new(),
             lead,
@@ -865,6 +910,7 @@ impl<B: ServoBus> RunLoop<B> {
             self.fault(FaultKind::Loop, None, e);
             return &self.mode;
         }
+        self.watch_balance(dt);
         self.correct_sag(&before, dt);
         self.advance_gripper(dt);
         if let Err(e) = self
@@ -1389,6 +1435,7 @@ impl<B: ServoBus> RunLoop<B> {
             // 실행 루프에 없는 서보는 끄라고 보내기만 한다: 없거나 답하지 않아도 토크 끄기는 실패하지 않는다
             let _ = self.joints.torque_off_unopened(id);
         }
+        self.undo_balance();
         failed.map_or(Ok(()), Err)
     }
 
@@ -1403,6 +1450,7 @@ impl<B: ServoBus> RunLoop<B> {
         for id in self.ids.clone().into_iter().chain(gripper) {
             self.joints.disable(id)?;
         }
+        self.undo_balance();
         self.playing = None;
         self.jog = None;
         self.mode = Mode::Cooling;
@@ -1983,6 +2031,156 @@ impl<B: ServoBus> RunLoop<B> {
         true
     }
 
+    /// 균형 자세의 게인 (0042의 균형 자세의 떨림, [`Balance`]): 버팀 토크가 0에 가까운 자세에서는 서보가 기어 유격의
+    /// 양쪽을 오가며 떤다 (J3이 아래팔을 똑바로 세우거나 늘어뜨린 자세). 그런 자세에 들면 그 관절의 게인을 낮추고,
+    /// 벗어나면 구운 게인으로 되돌린다. 버팀 토크는 따르는 목표의 자세에서 무게 모형으로 셈한다 (읽은 각이 아니라서
+    /// 떨림을 타지 않는다). 무게 모형이 없으면(관절 각 보정을 달지 않았으면) 구운 게인 그대로다. 잠근 채 쓰므로 서보
+    /// 전원을 끄면 구운 게인으로 돌아간다.
+    fn watch_balance(&mut self, dt: f64) {
+        if self.balances.iter().all(Option::is_none) {
+            return;
+        }
+        let torques = self.holding_torques();
+        for index in 0..self.balances.len() {
+            let Some(watch) = &mut self.balances[index] else {
+                continue;
+            };
+            watch.wait = (watch.wait - dt).max(0.0);
+            let torque = torques.map(|tau| tau[index].abs());
+            let soft = self.balancing
+                && torque.is_some_and(|size| {
+                    if watch.soft {
+                        size <= watch.balance.leave
+                    } else {
+                        size < watch.balance.enter
+                    }
+                });
+            if soft == watch.soft || watch.wait > 0.0 {
+                continue;
+            }
+            if let Err(error) = self.switch_gains(index, soft, true) {
+                self.notes.push(format!("게인을 바꾸지 못했다: {error}"));
+                if let Some(watch) = &mut self.balances[index] {
+                    watch.wait = BALANCE_RETRY_S;
+                }
+            }
+        }
+    }
+
+    /// 따르는 목표의 자세에서 관절마다 버티는 토크 [N·m]. 무게 모형이 없으면 없다.
+    fn holding_torques(&self) -> Option<[f64; 6]> {
+        let weights = self.angle_correction.as_ref()?;
+        let masses = weights.correction.masses()?;
+        let servo: [f64; 6] = self.following.as_slice().try_into().ok()?;
+        Some(masses.holding_torques(&weights.design, &servo, weights.payload))
+    }
+
+    /// 관절 `index`에 균형 자세의 게인(`soft`)이나 구운 게인을 쓴다. `carry`면 서보가 미는 힘이 그대로이게 처짐 보정을
+    /// 고친다: 서보는 목표와의 차이 × P로 미는데 P만 바꾸면 그 순간 팔이 처지거나 튄다.
+    fn switch_gains(&mut self, index: usize, soft: bool, carry: bool) -> Result<(), String> {
+        let id = self.ids[index];
+        let Some(watch) = &self.balances[index] else {
+            return Ok(());
+        };
+        let (from, to) = if soft {
+            (watch.balance.normal.clone(), watch.balance.soft.clone())
+        } else {
+            (watch.balance.soft.clone(), watch.balance.normal.clone())
+        };
+        self.joints.trial(id, &to)?;
+        if let Some(watch) = &mut self.balances[index] {
+            watch.soft = soft;
+        }
+        let p_gain = |values: &[(Register, i32)]| {
+            values
+                .iter()
+                .find(|(register, _)| *register == reg::P_GAIN)
+                .map(|&(_, value)| f64::from(value))
+        };
+        if carry && let (Some(was), Some(now)) = (p_gain(&from), p_gain(&to)) {
+            self.carry_push(index, was / now);
+        }
+        // 마찰의 끝은 처짐 보정의 크기로 기억한다: 게인이 바뀌면 같은 마찰을 다른 크기로 넘는다
+        self.edges[index] = [None, None];
+        self.breaking[index] = None;
+        self.crossing[index] = Crossing::Ready;
+        let values: Vec<String> = to
+            .iter()
+            .map(|(register, value)| format!("{} {value}", register.name))
+            .collect();
+        let torque = self.holding_torques().map_or_else(String::new, |tau| {
+            format!(" (버팀 토크 {:.2} N·m)", tau[index])
+        });
+        let what = if soft {
+            "균형 자세의 게인을 쓴다"
+        } else {
+            "구운 게인으로 되돌린다"
+        };
+        self.notes.push(format!(
+            "{}: {what}: {}{torque}",
+            self.name(id),
+            values.join(", ")
+        ));
+        Ok(())
+    }
+
+    /// P가 1/`ratio`로 바뀌어도 서보가 미는 힘이 그대로이게, 마지막에 읽은 목표와 위치의 차이를 처짐 보정에 옮긴다
+    /// ([`BALANCE_CARRY_RAD`]까지). 처짐 보정을 껐으면 옮기지 않는다: 옮긴 것을 다시 맞출 것이 없다.
+    fn carry_push(&mut self, index: usize, ratio: f64) {
+        if self.settings.sag_gain <= 0.0 {
+            return;
+        }
+        let id = self.ids[index];
+        let Some(&(_, state)) = self.states.iter().find(|(known, _)| *known == id) else {
+            return;
+        };
+        let Ok(servo) = self.joints.servo(id) else {
+            return;
+        };
+        let (Some(goal), Some(now)) = (
+            servo.angle_at(state.goal_position),
+            servo.angle_at(state.position),
+        ) else {
+            return;
+        };
+        let push = ((goal - now) * (ratio - 1.0)).clamp(-BALANCE_CARRY_RAD, BALANCE_CARRY_RAD);
+        let max = self.settings.sag_max;
+        self.corrections[index] = (self.corrections[index] + push).clamp(-max, max);
+    }
+
+    /// 토크를 끈 뒤 구운 게인으로 되돌린다: 다음에 켤 때 서보의 값이 로봇 설정과 같다. 되돌리지 못해도 토크 끄기는
+    /// 끝난 것이다 (켜기 전 점검이 균형 자세의 게인을 받는다, [`Joints::check_ready`]).
+    fn undo_balance(&mut self) {
+        for index in 0..self.balances.len() {
+            if self.balances[index].as_ref().is_some_and(|w| w.soft)
+                && let Err(error) = self.switch_gains(index, false, false)
+            {
+                self.notes
+                    .push(format!("구운 게인으로 되돌리지 못했다: {error}"));
+            }
+        }
+    }
+
+    /// 균형 자세의 게인을 쓸지 정한다 (처음은 쓴다). 끄면 바로 구운 게인으로 되돌린다: 서보 값을 바꿔 보는 시험
+    /// 순서([`crate::trial`])는 꺼 둔다 (쓰기 전 값과 되돌릴 값이 섞이지 않게).
+    pub fn set_balance(&mut self, on: bool) -> Result<(), String> {
+        self.balancing = on;
+        if on {
+            return Ok(());
+        }
+        for index in 0..self.balances.len() {
+            if self.balances[index].as_ref().is_some_and(|w| w.soft) {
+                self.switch_gains(index, false, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 지난번에 가져간 뒤 생긴, 기록에 남길 글 (게인을 바꾼 것).
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
     /// 마지막에 읽은 서보 위치의 각 [rad].
     fn angle_now(&self, id: u8) -> Option<f64> {
         let (_, state) = self.states.iter().find(|(known, _)| *known == id)?;
@@ -2427,7 +2625,7 @@ mod tests {
     use super::*;
     use crate::joints::{BENCH_CAPS, Caps, Servo, programmed};
     use crate::settings::{
-        Calibration, Direction, JointLimits, RAD_PER_STEP, Settings, TEST_GRIPPER, TEST_J3,
+        Balance, Calibration, Direction, JointLimits, RAD_PER_STEP, Settings, TEST_GRIPPER, TEST_J3,
     };
 
     /// 시험용 기준값 (로봇 설정의 시험값보다 빠르게 움직여 시험을 짧게 한다)
@@ -4429,6 +4627,15 @@ mod tests {
 
     /// J1~J6, 관절마다 소프트 한계 [rad]
     fn six_joints_with(limits: [(f64, f64); 6]) -> RunLoop<Bus<FakePort>> {
+        let (bus, servos) = six_servos(limits, None);
+        six_joints_on(bus, servos, SETTINGS)
+    }
+
+    /// 여섯 관절의 서보와 그 가짜 버스. `balance`는 J3에 단다
+    fn six_servos(
+        limits: [(f64, f64); 6],
+        balance: Option<Balance>,
+    ) -> (Bus<FakePort>, Vec<Servo>) {
         let base = Settings::parse(TEST_J3).unwrap();
         let template = base.joint("j3").unwrap().clone();
         let names = ["j1", "j2", "j3", "j4", "j5", "j6"];
@@ -4448,6 +4655,7 @@ mod tests {
                     direction: Direction::Same,
                     position_offset: 0,
                 });
+                joint.balance = balance.clone().filter(|_| name == "j3");
                 Servo::from_joint(&joint).unwrap()
             })
             .collect();
@@ -4456,10 +4664,189 @@ mod tests {
                 .iter()
                 .map(|servo| programmed(FakeServo::with(servo.id, 2825, 2048), servo)),
         );
-        let joints = Joints::open(bus, servos, Caps::for_loop(&SETTINGS)).unwrap();
-        let mut run = RunLoop::start(joints, SETTINGS, None).unwrap();
-        run.set_kinematics(base.kinematics).unwrap();
+        (bus, servos)
+    }
+
+    /// 그 버스에 실행 루프를 세우고 기구학을 단다
+    fn six_joints_on(
+        bus: Bus<FakePort>,
+        servos: Vec<Servo>,
+        settings: LoopSettings,
+    ) -> RunLoop<Bus<FakePort>> {
+        let joints = Joints::open(bus, servos, Caps::for_loop(&settings)).unwrap();
+        let mut run = RunLoop::start(joints, settings, None).unwrap();
+        run.set_kinematics(Settings::parse(TEST_J3).unwrap().kinematics)
+            .unwrap();
         run
+    }
+
+    /// 균형 자세의 게인 (0042의 균형 자세의 떨림)
+    fn balance() -> Balance {
+        Balance {
+            enter: 0.12,
+            leave: 0.15,
+            soft: vec![(reg::P_GAIN, 16), (reg::D_GAIN, 96)],
+            normal: vec![(reg::P_GAIN, 32), (reg::D_GAIN, 32)],
+        }
+    }
+
+    /// 로봇의 관절 각 보정과 무게 모형을 단다 (버팀 토크를 셈한다)
+    fn weigh(run: &mut RunLoop<Bus<FakePort>>) {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let correction =
+            Correction::load(&data.join("calibration.toml"), &data.join("masses.json")).unwrap();
+        let design = Settings::parse(TEST_J3).unwrap().kinematics.untilted();
+        run.set_correction(correction, design).unwrap();
+    }
+
+    /// J3에 균형 자세의 게인을 단 팔
+    fn balanced_arm(settings: LoopSettings) -> RunLoop<Bus<FakePort>> {
+        let (bus, servos) = six_servos([(-3.0, 3.0); 6], Some(balance()));
+        let mut run = six_joints_on(bus, servos, settings);
+        weigh(&mut run);
+        run
+    }
+
+    /// J3을 돌려 버팀 토크의 크기 [N·m]가 `wanted` 안인 자세
+    fn elbow_pose(run: &RunLoop<Bus<FakePort>>, wanted: std::ops::Range<f64>) -> [f64; 6] {
+        let weights = run.angle_correction.as_ref().unwrap();
+        let masses = weights.correction.masses().unwrap();
+        (-200..=200)
+            .map(|k| [0.0, 0.2, f64::from(k) * 0.01, 0.0, 0.0, 0.0])
+            .find(|q| wanted.contains(&masses.holding_torques(&weights.design, q, None)[2].abs()))
+            .expect("그런 자세가 없다")
+    }
+
+    /// 관절을 옮겨 선다
+    fn go(run: &mut RunLoop<Bus<FakePort>>, to: [f64; 6]) {
+        use crate::plan::{MotionLimits, move_joints};
+        let limits = MotionLimits::same(6, 2.0, 2.0, 10.0);
+        run.submit(move_joints(run.targets(), &to, &limits, DT).unwrap())
+            .unwrap();
+        until_holding(run);
+        run.tick(DT);
+    }
+
+    /// 서보에 쓴 P와 D
+    fn gains(run: &mut RunLoop<Bus<FakePort>>, index: usize) -> (i32, i32) {
+        let servo = &fake(run, index);
+        (servo.get(reg::P_GAIN), servo.get(reg::D_GAIN))
+    }
+
+    /// 버팀 토크가 0에 가까운 자세에서만 J3의 게인을 바꾸고, 벗어나면 되돌린다. 잠근 채 써서 서보에 굽지 않는다.
+    #[test]
+    fn the_elbow_gets_its_balance_gains_only_near_balance() {
+        let mut run = balanced_arm(SETTINGS);
+        let near = elbow_pose(&run, 0.0..0.05);
+        let far = elbow_pose(&run, 0.3..0.5);
+        for _ in 0..2 {
+            go(&mut run, far);
+            assert_eq!(gains(&mut run, 2), (32, 32));
+            go(&mut run, near);
+            assert_eq!(gains(&mut run, 2), (16, 96));
+            for other in [0, 1, 3, 4, 5] {
+                assert_eq!(gains(&mut run, other), (32, 32));
+            }
+        }
+        assert_eq!(fake(&mut run, 2).eeprom_saves, 0);
+        let notes = run.take_notes();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("j3") && n.contains("p_gain 16")),
+            "{notes:?}"
+        );
+        assert!(run.take_notes().is_empty());
+    }
+
+    /// 무게 모형이 없으면 버팀 토크를 모르니 게인을 바꾸지 않는다. 시험 값을 쓰는 순서는 꺼 둔다: 켠 채면 시험 값을
+    /// 쓰기 전 값과 되돌릴 값이 섞인다.
+    #[test]
+    fn balance_gains_need_the_weights_and_can_be_switched_off() {
+        let (bus, servos) = six_servos([(-3.0, 3.0); 6], Some(balance()));
+        let mut run = six_joints_on(bus, servos, SETTINGS);
+        for _ in 0..5 {
+            run.tick(DT);
+        }
+        assert_eq!(gains(&mut run, 2), (32, 32));
+        weigh(&mut run);
+        let near = elbow_pose(&run, 0.0..0.05);
+        go(&mut run, near);
+        assert_eq!(gains(&mut run, 2), (16, 96));
+        run.set_balance(false).unwrap();
+        assert_eq!(gains(&mut run, 2), (32, 32));
+        for _ in 0..5 {
+            run.tick(DT);
+        }
+        assert_eq!(gains(&mut run, 2), (32, 32));
+        run.set_balance(true).unwrap();
+        run.tick(DT);
+        assert_eq!(gains(&mut run, 2), (16, 96));
+    }
+
+    /// 토크를 끄면 로봇 설정의 게인으로 되돌려 둔다: 다음에 켤 때 서보의 값이 로봇 설정과 같아야 한다.
+    #[test]
+    fn balance_gains_are_undone_when_the_torque_goes_off() {
+        let mut run = balanced_arm(SETTINGS);
+        let near = elbow_pose(&run, 0.0..0.05);
+        go(&mut run, near);
+        assert_eq!(gains(&mut run, 2), (16, 96));
+        run.cool_off().unwrap();
+        assert_eq!(gains(&mut run, 2), (32, 32));
+        run.cool_on().unwrap();
+        run.tick(DT);
+        assert_eq!(gains(&mut run, 2), (16, 96));
+        run.release_all().unwrap();
+        assert_eq!(gains(&mut run, 2), (32, 32));
+    }
+
+    /// 균형 자세의 게인을 쓴 채 다시 뜬 실행 루프는 그것을 이어받고, 벗어나면 되돌린다.
+    #[test]
+    fn a_restarted_loop_takes_over_the_balance_gains() {
+        let (bus, servos) = six_servos([(-3.0, 3.0); 6], Some(balance()));
+        let mut run = six_joints_on(bus, servos.clone(), SETTINGS);
+        weigh(&mut run);
+        let near = elbow_pose(&run, 0.0..0.05);
+        let far = elbow_pose(&run, 0.3..0.5);
+        go(&mut run, near);
+        let bus = run.into_joints().into_bus();
+        let mut run = six_joints_on(bus, servos, SETTINGS);
+        assert_eq!(gains(&mut run, 2), (16, 96));
+        weigh(&mut run);
+        go(&mut run, far);
+        assert_eq!(gains(&mut run, 2), (32, 32));
+    }
+
+    /// 게인을 바꿔도 서보가 미는 힘은 그대로다: P가 반이면 목표와의 차이를 두 배로 둔다. 그러지 않으면 바꾸는 순간
+    /// 팔이 처졌다가 처짐 보정이 다시 올린다.
+    #[test]
+    fn changing_gains_keeps_the_push() {
+        let mut settings = SETTINGS;
+        settings.sag_gain = 2.0;
+        let mut run = balanced_arm(settings);
+        let near = elbow_pose(&run, 0.0..0.05);
+        run.set_balance(false).unwrap();
+        fake(&mut run, 2).sag = 4;
+        go(&mut run, near);
+        for _ in 0..400 {
+            run.tick(DT);
+        }
+        let before = run.corrections[2] / RAD_PER_STEP;
+        let push = {
+            let servo = fake(&mut run, 2);
+            f64::from(servo.get(reg::GOAL_POSITION) - servo.get(reg::PRESENT_POSITION))
+        };
+        assert!((3.0..=5.0).contains(&push), "{push}");
+        run.set_balance(true).unwrap();
+        run.tick(DT);
+        let after = run.corrections[2] / RAD_PER_STEP;
+        assert!(
+            (after - before - push).abs() < 0.2,
+            "{before} {after} {push}"
+        );
+        run.set_balance(false).unwrap();
+        let back = run.corrections[2] / RAD_PER_STEP;
+        assert!(back < after, "{after} {back}");
     }
 
     #[test]

@@ -93,8 +93,8 @@ fn first_power() -> Vec<(String, String)> {
     scripts_in("first-power")
 }
 
-/// 떨림·처짐 재기의 순서 여섯: J1 ~ J6 왕복 한 판, J1 ~ J3 왕복, 설정 여럿 견주기, 짐을 든 처짐, 느린 움직임(설정
-/// 여섯 묶음), J4 ~ J6 왕복
+/// 떨림·처짐 재기의 순서: J1 ~ J6 왕복 한 판, J1 ~ J3 왕복, 설정 여럿 견주기, 짐을 든 처짐, 느린 움직임(설정 여섯
+/// 묶음), J4 ~ J6 왕복, 팔꿈치 균형 자세의 떨림 등
 fn tuning() -> Vec<(String, String)> {
     scripts_in("tuning")
 }
@@ -161,6 +161,8 @@ fn the_script_folders_hold_the_known_scripts() {
             "breakaway.toml",
             "compare.toml",
             "damping.toml",
+            "elbow-balance-2.toml",
+            "elbow-balance.toml",
             "limits.toml",
             "sag.toml",
             "slow.toml",
@@ -548,6 +550,7 @@ fn run_on_simulation(
             model: joint.model_number,
             direction: joint.calibration.map_or(1, |c| c.direction.number()),
             position_offset: joint.calibration.map_or(0, |c| c.position_offset),
+            p_gain: joint.p_gain(),
         })
         .collect();
     // 서버는 서보를 흉내 내므로, 팔 관절 여섯을 다 쓰는 순서는 관절 각 보정을 뺀 서보 각으로 시작한다 (실행 명령과 같다)

@@ -1,0 +1,273 @@
+# 팔꿈치 균형 자세의 떨림 재기 (docs/decisions/0042)
+# 팔꿈치(J3)에 걸리는 무게가 0에 가까운 자세에서는 팔꿈치가 1초에 6 ~ 7번, ±0.3° 떤다. 2026-12-23 젠가 두 판에서 탑을
+# 왼쪽에서 밀던 자세가 그랬다 (버팀 토크 셈 −0.08 ~ +0.02 N·m에서만 컸고, 그 밖에서는 0.02° 아래였다). 여기서는 탑 없이 그
+# 자세에 서서, 서보 값마다 떨림을 견준다. J3만 3°씩 돌려 버팀 토크가 −0.11, −0.06, −0.01, +0.05, +0.10 N·m(셈)인 다섯 곳에서
+# 3초씩 서고, 2°/s로 천천히 되돌아온다 (움직일 때의 섰다 뛰기를 본다). 시험 값은 끝나면 되돌린다.
+# 시작할 때와, 끝에 아래팔이 선반에 앉았을 때만 사람이 A를 누른다. 그리퍼는 비워 둔다.
+# 홈 자세를 거치지 않는다: 쉬는 자세 위에서 홈으로 가는 곧은 길은 카메라가 로봇 왼쪽의 탑 자리를 지난다 (돌림판 위 탑에 34 mm
+# 들어간다, 셈). 바로 가면 탑 자리에서 70 mm쯤 떨어져 로봇 오른쪽에서만 움직인다.
+# 준비: 로봇 오른쪽과 앞의 책상 위를 비운다. 떨림이 점점 커지거나 서보가 지잉 울리면 B를 누른다.
+# 기록은 trial 단계마다 나눠 견준다: uv run tools/run_metrics.py <기록 폴더>
+name = "팔꿈치 균형 자세의 떨림 재기"
+joints = ["j1", "j2", "j3", "j4", "j5", "j6"]
+speed_percent = 50
+start = "rest"
+
+[[steps]]
+move = "rest_above" # 쉬는 자세는 J2만 세워 떠난다 (0037)
+[[steps]]
+move = { j2 = 30.0 } # 더 세운다: 곧게 가면 아래팔 뒷덮개가 쉬는 선반에서 3.0 mm라 막힌다
+[[steps]]
+move = { j1 = -46.5, j2 = 54.1, j3 = 117.5, j4 = 183.7, j5 = 50.0, j6 = 0.0 } # 탑 10층을 왼쪽에서 밀던 자세
+
+# 1. 지금 값 (P 48, D 32, 불감대 0, 처짐 보정 2/s)
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 2. 불감대 1칸
+[[steps]]
+trial = ["j3:dead_zone_positive=1", "j3:dead_zone_negative=1"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 3. 불감대 2칸
+[[steps]]
+trial = ["j3:dead_zone_positive=2", "j3:dead_zone_negative=2"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 4. D 64
+[[steps]]
+trial = ["j3:d_gain=64"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 5. D 96
+[[steps]]
+trial = ["j3:d_gain=96"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 6. P 32
+[[steps]]
+trial = ["j3:p_gain=32"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 7. P 32, D 64
+[[steps]]
+trial = ["j3:p_gain=32", "j3:d_gain=64"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 8. P 16, D 96 (J1에 고른 값)
+[[steps]]
+trial = ["j3:p_gain=16", "j3:d_gain=96"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+# 9. 처짐 보정 끔
+[[steps]]
+trial = ["sag_gain_per_s=0"]
+[[steps]]
+move = { j3 = 117.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 120.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 123.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 126.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 129.5 }
+[[steps]]
+hold_s = 3
+[[steps]]
+move = { j3 = 117.5 }
+speed_percent = 6.6667
+
+[[steps]]
+move = { j1 = -55.0, j2 = 30.0, j3 = 154.0, j4 = 329.0, j5 = 0.0, j6 = 0.0 }
+[[steps]]
+move = "rest_above"
+[[steps]]
+move = "rest"
+[[steps]]
+pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"
+[[steps]]
+release = true

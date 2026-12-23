@@ -12,7 +12,8 @@
   닿음이 없어서, 그대로 두면 토크가 꺼진 팔이 책상을 뚫고 떨어진다. 컨트롤러 서비스는 꺼짐에서 서보를 읽으며
   기다린다 (0047). 하나라도 켜져 있으면 물리를 돌린다: 토크가 꺼진 관절은 떨어진다.
 - 강성, 감쇠, 기어 마찰은 어림이다. 강성은 STS3250이 20 kg·cm에 1.23° 처진다는 다른 사람의 값(0012)에서 잡아
-  멈춤 토크에 비례시킨다. 다 만든 팔에서 잰 처짐으로 맞춘다.
+  멈춤 토크에 비례시킨다. 다 만든 팔에서 잰 처짐으로 맞춘다. 그 강성은 구운 P 게인(hello의 p_gain)에서의 값이고,
+  잠근 채 다른 P를 쓰면 그 비율만큼 달라진다 (0042의 균형 자세의 떨림: 컨트롤러가 J3의 P를 낮추는 자세가 있다).
 - 로봇 모델은 설계가 쓴 MJCF 파일이다 (`uv run python -m horibot_design.mjcf`: 막대 모양에 팔 검토 모델의 링크
   무게). 시뮬레이션은 설계를 불러오지 않고 그 파일과 서보 사양(params/servos.toml)만 읽는다 (0007).
 """
@@ -76,6 +77,7 @@ class Servo:
     model: int
     stall: float  # 멈춤 토크 [N·m]
     stiffness: float  # [N·m/rad]
+    p_gain: int  # 강성이 그 값인 P 게인 (구운 값, 0이면 모른다: 강성이 늘 같다)
     direction: int  # 관절 각이 늘 때 엔코더 값이 느는 쪽이면 1, 주는 쪽이면 -1
     middle: float  # 범위 가운데의 관절 각 [rad]: 서보 값 CENTER로 읽히는 자리
     middle_encoder: int  # 범위 가운데의 엔코더 값 (CENTER + 구운 위치 오프셋)
@@ -96,8 +98,10 @@ class World:
         period: float,
         servos: list[tuple[int, str, int, int, int]],
         start: dict[str, float] | None = None,
+        p_gains: dict[int, int] | None = None,
     ) -> None:
-        """servos는 (ID, 관절 이름, 모델 번호, 방향, 구운 위치 오프셋)이고, start는 관절 이름 → 시작 각 [rad]이다."""
+        """servos는 (ID, 관절 이름, 모델 번호, 방향, 구운 위치 오프셋)이고, start는 관절 이름 → 시작 각 [rad]이다.
+        p_gains는 ID → 구운 P 게인이다 (없는 서보는 P를 바꿔도 강성이 같다)."""
         spec = mujoco.MjSpec.from_file(str(model_file))
         joints = {joint.name for joint in spec.joints}
         for joint in start or {}:
@@ -164,6 +168,7 @@ class World:
                 model=model,
                 stall=stall,
                 stiffness=STIFFNESS_STS3250 * stall / stall_sts3250,
+                p_gain=(p_gains or {}).get(servo_id, 0),
                 direction=direction,
                 middle=self._middle(joint_id),
                 middle_encoder=CENTER + offset,
@@ -171,7 +176,7 @@ class World:
                 qpos=int(self.model.jnt_qposadr[joint_id]),
                 dof=int(self.model.jnt_dofadr[joint_id]),
             )
-            servo.flash = {**EEPROM, "position_offset": offset}
+            servo.flash = {**EEPROM, "position_offset": offset, "p_gain": servo.p_gain}
             servo.regs = {**servo.flash, **POWER_ON, "model": model, "id": servo_id}
             self.servos[servo_id] = servo
         mujoco.mj_forward(self.model, self.data)
@@ -230,6 +235,8 @@ class World:
         model, index = self.model, servo.actuator
         on = servo.regs["torque_enable"] == 1
         kp = servo.stiffness if on else 0.0
+        if servo.p_gain > 0:
+            kp *= servo.regs["p_gain"] / servo.p_gain
         model.actuator_gainprm[index, 0] = kp
         model.actuator_biasprm[index, 1] = -kp
         model.actuator_biasprm[index, 2] = -kp * DAMPING_TIME

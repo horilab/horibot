@@ -52,7 +52,7 @@ use crate::runloop::RunLoop;
 use crate::settings::{JointLimits, MAX_LEAD_S, MAX_SAG_BREAKAWAY_DEG_S, Settings};
 
 /// 서보 게인과 마찰 설정의 받는 범위: (레지스터, 가장 작은 값, 가장 큰 값). 이름은 레지스터 이름이다
-const GAINS: [(Register, i32, i32); 6] = [
+pub(crate) const GAINS: [(Register, i32, i32); 6] = [
     (reg::P_GAIN, 16, 64),
     (reg::D_GAIN, 32, 96),
     (reg::I_GAIN, 0, 4),

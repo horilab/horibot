@@ -120,6 +120,27 @@ def test_position_servo_holds_a_tilted_arm_with_load(ask: Ask) -> None:
     assert abs(j2["present_load"]) > 10, j2  # 팔의 무게를 버티는 힘
 
 
+def test_a_lower_p_gain_sags_more(ask: Ask) -> None:
+    """구운 P 게인을 알려 준 서보는 P를 낮춘 만큼 무르다 (0042의 균형 자세의 떨림). 모르면 그대로다."""
+    sags: dict[int, list[int]] = {}
+    for burned in (48, 0):
+        servos = [
+            {"id": 2, "joint": "j2", "model": 2825, "direction": 1, "p_gain": burned},
+            {"id": 3, "joint": "j3", "model": 2825, "direction": 1, "p_gain": burned},
+        ]
+        assert ask(op="hello", period=0.01, servos=servos)["ok"]
+        enable(ask, 3, 2048)
+        enable(ask, 2, TILT)
+        sags[burned] = []
+        for p_gain in (48, 16):
+            assert ask(op="write_trial", id=2, values=[["p_gain", p_gain]])["ok"]
+            values = run(ask, 300)["replies"]["2"]["values"]
+            sags[burned].append(abs(values["present_position"] - TILT))
+    stiff, soft = sags[48]
+    assert soft >= 2 * stiff > 0, sags
+    assert sags[0][0] == sags[0][1], sags
+
+
 def test_arm_falls_when_torque_is_off_or_too_weak(ask: Ask) -> None:
     enable(ask, 3, 2048)
     enable(ask, 2, TILT)

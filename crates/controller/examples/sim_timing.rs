@@ -158,6 +158,7 @@ fn joint(
         }),
         torque_limit: None,
         limits: JointLimits::default(),
+        balance: None,
         eeprom: Vec::new(),
     }
 }
@@ -179,6 +180,7 @@ fn main() {
             model,
             direction: direction.number(),
             position_offset: 0,
+            p_gain: 0,
         })
         .collect();
     let clock = Instant::now();
