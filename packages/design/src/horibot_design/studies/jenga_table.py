@@ -10,7 +10,9 @@
 - 무는 자세, 놓는 자세: `export_poses`와 같은 출발 자세. 무는 자세는 카메라가 탑 쪽에 있는 것이 먼저다 (물 블록의 옆면이 보인다).
 - 보는 자세: 팔은 두 자세(TOUR)로만 서고 판이 돈다. 책상 위 탑의 표에서 탑에 견준 카메라의 높이와 거리를 그대로 쓴다.
 
-    uv run python -m horibot_design.studies.jenga_table <낼 파일> <책상 위 탑의 자세 표> --at 200 192 --base 42.4
+판은 책상의 여러 자리에 놓일 수 있어 자리(--at)마다 셈해 다 적는다: 쓰는 쪽이 지금 판에 가까운 자리의 것부터 해 본다.
+
+    uv run python -m horibot_design.studies.jenga_table <낼 파일> <책상 위 탑의 자세 표> --at 200 192 --at 168 192 --base 42.4
 """
 
 from __future__ import annotations
@@ -59,6 +61,16 @@ TOUR = {
 풀린다"""
 LOOK_FROM = (-150.0, -115.0)
 """카메라가 서는 쪽 [°] (베이스 좌표, 탑에서 본 것): 로봇 쪽이라 팔을 덜 뻗는다"""
+STANDS = {
+    "jenga/보기/둘레/03": (-54.0, -37.0, 66.0, 222.0, 49.0, 30.0),
+    "jenga/보기/둘레/06": (-137.0, -40.0, 35.0, 285.0, 113.0, -25.0),
+    "jenga/보기/위/13": (-87.0, -27.0, 14.0, 276.0, 66.0, 20.0),
+    "jenga/보기/위/14": (-86.0, -23.0, 15.0, 276.0, 64.0, 5.0),
+}
+"""보기마다 먼저 쓸 팔 꼴 [°]. 로봇 모듈에 물어 골랐다 (12-24): 대기에서 곧은 길로 가지고, 선 채로 판이 돌아도 팔이 탑에서 55 mm 넘게 떨어져
+있다. 짐만 보고 고른 꼴은 팔이 접혀 제 몸 여유(5 mm)에 걸려, 갈 때마다 돌아가는 길을 찾느라 5 ~ 8초가 들었다"""
+STAND_DEG = 20.0
+"""그 꼴에서 어느 관절이든 이만큼 안이면 같은 꼴이다"""
 LAYERS = range(2, 14)
 TOPS = range(14, 18)
 SIGN = {1: "+", -1: "-"}
@@ -105,6 +117,15 @@ def ranked(
 
 def rank(row: dict) -> tuple:
     return not row["seen"], row["elbow"] < QUIET, row["load"] + abs(row["side"]) * 0.01
+
+
+def like(row: dict, name: str) -> tuple:
+    """보기의 차례: 골라 둔 팔 꼴(STANDS)이 먼저다."""
+    want = STANDS.get(name)
+    far = (
+        want is None or max(abs(a - b) for a, b in zip(row["q_deg"], want, strict=True)) > STAND_DEG
+    )
+    return (row["elbow"] < QUIET or far, *rank(row))
 
 
 def tower_side(h: uc.Hori, grip: np.ndarray, inward: np.ndarray) -> Callable[[np.ndarray], bool]:
@@ -204,61 +225,77 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out", type=Path)
     ap.add_argument("table", type=Path)
-    ap.add_argument("--at", type=float, nargs=2, default=(200.0, 192.0))
+    ap.add_argument("--at", type=float, nargs=2, action="append", required=True)
     ap.add_argument("--base", type=float, default=42.4)
     args = ap.parse_args()
-    spot = Spot(*args.at, args.base)
+    spots = [Spot(*at, args.base) for at in args.at]
     old = json.loads(args.table.read_text(encoding="utf-8"))
     place = re.match(r"\s*([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)", old["made"]["tower"])
     assert place is not None
     at = tuple(float(v) for v in place.groups())
     jobs = [
         (spot, what, k, side)
+        for spot in spots
         for what, ks in (("push", LAYERS), ("grab", LAYERS), ("place", TOPS))
         for k in ks
         for side in SIDES
     ]
     looks = {n: q for n, q in old["poses_deg"].items() if n.startswith("jenga/보기/")}
     looks.pop("jenga/보기/집는자리", None)
-    spins = [(spot, n, q, at, turn) for n, q in looks.items() for turn in range(0, 360, VIEW_STEP)]
+    spins = [
+        (spot, n, q, at, turn)
+        for spot in spots
+        for n, q in looks.items()
+        for turn in range(0, 360, VIEW_STEP)
+    ]
     poses: dict[str, list[dict]] = {}
     tool: dict[str, list[dict]] = {}
+
+    def keep(into: dict[str, list[dict]], name: str, spot: Spot, rows: list[dict]) -> None:
+        """그 자리의 좋은 것 몇 개를 적는다."""
+        kept = [
+            {
+                "at": [spot.x, spot.y],
+                **{k: row[k] for k in ("turn", "q_deg", "elbow", "load", "seen")},
+            }
+            for row in rows[:KEEP]
+        ]
+        if kept:
+            into.setdefault(name, []).extend(kept)
+
     with ProcessPoolExecutor() as pool:
-        for rows in pool.map(work, jobs, chunksize=2):
-            for what, k, i, eta, found in rows:
+        all_rows: dict[tuple[str, str, Spot], list[dict]] = {}
+        for (spot, *_), found_rows in zip(jobs, pool.map(work, jobs, chunksize=2), strict=True):
+            for what, k, i, eta, found in found_rows:
                 for name, turn in names_of(what, k, i, eta):
-                    into = tool if what == "push" else poses
-                    into.setdefault(name, []).extend(
+                    all_rows.setdefault((what, name, spot), []).extend(
                         {**row, "turn": round((turn + row["side"]) % 360.0, 1)} for row in found
                     )
-        seen: dict[str, list[dict]] = {}
-        for (_, name, *_), rows in zip(spins, pool.map(view, spins, chunksize=4), strict=True):
-            seen.setdefault(name, []).extend(rows)
-    for name in seen:
+        for (what, name, spot), rows in all_rows.items():
+            keep(tool if what == "push" else poses, name, spot, sorted(rows, key=rank))
+        seen: dict[tuple[str, Spot], list[dict]] = {}
+        for (spot, name, *_), rows in zip(spins, pool.map(view, spins, chunksize=4), strict=True):
+            seen.setdefault((name, spot), []).extend(rows)
+    for (name, spot), rows in seen.items():
         if "/위/" in name:
-            poses[name] = seen[name]
-    for number, (like, face) in TOUR.items():
-        rows = seen[f"jenga/보기/둘레/{like}"]
-        near = [r for r in rows if LOOK_FROM[0] <= r["from"] <= LOOK_FROM[1]]
-        poses[f"jenga/보기/둘레/{number}"] = [
-            {**row, "turn": round((row["from"] - face) % 360.0, 1)}
-            for row in sorted(near, key=rank)[:1]
-        ]
-    for table in (poses, tool):
-        for name, rows in list(table.items()):
-            table[name] = [
-                {k: row[k] for k in ("turn", "q_deg", "elbow", "load", "seen")}
-                for row in sorted(rows, key=rank)[:KEEP]
+            keep(poses, name, spot, sorted(rows, key=lambda r, n=name: like(r, n)))
+    for number, (of, face) in TOUR.items():
+        name = f"jenga/보기/둘레/{of}"
+        for spot in spots:
+            good = [
+                row
+                for row in sorted(seen[(name, spot)], key=lambda r, n=name: like(r, n))
+                if not like(row, name)[0] or LOOK_FROM[0] <= row["from"] <= LOOK_FROM[1]
             ]
-            if not rows:
-                del table[name]
+            turned = [{**r, "turn": round((r["from"] - face) % 360.0, 1)} for r in good]
+            keep(poses, f"jenga/보기/둘레/{number}", spot, turned)
     commit = subprocess.run(
         ["git", "describe", "--always", "--dirty"], capture_output=True, text=True, check=False
     ).stdout.strip()
     made = {
         "commit": commit,
-        "tower": f"{spot.x:g} {spot.y:g} 0",
-        "base_mm": spot.base,
+        "tower": f"{spots[0].x:g} {spots[0].y:g} 0",
+        "base_mm": args.base,
         "views_from": old["made"]["tower"],
     }
     lines = [f' "made": {json.dumps(made, ensure_ascii=False)}']
