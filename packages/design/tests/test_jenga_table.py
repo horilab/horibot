@@ -37,6 +37,10 @@ def test_place_poses_can_step_aside_to_measure_and_leave() -> None:
     rows = {(i, eta): rows for _, _, i, eta, rows in jt.work((SPOT, "place", 14, 0.0))}
     assert all(rows[i, -1] for i in (-1, 0, 1))
     assert not any(rows[i, 1] for i in (-1, 0, 1))
+    # 돌림판이 로봇에 가까우면, 손등을 10° 돌려 문 손은 정면에서 물러날 수 없고 판을 조금 더 돌려야 된다 (리허설 g1)
+    near = jt.Spot(168.0, 192.0, 42.4)
+    assert not any(row for *_, row in jt.work((near, "place", 14, 0.0)))
+    assert all(row for *_, eta, row in jt.work((near, "place", 14, 8.0)) if eta < 0)
     _, down = jg.top_place_poses(t, 13, 0, -1, -1)
     aside = down.copy()
     aside[:3, 3] -= t.across(14) * jt.PEEK_MM[0] * 1e-3

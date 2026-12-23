@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from horibot_design.pages import jenga_tools_page as jp
+from horibot_design.parts import gripper as gp
 from horibot_design.robot import rotation
 from horibot_design.statics import frame_poses, holding_torques
 from horibot_design.studies import jenga as jg
@@ -51,9 +52,13 @@ QUIET = 0.17
 KEEP = 3
 """이름마다 남기는 후보 수"""
 PEEK_MM = (70.0, 15.0)
-"""놓기 전에 탑을 재러 서는 곳: 도구 축으로 이만큼에 블록의 자리를 더한 만큼 물러나고, 뜬 곳보다 이만큼 낮다 (jenga `tower_place.PEEKS_MM`)"""
+"""놓기 전에 탑을 재러 서는 곳: 탑 옆으로 이만큼에 블록의 자리를 더한 만큼 물러나고, 뜬 곳보다 이만큼 낮다 (jenga `tower_place.PEEKS_MM`)"""
 BACK_MM = (50.0, 22.0)
 """놓은 뒤 도구 축으로 물러나는 양: 앞의 것이 막히면 뒤의 것 (jenga `params.top.retreat`, `RETREAT_CLEAR`)"""
+TURN_DEG = 10.0
+"""실제로는 손등을 탑 바깥으로 이만큼 돌려 문다 (jenga `tower_place.TURN_DEG`): 손목이 로봇 쪽으로 3 cm쯤 더 온다"""
+HELD_MM = (15.0, 21.0)
+"""탑 면에서 무는 가운데까지: 랙 집이 맨 위층 위를 지날 수 있는 가장 가까운 자리와 설계한 자리"""
 VIEW_STEP = 15
 TOUR = {
     "03": ("03", 130.0),
@@ -156,20 +161,33 @@ def follows(h: uc.Hori, scene: pk.Scene, q: np.ndarray, steps: Sequence[np.ndarr
 
 
 def laid_whole(
-    h: uc.Hori, scene: pk.Scene, up: np.ndarray, down: np.ndarray, axis: np.ndarray, away: float
+    h: uc.Hori, scene: pk.Scene, t: jg.Tower, k: int, i: int, eta: int
 ) -> Callable[[Sequence[np.ndarray]], bool]:
-    """놓는 줄(up: 뜬 곳, down: 놓는 곳)의 앞뒤가 이어지는가: 도구 축 뒤로 away만큼 물러난 재는 자리와, 놓은 뒤 물러나는 길."""
+    """놓는 줄의 앞뒤가 이어지는가: 실제로 무는 만큼 손을 돌리고 블록을 깊이 놓을 때도, 탑 옆으로 물러나 재는 자리에서 뜬 곳, 놓는 곳을 지나
+    물러날 때까지. 문 끝은 −쪽 탑 면 밖이다 (`work`)."""
+    axis = -eta * t.across(k)
+    tool = rotation(Z, eta * TURN_DEG * DEG) @ axis
+    side = t.block(k, i)
+    away = PEEK_MM[0] + float((side - t.block(k, 0)) @ axis)
 
-    def moved(T: np.ndarray, back: float, low: float = 0.0) -> np.ndarray:
-        out = T.copy()
-        out[:3, 3] -= (axis * back + np.array([0.0, 0.0, low])) * MM
-        return out
+    def at(held: float, back: np.ndarray, up: float) -> np.ndarray:
+        grip = side - t.axis(k) * (t.half + held) + tool * jg.REACH_PAST - back
+        tip = (0.0, gp.H_TIP, 0.0)
+        return jg.flange_pose(grip + np.array([0.0, 0.0, up]), jg.UP, tool, tip)
 
     def whole(path: Sequence[np.ndarray]) -> bool:
-        peek = [moved(up, away * s, PEEK_MM[1] * s) for s in (0.25, 0.5, 0.75, 1.0)]
-        return follows(h, scene, path[0], peek) and any(
-            follows(h, scene, path[-1], [moved(down, mm * s) for s in (0.5, 1.0)]) for mm in BACK_MM
-        )
+        for held in HELD_MM:
+            peek = [
+                at(held, axis * away * s, jg.LIFT - PEEK_MM[1] * s)
+                for s in (0.0, 0.25, 0.5, 0.75, 1.0)
+            ]
+            if not follows(h, scene, path[0], peek):
+                return False
+            down = at(held, axis * 0.0, 0.0)
+            backs = ([at(held, tool * mm * s, 0.0) for s in (0.5, 1.0)] for mm in BACK_MM)
+            if not any(follows(h, scene, path[-1], [down, *back]) for back in backs):
+                return False
+        return True
 
     return whole
 
@@ -218,10 +236,8 @@ def work(args: tuple[Spot, str, int, float]) -> list[tuple[str, int, int, int, l
                 paths = jg.chains(h, [(full, up), (full, down)])
                 out_mm = jg.BLOCK_L / 2 + jg.OVERHANG - jg.GRIP_FROM_END
                 grip = t.block(k, i) - t.axis(k) * out_mm
-                axis = -eta * t.across(k)
-                away = PEEK_MM[0] + float((t.block(k, i) - t.block(k, 0)) @ axis)
                 seen = filter(tower_side(h, grip, t.axis(k)), paths)
-                rows = ranked(h, filter(laid_whole(h, full, up, down, axis, away), seen), side)
+                rows = ranked(h, filter(laid_whole(h, full, t, k, i, eta), seen), side)
             out.append((what, k, i, eta, rows))
     return out
 
