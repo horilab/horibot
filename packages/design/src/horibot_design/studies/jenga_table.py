@@ -7,7 +7,8 @@
 위에서 보아 반시계로 돌린 양이다. 이름의 꼴은 jenga `jenga_skills.names`이고, 도구로 미는 자세는 "12/0/+"처럼 따로 둔다.
 
 - 미는 자세: 도구 끝이 끝면 앞 30 mm, J6은 ±25° 안(카메라가 도구 옆면의 표식을 본다).
-- 무는 자세, 놓는 자세: `export_poses`와 같은 출발 자세. 무는 자세는 카메라가 탑 쪽에 있는 것이 먼저다 (물 블록의 옆면이 보인다).
+- 무는 자세, 놓는 자세: `export_poses`와 같은 출발 자세. 둘 다 카메라가 탑 쪽에 있는 것이 먼저다: 물 블록의 옆면과 끌려오는 위층이 보인다.
+  문 채로 손을 뒤집을 수 없어, 놓는 자세가 반대쪽이면 그 블록은 보이는 자세로 물 수 없다.
 - 보는 자세: 팔은 두 자세(TOUR)로만 서고 판이 돈다. 책상 위 탑의 표에서 탑에 견준 카메라의 높이와 거리를 그대로 쓴다.
 
 판은 책상의 여러 자리에 놓일 수 있어 자리(--at)마다 셈해 다 적는다: 쓰는 쪽이 지금 판에 가까운 자리의 것부터 해 본다.
@@ -179,7 +180,9 @@ def work(args: tuple[Spot, str, int, float]) -> list[tuple[str, int, int, int, l
             else:
                 full = sc.get(h, ("full", k - 1), lambda: jg.tower_prims(t, k - 1))
                 paths = jg.chains(h, [(full, T) for T in jg.top_place_poses(t, k - 1, i, -1, eta)])
-                rows = ranked(h, paths, side)
+                out_mm = jg.BLOCK_L / 2 + jg.OVERHANG - jg.GRIP_FROM_END
+                grip = t.block(k, i) - t.axis(k) * out_mm
+                rows = ranked(h, paths, side, tower_side(h, grip, t.axis(k)))
             out.append((what, k, i, eta, rows))
     return out
 
