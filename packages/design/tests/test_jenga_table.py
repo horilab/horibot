@@ -41,6 +41,10 @@ def test_place_poses_can_step_aside_to_measure_and_leave() -> None:
     near = jt.Spot(168.0, 192.0, 42.4)
     assert not any(row for *_, row in jt.work((near, "place", 14, 0.0)))
     assert all(row for *_, eta, row in jt.work((near, "place", 14, 8.0)) if eta < 0)
+    # 도구가 로봇 쪽에서 들어가는 것은 판이 더 돌아 있어야 된다. 두 쪽이 다 있어야, 한쪽에 블록 끝이 나와 있어도 다른 쪽에서 놓는다
+    assert max(jt.PLACE_SIDES) >= 32.0
+    assert all(row for *_, row in jt.work((near, "place", 14, 32.0)))
+    assert all(row for *_, row in jt.work((SPOT, "place", 16, 32.0)))
     _, down = jg.top_place_poses(t, 13, 0, -1, -1)
     aside = down.copy()
     aside[:3, 3] -= t.across(14) * jt.PEEK_MM[0] * 1e-3
