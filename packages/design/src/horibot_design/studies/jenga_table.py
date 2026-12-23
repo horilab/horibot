@@ -8,7 +8,8 @@
 
 - 미는 자세: 도구 끝이 끝면 앞 30 mm, J6은 ±25° 안(카메라가 도구 옆면의 표식을 본다).
 - 무는 자세, 놓는 자세: `export_poses`와 같은 출발 자세. 둘 다 카메라가 탑 쪽에 있는 것이 먼저다: 물 블록의 옆면과 끌려오는 위층이 보인다.
-  문 채로 손을 뒤집을 수 없어, 놓는 자세가 반대쪽이면 그 블록은 보이는 자세로 물 수 없다.
+  문 채로 손을 뒤집을 수 없어, 놓는 자세가 반대쪽이면 그 블록은 보이는 자세로 물 수 없다. 놓는 자세는 놓기 전에 탑 옆으로 물러나 재는 자리에서
+  이어 갈 수 있고 놓은 뒤 물러날 수 있는 것만 적는다: 도구가 로봇 쪽에서 들어가는 것(eta +1)은 물러나면 팔이 다 접혀 하나도 안 된다.
 - 보는 자세: 팔은 두 자세(TOUR)로만 서고 판이 돈다. 책상 위 탑의 표에서 탑에 견준 카메라의 높이와 거리를 그대로 쓴다.
 
 판은 책상의 여러 자리에 놓일 수 있어 자리(--at)마다 셈해 다 적는다: 쓰는 쪽이 지금 판에 가까운 자리의 것부터 해 본다.
@@ -34,6 +35,7 @@ from horibot_design.pages import jenga_tools_page as jp
 from horibot_design.robot import rotation
 from horibot_design.statics import frame_poses, holding_torques
 from horibot_design.studies import jenga as jg
+from horibot_design.studies import packaging as pk
 from horibot_design.studies import ur_compare as uc
 from horibot_design.studies.packaging import DEG, MM, Z
 
@@ -47,6 +49,10 @@ QUIET = 0.17
 """팔꿈치에 이만큼 [N·m]은 실려야 떨지 않는다"""
 KEEP = 3
 """이름마다 남기는 후보 수"""
+PEEK_MM = (70.0, 15.0)
+"""놓기 전에 탑을 재러 서는 곳: 도구 축으로 이만큼에 블록의 자리를 더한 만큼 물러나고, 뜬 곳보다 이만큼 낮다 (jenga `tower_place.PEEKS_MM`)"""
+BACK_MM = (50.0, 22.0)
+"""놓은 뒤 도구 축으로 물러나는 양: 앞의 것이 막히면 뒤의 것 (jenga `params.top.retreat`, `RETREAT_CLEAR`)"""
 VIEW_STEP = 15
 TOUR = {
     "03": ("03", 130.0),
@@ -139,6 +145,38 @@ def tower_side(h: uc.Hori, grip: np.ndarray, inward: np.ndarray) -> Callable[[np
     return seen
 
 
+def follows(h: uc.Hori, scene: pk.Scene, q: np.ndarray, steps: Sequence[np.ndarray]) -> bool:
+    """q에 선 팔이 steps의 플랜지 자세들을 차례로, 관절이 크게 뛰지 않고 지나갈 수 있는가."""
+    for T in steps:
+        found = jg.free(h, scene, T)
+        if not found:
+            return False
+        near = min(found, key=lambda s: float(np.abs(s - q).max()))
+        if np.abs(near - q).max() > jg.MAX_JUMP:
+            return False
+        q = near
+    return True
+
+
+def laid_whole(
+    h: uc.Hori, scene: pk.Scene, up: np.ndarray, down: np.ndarray, axis: np.ndarray, away: float
+) -> Callable[[Sequence[np.ndarray]], bool]:
+    """놓는 줄(up: 뜬 곳, down: 놓는 곳)의 앞뒤가 이어지는가: 도구 축 뒤로 away만큼 물러난 재는 자리와, 놓은 뒤 물러나는 길."""
+
+    def moved(T: np.ndarray, back: float, low: float = 0.0) -> np.ndarray:
+        out = T.copy()
+        out[:3, 3] -= (axis * back + np.array([0.0, 0.0, low])) * MM
+        return out
+
+    def whole(path: Sequence[np.ndarray]) -> bool:
+        peek = [moved(up, away * s, PEEK_MM[1] * s) for s in (0.25, 0.5, 0.75, 1.0)]
+        return follows(h, scene, path[0], peek) and any(
+            follows(h, scene, path[-1], [moved(down, mm * s) for s in (0.5, 1.0)]) for mm in BACK_MM
+        )
+
+    return whole
+
+
 def work(args: tuple[Spot, str, int, float]) -> list[tuple[str, int, int, int, list[dict]]]:
     """일 하나: (꼴, 층, 자리, eta, 후보들). 일하는 쪽을 앞(+x)에 둔 탑에서 셈한다."""
     spot, what, k, side = args
@@ -179,9 +217,13 @@ def work(args: tuple[Spot, str, int, float]) -> list[tuple[str, int, int, int, l
                 rows = ranked(h, paths, side, tower_side(h, grip, t.axis(k)))
             else:
                 full = sc.get(h, ("full", k - 1), lambda: jg.tower_prims(t, k - 1))
-                paths = jg.chains(h, [(full, T) for T in jg.top_place_poses(t, k - 1, i, -1, eta)])
+                up, down = jg.top_place_poses(t, k - 1, i, -1, eta)
+                paths = jg.chains(h, [(full, up), (full, down)])
                 out_mm = jg.BLOCK_L / 2 + jg.OVERHANG - jg.GRIP_FROM_END
                 grip = t.block(k, i) - t.axis(k) * out_mm
+                axis = -eta * t.across(k)
+                away = PEEK_MM[0] + float((t.block(k, i) - t.block(k, 0)) @ axis)
+                paths = list(filter(laid_whole(h, full, up, down, axis, away), paths))
                 rows = ranked(h, paths, side, tower_side(h, grip, t.axis(k)))
             out.append((what, k, i, eta, rows))
     return out

@@ -30,3 +30,17 @@ def test_hand_camera_is_on_the_tower_side_first(what: str) -> None:
                 assert row["seen"] == (across > -60.0)
             good |= {i} if any(seen) else set()
     assert good == {-1, 0, 1}  # 자리마다 두 손 방향 가운데 하나는 있다
+
+
+def test_place_poses_can_step_aside_to_measure_and_leave() -> None:
+    """놓기 전에 탑 옆으로 물러나 재고, 놓은 뒤 물러난다: 팔이 접혀 물러날 수 없는 자세를 먼저 골라 14층 가운데를 번번이 못 썼다
+    (12-24 리허설 d1·d3·e2·f1·f3)."""
+    h = jg.arm(jg.OPEN_SIDE, jg.BLOCK_G)
+    t = SPOT.tower(-90.0)
+    rows = {(i, eta): rows for _, _, i, eta, rows in jt.work((SPOT, "place", 14, 0.0))}
+    assert all(rows[i, -1] and rows[i, -1][0]["seen"] for i in (-1, 0, 1))
+    assert not any(rows[i, 1] for i in (-1, 0, 1))
+    _, down = jg.top_place_poses(t, 13, 0, -1, -1)
+    aside = down.copy()
+    aside[:3, 3] -= t.across(14) * jt.PEEK_MM[0] * 1e-3
+    assert jg.free(h, jg.Scenes(t).get(h, ("full",), lambda: jg.tower_prims(t)), aside)
