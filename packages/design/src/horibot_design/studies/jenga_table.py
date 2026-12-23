@@ -7,9 +7,10 @@
 위에서 보아 반시계로 돌린 양이다. 이름의 꼴은 jenga `jenga_skills.names`이고, 도구로 미는 자세는 "12/0/+"처럼 따로 둔다.
 
 - 미는 자세: 도구 끝이 끝면 앞 30 mm, J6은 ±25° 안(카메라가 도구 옆면의 표식을 본다).
-- 무는 자세, 놓는 자세: `export_poses`와 같은 출발 자세. 둘 다 카메라가 탑 쪽에 있는 것이 먼저다: 물 블록의 옆면과 끌려오는 위층이 보인다.
-  문 채로 손을 뒤집을 수 없어, 놓는 자세가 반대쪽이면 그 블록은 보이는 자세로 물 수 없다. 놓는 자세는 놓기 전에 탑 옆으로 물러나 재는 자리에서
-  이어 갈 수 있고 놓은 뒤 물러날 수 있는 것만 적는다: 도구가 로봇 쪽에서 들어가는 것(eta +1)은 물러나면 팔이 다 접혀 하나도 안 된다.
+- 무는 자세, 놓는 자세: `export_poses`와 같은 출발 자세. 둘 다 카메라가 탑 쪽에 있는 것만 적는다: 그래야 물 블록의 옆면과 끌려오는 위층이
+  보인다. 문 채로 손을 뒤집을 수 없어, 하나라도 반대쪽이 섞이면 안 보이는 자세로 물게 된다.
+- 놓는 자세는 놓기 전에 탑 옆으로 물러나 재는 자리에서 이어 갈 수 있고 놓은 뒤 물러날 수 있는 것만 적는다: 도구가 로봇 쪽에서 들어가는 것
+  (eta +1)은 물러나면 팔이 다 접혀 하나도 안 된다.
 - 보는 자세: 팔은 두 자세(TOUR)로만 서고 판이 돈다. 책상 위 탑의 표에서 탑에 견준 카메라의 높이와 거리를 그대로 쓴다.
 
 판은 책상의 여러 자리에 놓일 수 있어 자리(--at)마다 셈해 다 적는다: 쓰는 쪽이 지금 판에 가까운 자리의 것부터 해 본다.
@@ -24,7 +25,7 @@ import json
 import math
 import re
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,13 +100,8 @@ def elbow(h: uc.Hori, q: np.ndarray) -> float:
     return abs(float(holding_torques(h.robot, q, h.masses)[2]))
 
 
-def ranked(
-    h: uc.Hori,
-    paths: Sequence[Sequence[np.ndarray]],
-    side: float,
-    seen: Callable[[np.ndarray], bool] = lambda q: True,
-) -> list[dict]:
-    """줄들을 후보로: 보이고, 떨지 않고, 짐이 가벼운 것부터."""
+def ranked(h: uc.Hori, paths: Iterable[Sequence[np.ndarray]], side: float) -> list[dict]:
+    """줄들을 후보로: 떨지 않고, 짐이 가벼운 것부터."""
     rows = []
     for path in paths:
         t3 = min(elbow(h, q) for q in path)
@@ -116,14 +112,13 @@ def ranked(
                 "q_deg": [round(math.degrees(float(v)), 2) for v in path[0]],
                 "elbow": round(t3, 2),
                 "load": round(load, 2),
-                "seen": bool(seen(path[0])),
             }
         )
     return sorted(rows, key=rank)
 
 
 def rank(row: dict) -> tuple:
-    return not row["seen"], row["elbow"] < QUIET, row["load"] + abs(row["side"]) * 0.01
+    return row["elbow"] < QUIET, row["load"] + abs(row["side"]) * 0.01
 
 
 def like(row: dict, name: str) -> tuple:
@@ -135,11 +130,13 @@ def like(row: dict, name: str) -> tuple:
     return (row["elbow"] < QUIET or far, *rank(row))
 
 
-def tower_side(h: uc.Hori, grip: np.ndarray, inward: np.ndarray) -> Callable[[np.ndarray], bool]:
-    """카메라가 무는 점보다 탑 쪽(inward)에 있는가."""
+def tower_side(
+    h: uc.Hori, grip: np.ndarray, inward: np.ndarray
+) -> Callable[[Sequence[np.ndarray]], bool]:
+    """그 줄로 서면 카메라가 무는 점보다 탑 쪽(inward)에 있는가."""
 
-    def seen(q: np.ndarray) -> bool:
-        lens, _ = jg.camera_pose(h, q)
+    def seen(path: Sequence[np.ndarray]) -> bool:
+        lens, _ = jg.camera_pose(h, path[0])
         return float((lens / MM - grip) @ inward) > 0.0
 
     return seen
@@ -214,7 +211,7 @@ def work(args: tuple[Spot, str, int, float]) -> list[tuple[str, int, int, int, l
                 a, b, c = jg.side_grab_poses(t, k, i, -1, eta)
                 paths = jg.chains(h, [(near, a), (near, b), (gone, c)])
                 grip = t.block(k, i) - t.axis(k) * (jg.BLOCK_L / 2 + jg.GRIP_FROM_FACE)
-                rows = ranked(h, paths, side, tower_side(h, grip, t.axis(k)))
+                rows = ranked(h, filter(tower_side(h, grip, t.axis(k)), paths), side)
             else:
                 full = sc.get(h, ("full", k - 1), lambda: jg.tower_prims(t, k - 1))
                 up, down = jg.top_place_poses(t, k - 1, i, -1, eta)
@@ -223,8 +220,8 @@ def work(args: tuple[Spot, str, int, float]) -> list[tuple[str, int, int, int, l
                 grip = t.block(k, i) - t.axis(k) * out_mm
                 axis = -eta * t.across(k)
                 away = PEEK_MM[0] + float((t.block(k, i) - t.block(k, 0)) @ axis)
-                paths = list(filter(laid_whole(h, full, up, down, axis, away), paths))
-                rows = ranked(h, paths, side, tower_side(h, grip, t.axis(k)))
+                seen = filter(tower_side(h, grip, t.axis(k)), paths)
+                rows = ranked(h, filter(laid_whole(h, full, up, down, axis, away), seen), side)
             out.append((what, k, i, eta, rows))
     return out
 
@@ -301,7 +298,7 @@ def main() -> None:
         kept = [
             {
                 "at": [spot.x, spot.y],
-                **{k: row[k] for k in ("turn", "q_deg", "elbow", "load", "seen")},
+                **{k: row[k] for k in ("turn", "q_deg", "elbow", "load")},
             }
             for row in rows[:KEEP]
         ]
