@@ -168,7 +168,7 @@ def view(args: tuple[Spot, str, list[float], tuple[float, float, float], int]) -
     spot, _, q_old, (x, y, yaw), turn = args
     h = jg.arm(jg.OPEN_SIDE, 0.0)
     t = spot.tower(float(turn))
-    old = frame_poses(h.robot, np.radians(q_old))[6]
+    old = frame_poses(h.robot, np.radians(q_old))[-1]
     here = np.eye(4)
     here[:3, :3], here[:3, 3] = rotation(Z, yaw * DEG), np.array([x, y, 0.0]) * MM
     there = np.eye(4)
