@@ -23,7 +23,7 @@ BOM_FILE = REPO_ROOT / "docs" / "bom.md"
 BUDGET_KRW = 300_000  # 예산 기준, 서보도 들어간다 (0004)
 
 # 언제 사나. 주문한 것(ordered)은 이것과 상관없이 "배송 중"이다.
-When = Literal["now", "stage", "pick", "if_needed"]
+When = Literal["now", "stage", "pick", "later", "if_needed"]
 LATER: tuple[tuple[When, str, str], ...] = (
     (
         "stage",
@@ -35,8 +35,14 @@ LATER: tuple[tuple[When, str, str], ...] = (
         "고르는 중",
         "살 것은 정했고 규격이나 제품을 고르는 중이다. 고르면 지금 주문할 것으로 옮긴다.",
     ),
+    (
+        "later",
+        "여유가 생기면",
+        "사기로 정했다. 돈에 여유가 생기면 산다 (때는 사용자가 정한다). 값과 파는 곳은 살 때 다시 본다.",
+    ),
     ("if_needed", "필요해지면", "아직 살지 모른다. 왜 칸의 조건이 생기면 산다."),
 )
+OUTSIDE_BUDGET: tuple[When, ...] = ("later", "if_needed")  # 사기 전에는 예산 합에 넣지 않는다
 STAGES = (
     "0 레포 준비",
     "1 골격 설계",
@@ -158,7 +164,8 @@ def _budget(rows: list[tuple[str, list[Item]]]) -> list[str]:
     out += [
         "",
         f"- 예산은 {BUDGET_KRW:,}원 안팎이고 서보도 들어간다. 조금 넘는 것은 괜찮고, 수십만 원 차이가 나면 "
-        '다시 생각한다 ([0004](decisions/0004-purchasing.md)). "필요해지면" 품목은 아직 살지 몰라서 넣지 않는다.',
+        '다시 생각한다 ([0004](decisions/0004-purchasing.md)). "필요해지면" 품목은 아직 살지 몰라서, '
+        '"여유가 생기면" 품목은 이 예산에 넣을지 정하지 않아서 넣지 않는다.',
         f"- 원화로 값을 아는 것만 빼면 {side}. 달러 값과 값 모름은 아직 들어가지 않았다.",
         "- 값은 확인한 때의 값이다. 지금 주문할 것의 값은 주문할 때 다시 본다.",
     ]
@@ -257,7 +264,7 @@ def render(purchases: Purchases) -> str:
             ("받은 것", received),
             ("배송 중", shipping),
             ("지금 주문할 것", now),
-            ("나중에 살 것", [i for i in later if i.when != "if_needed"]),
+            ("나중에 살 것", [i for i in later if i.when not in OUTSIDE_BUDGET]),
         ]
     )
     if received:

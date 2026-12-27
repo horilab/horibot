@@ -32,6 +32,27 @@ def test_an_item_to_buy_has_a_link_or_search_words_and_a_time() -> None:
     bom.Item(name="서보", qty=1, stage=2, why="어깨", ordered=dt.date(2026, 11, 7))
 
 
+def test_an_item_bought_when_money_allows_is_listed_outside_the_budget() -> None:
+    disk = bom.Item(
+        name="외장하드",
+        qty=1,
+        stage=6,
+        why="둘째 사본",
+        when="later",
+        search="외장하드 2TB",
+        unit_price_krw=175000,
+        priced="2026-12-27",
+    )
+    text = bom.render(bom.Purchases(item=[disk]))
+    head = text.partition("## 지금 주문할 것")[0]
+    assert "| **0개** (0원) | 0개 | 1개 |" in head
+    assert "### 여유가 생기면" in text
+    assert "| 외장하드 | 1 | 6 실물과 시뮬레이션 연동 | 175,000원 (2026-12-27) |" in text
+    # 이 예산(0004)에 넣을지 정하지 않은 품목이라 합에 넣지 않는다
+    assert "| 나중에 살 것 | - |" in text
+    assert "| **합** | **0원** |" in text
+
+
 def test_received_items_stay_in_the_budget() -> None:
     got = bom.Item(
         name="서보",
