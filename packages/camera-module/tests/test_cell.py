@@ -98,7 +98,8 @@ def test_the_cell_module_joins_the_preview_only_while_asked(
         # 찍은 때는 파이 시계에 가장 작은 망 지연만큼의 차를 더한 것이다 (같은 컴퓨터라 몇 ms 안)
         assert abs(planes[0].head.captured_ms - planes[0].head.captured_source_s * 1000) < 50
         assert wait_until(lambda: hub.users == 0, 3.0), "바라지 않으면 끊는다"
-        assert not source.connected
+        # 서버가 끊김을 먼저 알고, 원천은 닫는 주고받기가 끝난 뒤에 상태를 내린다
+        assert wait_until(lambda: not source.connected, 1.0)
     finally:
         module.close()
         session.close()
