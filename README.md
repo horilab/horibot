@@ -15,6 +15,7 @@
 |---|---|
 | [status.md](docs/status.md) | 지금 단계, 다음 할 일, 남은 질문 |
 | [bom.md](docs/bom.md) | 부품표: 지금 살 것, 단계에 맞춰 살 것, 주문한 것 |
+| [direction.md](docs/direction.md) | horilab 전체의 장기 방향: 목표, 차례, 고르는 기준. 모든 레포가 함께 본다 |
 | [goals.md](docs/goals.md) | 무엇을 만드나, 목표 기준, 대표 작업, 작업 공간 |
 | [background.md](docs/background.md) | 이전 프로젝트에서 배운 것 |
 | [references.md](docs/references.md) | 기준 모델 UR3e, 다른 로봇팔에서 가져올 점과 피할 것 |
