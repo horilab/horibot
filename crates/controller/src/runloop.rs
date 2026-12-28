@@ -61,6 +61,10 @@ const STEP_ALLOWANCE: f64 = 1.5;
 const SPEED_TOLERANCE: f64 = 1e-9;
 /// 그리퍼가 막혀 멈췄다고 보는 박자 수 (위치가 한 칸 안에서 그대로)
 const GRIP_STILL_TICKS: u32 = 3;
+/// 쥔 채 팔이 이만큼 서 있으면 [s] 쥐는 힘을 낮춘다 ([`RunLoop::ease_grip`])
+const EASE_AFTER_S: f64 = 5.0;
+/// 토크 한도를 쓰고 나서 읽은 값과 다시 견주기까지 [s]: 서보는 쓴 값을 몇 ms 뒤에 반영한다
+const EASE_RETRY_S: f64 = 0.1;
 /// 처짐 보정이 쌓지 않는 차이 [서보 칸]: 읽은 위치가 목표(서보 값으로 반올림하면 1칸 안)에 들면 더 밀지 않는다.
 /// 1칸 안의 차이까지 쌓으면 보정이 정지 마찰을 넘을 때까지 커졌다가 한 번에 뛰어 목표를 지나친다 (2026-11-28 첫
 /// 측정에서 J1이 -1칸에서 +4칸으로 뛰었다, 0042). 처짐 기준(1칸)과 같은 폭이다
@@ -240,6 +244,14 @@ struct Gripper {
     last_position: Option<i32>,
     /// 위치가 한 칸 안에서 그대로인 박자 수 (막혀 멈췄는지 본다)
     still_ticks: u32,
+    /// 잡을 때와 팔이 움직일 때의 토크 한도 (서보 값, 0.1 %)
+    force: i32,
+    /// 쥔 채 팔이 서 있을 때의 토크 한도
+    hold: i32,
+    /// 쥔 채 팔이 서 있은 시간 [s]
+    rested: f64,
+    /// 토크 한도를 다시 견주기까지 남은 시간 [s]
+    wait: f64,
 }
 
 /// 출발 밀어 주기가 보는 관절 하나: 목표가 이쪽으로 움직이기 시작했다 ([`RunLoop::correct_sag`]).
@@ -506,6 +518,13 @@ impl<B: ServoBus> RunLoop<B> {
             state: Grip::Idle,
             last_position: None,
             still_ticks: 0,
+            force: g
+                .joint
+                .torque_limit
+                .map_or(settings.torque_cap, |limit| limit.min(settings.torque_cap)),
+            hold: g.hold.min(settings.torque_cap),
+            rested: 0.0,
+            wait: 0.0,
         });
         let lead = motions.iter().map(|motion| motion.lead).collect();
         let mut run = Self {
@@ -913,6 +932,7 @@ impl<B: ServoBus> RunLoop<B> {
         self.watch_balance(dt);
         self.correct_sag(&before, dt);
         self.advance_gripper(dt);
+        self.ease_grip(dt);
         if let Err(e) = self
             .goals()
             .and_then(|goals| self.joints.write_goals(&goals))
@@ -2234,6 +2254,43 @@ impl<B: ServoBus> RunLoop<B> {
             if let Some(state) = judged {
                 gripper.state = state;
             }
+        }
+    }
+
+    /// 쥔 채 팔이 [`EASE_AFTER_S`] 넘게 서 있으면 토크 한도를 낮추고, 팔이나 손가락이 움직이면 도로 올린다. 막힌 채
+    /// 미는 서보는 한도만큼의 전류를 내내 흘려 그 제곱으로 뜨거워진다: 도구를 15 %로 38분 쥔 실물 판에서 34에서
+    /// 50 °C(보호 정지 기준)까지 올랐고, 쥔 시간의 63 %는 팔이 5초 넘게 서 있던 때다 (2026-12-27). 낮춘 뒤에는
+    /// 감속기의 마찰이 조인 것을 버틴다. 한도는 서보에서 읽은 값과 견주므로, 낮춘 채 컨트롤러가 다시 떠도 도로
+    /// 올라간다.
+    fn ease_grip(&mut self, dt: f64) {
+        let standing = self.mode == Mode::Holding;
+        let Some(gripper) = &mut self.gripper else {
+            return;
+        };
+        gripper.rested = if standing && matches!(gripper.state, Grip::Grasped(_)) {
+            gripper.rested + dt
+        } else {
+            0.0
+        };
+        gripper.wait = (gripper.wait - dt).max(0.0);
+        let want = if gripper.rested >= EASE_AFTER_S {
+            gripper.hold
+        } else {
+            gripper.force
+        };
+        let id = gripper.id;
+        let now = self
+            .states
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, state)| state.torque_limit);
+        if now.is_none_or(|now| now == want) || gripper.wait > 0.0 {
+            return;
+        }
+        gripper.wait = EASE_RETRY_S;
+        if let Err(error) = self.joints.limit_torque(id, want) {
+            self.notes
+                .push(format!("쥐는 힘의 한도를 바꾸지 못했다: {error}"));
         }
     }
 
@@ -4372,6 +4429,56 @@ mod tests {
         let servo = fake(&mut run, 1);
         assert_eq!(servo.get(reg::GOAL_POSITION), goal);
         assert_eq!(servo.get(reg::TORQUE_LIMIT), 150);
+    }
+
+    #[test]
+    fn a_grasp_is_held_with_less_force_while_the_arm_stands() {
+        let limit = |run: &mut RunLoop<Bus<FakePort>>| fake(run, 1).get(reg::TORQUE_LIMIT);
+        let ticks = |run: &mut RunLoop<Bus<FakePort>>, seconds: f64| {
+            for _ in 0..(seconds / DT).round() as usize {
+                run.tick(DT);
+            }
+        };
+        let mut run = with_gripper();
+        run.grip(40.0).unwrap();
+        ticks(&mut run, 1.2);
+        fake(&mut run, 1).held = true;
+        let grasped = until_grip_settles(&mut run);
+        assert!(matches!(grasped, Grip::Grasped(_)));
+        let goal = fake(&mut run, 1).get(reg::GOAL_POSITION);
+        ticks(&mut run, EASE_AFTER_S - 0.5);
+        assert_eq!(limit(&mut run), 150); // 막 잡았다: 걸음 사이에 잠깐 서는 동안에는 그대로 쥔다
+        ticks(&mut run, 1.0);
+        assert_eq!(limit(&mut run), 70);
+        // 잡은 것은 그대로이고, 손가락의 목표도 그대로다
+        assert_eq!(run.gripper().unwrap().1, grasped);
+        assert_eq!(fake(&mut run, 1).get(reg::GOAL_POSITION), goal);
+        // 팔이 움직이면 도로 올리고, 서면 다시 낮춘다
+        run.submit(Trajectory {
+            points: vec![(0.0, vec![0.0]), (1.0, vec![0.1])],
+        })
+        .unwrap();
+        ticks(&mut run, 0.1);
+        assert_eq!(limit(&mut run), 150);
+        until_holding(&mut run);
+        ticks(&mut run, EASE_AFTER_S + 0.5);
+        assert_eq!(limit(&mut run), 70);
+        // 풀 때도 도로 올린다
+        fake(&mut run, 1).held = false;
+        run.grip(5.0).unwrap();
+        ticks(&mut run, 0.1);
+        assert_eq!(limit(&mut run), 150);
+    }
+
+    /// 낮춘 채 고장 났거나 컨트롤러가 다시 뜨면 서보에는 낮은 한도가 남아 있다: 그대로 두면 다음에 잡는 힘이 약하다.
+    #[test]
+    fn a_low_grip_force_left_in_the_servo_is_raised_again() {
+        let mut run = with_gripper();
+        fake(&mut run, 1).set(reg::TORQUE_LIMIT, 70);
+        for _ in 0..5 {
+            run.tick(DT);
+        }
+        assert_eq!(fake(&mut run, 1).get(reg::TORQUE_LIMIT), 150);
     }
 
     #[test]

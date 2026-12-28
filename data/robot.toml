@@ -275,6 +275,7 @@ lead_fast_s = 0.21
 d_gain = 96 # 22: 느린 움직임 재기로 골랐다 (2026-11-29, 0042): 1·2°/s의 섰다 뛰기가 D 32의 10·18번에서 0·0번이 됐다
 
 # 그리퍼 (0030, 0032): id(11부터), model, pinion_radius_mm, max_width_mm, force_percent(쥐는 힘, 과부하 기준보다 낮게),
+# hold_percent(쥔 채 팔이 5초 넘게 서 있을 때의 힘: 오래 쥐고 있어도 서보가 뜨거워지지 않게),
 # speed_mm_s, grasp_tolerance_mm, release_mm(쥔 것 풀기가 폭을 받지 않았을 때 잡은 폭에서 반대로 가는 거리, 0050의 8),
 # 그리고 닫은 자리(손가락이 맞닿은 자리)를 영점처럼 재서 적는 position_offset, zero_raw, direction. 힘과 빠르기는
 # 시험값이고, 쥐는 힘은 박스를 쥐어 보고 정한다.
@@ -284,6 +285,7 @@ model = "STS3215"
 pinion_radius_mm = 12.5 # 설계 값
 max_width_mm = 60 # 설계 값
 force_percent = 15
+hold_percent = 7 # 시험값: 15 %로 38분 쥐면 34에서 50 °C까지 오른다 (2026-12-27 실물 판). 열은 힘의 제곱에 가깝다
 speed_mm_s = 20
 grasp_tolerance_mm = 1.0
 release_mm = 6 # 가정 값 (0050의 8): 블록 날 기록으로 다시 본다

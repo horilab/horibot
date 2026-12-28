@@ -138,6 +138,8 @@ pub struct GripperSettings {
     pub grasp_tolerance: f64,
     /// 쥔 것 풀기가 폭을 받지 않았을 때 잡은 폭에서 반대로 가는 거리 [mm] (0050의 8)
     pub release: f64,
+    /// 쥔 채 팔이 서 있을 때의 토크 한도 (서보 값, 0.1 %). 쥐는 힘보다 크지 않다
+    pub hold: i32,
 }
 
 /// 실행 루프의 기준값 (docs/decisions/0032-run-loop.md). 재기 전의 값은 로봇 설정에 시험값이라고 적는다.
@@ -1336,6 +1338,7 @@ struct GripperFile {
     pinion_radius_mm: f64,
     max_width_mm: f64,
     force_percent: f64,
+    hold_percent: Option<f64>,
     speed_mm_s: f64,
     grasp_tolerance_mm: f64,
     release_mm: f64,
@@ -1363,6 +1366,14 @@ impl GripperFile {
             if !(value.is_finite() && value > 0.0) {
                 problems.push(format!("gripper.{key}는 0보다 크다: {value}"));
             }
+        }
+        // 적지 않으면 낮추지 않는다
+        let hold = self.hold_percent.unwrap_or(self.force_percent);
+        if !(hold.is_finite() && hold > 0.0 && hold <= self.force_percent) {
+            problems.push(format!(
+                "gripper.hold_percent는 0보다 크고 force_percent {}보다 크지 않다: {hold}",
+                self.force_percent
+            ));
         }
         if !problems.is_empty() {
             return Err(problems);
@@ -1410,6 +1421,7 @@ impl GripperFile {
             speed: self.speed_mm_s,
             grasp_tolerance: self.grasp_tolerance_mm,
             release: self.release_mm,
+            hold: (hold * 10.0).round() as i32,
         })
     }
 }
@@ -1802,6 +1814,7 @@ model = "STS3250"
 pinion_radius_mm = 12.5
 max_width_mm = 60
 force_percent = 15
+hold_percent = 7
 speed_mm_s = 20
 grasp_tolerance_mm = 1.0
 release_mm = 6
@@ -2310,6 +2323,17 @@ mod tests {
         let text = TEST_GRIPPER.replace("force_percent = 15", "force_percent = 80");
         let message = error(&format!("{J3}{text}"));
         assert!(message.contains("과부하 기준 80 %보다 낮아야"), "{message}");
+        // 쥔 채 서 있을 때의 힘은 쥐는 힘보다 크지 않다. 적지 않으면 낮추지 않는다
+        assert_eq!(gripper.hold, 70);
+        let text = TEST_GRIPPER.replace("hold_percent = 7", "hold_percent = 16");
+        let message = error(&format!("{J3}{text}"));
+        assert!(
+            message.contains("force_percent 15보다 크지 않다"),
+            "{message}"
+        );
+        let text = TEST_GRIPPER.replace("hold_percent = 7\n", "");
+        let settings = Settings::parse(&format!("{J3}{text}")).unwrap();
+        assert_eq!(settings.gripper.unwrap().hold, 150);
     }
 
     #[test]
