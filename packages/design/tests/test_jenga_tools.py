@@ -153,7 +153,7 @@ def test_parts_are_single_solids_that_print_without_support() -> None:
             assert over.total - over.flat < 90.0, over.total - over.flat
         else:
             assert over.total < 1.0, (name, over.total)
-    # 도구 하나: 머리 하나와 힘 재는 부분(판 LEAF) 하나 (2026-12-15 사용자 "도구 교체말고 도구 하나로")
+    # 도구 하나: 머리 하나와 힘 재는 부분(판 LEAF) 하나 (2026-12-15 사용자가 정함)
     force = [name for name in made if name.startswith("jenga_tool_force_")]
     assert force == [f"jenga_tool_force_{jt.LEAF:.0f}"] and made["jenga_tool_head"][4] == 1
     # 힘 재는 부분은 −y 면을 바닥에 놓는다: 판의 단면(두께 × 길이)이 층마다 벽 줄로 그려진다
