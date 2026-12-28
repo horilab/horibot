@@ -1,6 +1,6 @@
 # 0056. NAS의 둘째 사본: USB 외장하드와 Hyper Backup
 
-- 상태: 채택 (외장하드는 아직 사지 않았고, 제품도 정하지 않았다)
+- 상태: 채택 (외장하드는 아직 사지 않았다. 2027년에 두 제품 가운데 하나를 산다)
 - 날짜: 2026-12-27
 
 ## 배경
@@ -53,7 +53,7 @@
 
 | 대안 | 막는 것 | 못 막는 것 | 값 (2026-12-27) |
 |---|---|---|---|
-| USB 외장하드에 Hyper Backup (지난 판이 남는 백업) | 디스크 고장, 잘못 지우거나 덮어쓴 것(지난 판에서 꺼낸다), 깨진 파일 시스템. NAS 본체가 망가져도 디스크를 떼어 PC에서 읽는다 | 늘 꽂아 두므로 집 전체의 사고(불, 도난, 벼락)와 꽂힌 디스크까지 지우는 사고에는 NAS와 같이 당한다 | 2TB 17만 ~ 19만 원. 시놀로지가 DS220+에서 시험한 제품은 5TB 약 28만 원 (아래 "견준 제품") |
+| USB 외장하드에 Hyper Backup (지난 판이 남는 백업) | 디스크 고장, 잘못 지우거나 덮어쓴 것(지난 판에서 꺼낸다), 깨진 파일 시스템. NAS 본체가 망가져도 디스크를 떼어 PC에서 읽는다 | 늘 꽂아 두므로 집 전체의 사고(불, 도난, 벼락)와 꽂힌 디스크까지 지우는 사고에는 NAS와 같이 당한다 | 고를 두 제품은 2TB 157,500원과 175,000원 (2026-12-28, 아래 "견준 제품") |
 | 빈 칸에 디스크를 더해 거울로 묶기 (SHR, RAID 1) | 디스크 하나의 고장. NAS가 멈추지 않고 돈다 | 잘못 지운 것, 깨진 파일 시스템, 본체와 전원 사고. 거울은 지운 것도 두 디스크에서 같이 지운다 | 2TB 약 33만 원, 4TB 약 34만 원 |
 | 빈 칸의 디스크를 따로 된 볼륨으로 두고 Hyper Backup | 디스크 고장, 잘못 지운 것 | 본체와 전원 사고 (원본과 같은 상자에 있다) | 위와 같다 |
 | 지금대로 (스냅샷만) | `horilab`에서 잘못 지운 것 (30일) | 디스크 고장: 스냅샷이 같은 디스크에 있다 | 0 |
@@ -61,10 +61,8 @@
 ## 결정
 
 1. 둘째 사본은 USB 외장하드를 NAS에 꽂아 Hyper Backup으로 둔다 (사용자, 2026-12-27).
-2. 외장하드는 돈에 여유가 생기면 산다 (사용자, 2026-12-27). 제품은 정하지 않았다.
-   - 제품은 이 NAS에서 되는 것이 확인된 것으로 권한다 (사용자, 2026-12-27).
-   - 시놀로지가 DS220+에서 시험한 목록에 있고 국내에서 같은 모델 번호로 파는 것으로 찾은 것은 Seagate One Touch HDD 5TB 블랙(STKZ5000400, 284,050원) 하나다. 너무 비싸다 (사용자, 2026-12-27). 목록에 없는 가장 싼 제품(2TB 175,000원)보다 약 11만 원 비싸다.
-   - 다음에 모델을 바꿔 다시 찾는다 (사용자, 2026-12-27). 지금까지 견준 것과 다음에 볼 것은 아래 "견준 제품"에 있다.
+2. 외장하드는 2TB로 하고 2027년에 산다. 제품은 WD Elements Portable 2TB와 도시바 Canvio Basics 2TB 가운데 하나이고, 사용자가 상품 페이지를 더 살펴본 뒤 고른다 (사용자, 2026-12-28).
+   - 이 NAS에서 된다는 근거는 WD가 더 많고, 값은 도시바가 17,500원 싸다. 두 제품 모두 2TB를 DS220+에서 시험했거나 썼다는 기록은 찾지 못했다. 견준 것과 살 때 볼 것은 아래 "견준 제품"에 있다.
    - 받으면 아래 "외장하드가 오면 할 일"대로 한다.
 3. NAS의 빈 칸에 디스크를 더하는 것은 지금 하지 않는다. 지금 디스크가 경고를 내거나 망가져 바꿀 때 다시 묻는다 (0046의 14).
 4. 백업에서 카메라 기록을 빼지 않는다. 범위는 아래 표다.
@@ -73,32 +71,41 @@
 
 ### 견준 제품
 
-시놀로지는 NAS 모델마다 시험한 장치의 목록(호환 목록)을 낸다. 2026-12-27에 DS220+의 USB 저장 장치 목록을 읽었다 (맨 아래). 22줄이고, 호환되지 않는다고 적힌 장치는 없다.
+시놀로지는 NAS 모델마다 시험한 장치의 목록(호환 목록)을 낸다. DS220+의 USB 저장 장치 목록은 22줄(외장 디스크 17, 플래시 드라이브 4, RDX 1)이고, 호환되지 않는다고 적힌 장치는 없다 (2026-12-28에 다시 읽었다).
 
-- 목록에 적힌 것: 목록의 제품은 시놀로지가 시험하고 확인했다. 펌웨어나 하드웨어가 바뀌면 달라질 수 있어 호환을 보장하지는 않는다. 보장하는 것은 저장한 데이터가 온전하다는 것이고, 디스크 잠재우기와 전송 속도는 보장하지 않는다. USB 허브를 거친 연결은 지원하지 않는다.
-- 목록에 없는 장치에 대한 시놀로지의 안내: 장치를 알아보지 못하거나 가끔 놓칠 수 있고, 시스템이 불안정해질 수 있으며, 시험하지 않은 장치의 문제는 기술 지원이 제한된다. 늘 목록의 장치를 고르라고 적혀 있다.
+- 목록에 없다는 것은 시놀로지가 시험하지 않았다는 뜻이고, 안 된다는 뜻이 아니다. 시놀로지는 그런 장치를 알아보지 못하거나 가끔 놓칠 수 있고 문제가 생겨도 기술 지원이 제한된다며, 늘 목록의 장치를 고르라고 안내한다.
+- 목록에 있어도 보장하는 것은 저장한 데이터가 온전하다는 것뿐이다. 펌웨어나 하드웨어가 바뀌면 달라질 수 있고, 디스크 잠재우기와 전송 속도는 보장하지 않는다. USB 허브를 거친 연결은 지원하지 않는다.
+- 제조사가 적은 지원 운영 체제에 리눅스가 없는 것은 고르는 기준이 아니다. DSM은 리눅스 기반이지만, 목록에 있는 Seagate One Touch 5TB의 제조사 페이지에도 Windows, macOS, Chrome OS만 있다. DSM이 읽는 파일 시스템이면 된다 (아래 "그때 정할 것").
 
-| 제품 | DS220+ 호환 목록 | 국내 값 (2026-12-27) | |
-|---|---|---|---|
-| Seagate One Touch HDD 5TB 블랙 (STKZ5000400) | 있다 | 다나와의 가장 싼 값 284,040원에 배송비 4,000원. 무료배송은 284,050원. 상품 이름에 모델 번호를 적은 곳(쿠팡)과 공식 직판몰은 299,000원. [다나와](https://prod.danawa.com/info/?pcode=14974649) | 목록에 있고 국내에서 같은 모델 번호로 파는 것으로 찾은 하나다 (씨게이트 한국 페이지와 국내 판매 상품의 이름에 이 번호가 있다). 너무 비싸다 (사용자, 2026-12-27) |
-| WD Elements Portable 4TB | 모델 번호 WDBU6Y0040BBK-WESN이 있다 | 다나와 265,000원 | WD 한국 페이지의 4TB는 모델 번호가 WDBHJS0040BBK-JESN이라 목록의 것과 다르다. 국내 판매 페이지(다나와, 컴퓨존)에는 모델 번호가 없어, 받을 물건이 목록의 것인지 사기 전에 알 수 없다 |
-| WD Elements Portable 2TB | 없다 | [다나와](https://prod.danawa.com/info/?pcode=2115186) 175,000원 | 가장 싸다 |
-| Seagate One Touch HDD 2TB | 없다 (One Touch는 5TB만 있다) | 다나와 179,540원 | |
-| ADATA HD710 Pro 2TB (AHD710P-2TU31) | 있다 | 다나와에 값 견주기가 없다. 해외 구매 280,100원 (쿠팡) | 국내에서 파는 곳을 찾지 못했다 |
-| Seagate Expansion Desktop 8TB (STKP8000400, 3.5인치) | 있다 | 다나와에 국내 판은 단종으로 나온다. 해외 구매 480,990원 | |
+고를 두 제품 (값은 2026-12-28에 본 다나와. 둘 다 2.5인치, USB 전원, USB 3.x 5 Gbps):
 
-다음에 찾을 때 볼 것:
+| | WD Elements Portable 2TB | 도시바 Canvio Basics 2TB |
+|---|---|---|
+| 다나와의 이름과 값 | [WD NEW Elements Portable Gen2](https://prod.danawa.com/info/?pcode=2115186), 175,000원 (무료배송) | [CANVIO BASICS 5](https://prod.danawa.com/info/?pcode=20274074), 157,500원 (무료배송, 도시바 인증판매원도 같은 값) |
+| DS220+ 호환 목록 | 같은 시리즈의 4TB(WDBU6Y0040BBK-WESN)가 있다. 2TB는 없다 | 도시바 제품이 없다 |
+| 모든 NAS를 합친 호환 목록 | 같은 시리즈의 1TB, 3TB, 4TB가 된다고 적혀 있다. 이 가운데 3TB 두 모델은 어떤 NAS에서는 안 된다고도 적혀 있다 (어느 NAS인지는 보지 않았다) | 같은 시리즈의 옛 2TB(HDTB320AK3CA)가 된다고 적혀 있다. 안 된다고 적힌 도시바 제품은 없다 |
+| 시놀로지에 쓴 사람의 글 | DS220+를 WD Elements에 Hyper Backup으로 백업해 끝났다는 글이 하나 있다. 용량은 글에 없다 | 찾지 못했다 |
+| 보증 | 2년 | 다나와에는 3년, 제조사의 유럽 페이지에는 2년 |
+| 모델 번호 | 다나와에 없다. WD 한국 페이지에는 4TB와 5TB만 있고 2TB는 없다 | HDTB520AK3AA (판매 상품의 이름에 있다) |
 
-- 목록의 나머지(ADATA HC660 2TB·HV620 3TB, Sony HD-E2 2TB·HD-B1 1TB, Silicon Power D20 1TB, Seagate Backup Plus 5TB·Backup Plus Hub 6TB·8TB, WD My Book 6TB·8TB, My Book Duo 6TB, My Passport SSD 256GB, 플래시 드라이브 넷, RDX)는 국내 값을 보지 않았다.
-- 2TB 제품을 DS220+에 꽂아 쓴 것을 확인한 자료는 찾지 못했다. 목록에 없는 제품을 사게 되면 반품이 되는 곳에서 사고, 받으면 바로 꽂아 NAS가 알아보는지와 어댑터 없이 도는지부터 본다.
-- 국내 판매 페이지에는 모델 번호가 없는 일이 많다. 제조사의 한국 페이지와 판매 상품의 이름에서 모델 번호를 목록의 것과 대 본다.
+살 때 볼 것:
 
-Seagate One Touch HDD 5TB에서 확인한 것:
+- 값: 그날의 값으로 다시 견준다. 사서 안 되는데 반품도 못 해 WD를 새로 사는 가장 나쁜 경우로 치면, 도시바가 이 NAS에서 안 될 확률이 (두 값의 차이) ÷ (WD의 값)보다 클 때 WD가 낫다. 지금 값이면 17,500 ÷ 175,000 = 10 %다. 안 될 확률은 5 %쯤으로 어림한다: DS220+ 목록의 외장 디스크 17개가 모두 된다고 적혀 있어 1 ÷ (17 + 2)로 셈했다. 그래서 지금 값이면 도시바가 조금 낫고, 차이가 1만 원쯤 아래로 줄면 WD가 낫다. 5 %는 재지 않은 어림이라, 더 확실한 쪽을 원하면 WD다.
+- 두 제품 모두 새 제품인지, 국내에서 받는 보증이 몇 년인지, 뜯은 뒤에도 반품이 되는지 본다. 된다는 근거가 적은 도시바는 반품되는 곳에서 사는 것이 더 중요하다. 받으면 바로 꽂아 NAS가 알아보는지와 어댑터 없이 도는지부터 본다.
+- WD는 휴대용(Portable, 2.5인치)인지도 본다. WD Elements에는 3.5인치도 있다.
+- 2TB로 모자라지 않은지 본다. NAS에 쓴 것은 2026-12-27에 663 GB였다. 사진과 영상을 NAS에 자동으로 올리기 시작하면 더 빨리 찬다.
 
-- 색상마다 모델 번호가 다르다: 블랙 STKZ5000400, 실버 STKZ5000401, 라이트 블루 STKZ5000402, 스페이스 그레이 STKZ5000404. 목록에 있는 것은 블랙이다. 다나와의 상품 하나에 다섯 색이 묶여 있다.
-- 2.5인치이고 USB 전원으로 돈다 (어댑터가 없다). USB A 케이블(46 cm)이 들어 있다.
-- 디스크를 암호로 잠그는 기능이 있다 (암호를 걸면 켜지는 하드웨어 암호화라고 적혀 있다). 잠근 디스크를 NAS가 여는 길은 확인하지 못했다.
-- 목록에 있는 One Touch는 5TB뿐이다.
+접은 것 (값은 다나와):
+
+| 제품 | 값 | 접은 까닭 |
+|---|---|---|
+| Seagate One Touch HDD 5TB 블랙 (STKZ5000400) | [284,050원](https://prod.danawa.com/info/?pcode=14974649) | DS220+ 목록에 있지만 너무 비싸다 (사용자, 2026-12-27) |
+| WD Elements Portable 4TB | [265,000원](https://prod.danawa.com/info/?pcode=5117111) | 2TB보다 9만 원 비싸다. 국내 판의 모델 번호(WDBHJS0040BBK-JESN)도 목록의 것과 다르다 |
+| Seagate One Touch HDD 2TB | [179,550원](https://prod.danawa.com/info/?pcode=14974760) | 둘보다 비싸고, 목록에는 One Touch가 5TB만 있다 |
+| ADATA HV620S 2TB | [165,640원](https://prod.danawa.com/info/?pcode=5948935) (2026-11-11의 값) | 도시바보다 비싸고, 목록에는 옛 HV620 3TB만 있다 |
+| 목록에 있는 2TB: ADATA HD710 Pro, ADATA HC660, Sony HD-E2 | HD710 Pro는 해외 구매 280,100원, HC660은 오픈마켓에서 배송비를 넣어 약 206,000 ~ 211,000원 | 비싸다. HC660은 판매 글을 열지 못해 모델 번호를 확인하지 못했고, Sony의 국내 값은 보지 않았다 |
+| 엠지텍 STELL Z5 2TB (3.5인치, 외부 전원) | [109,900원](https://prod.danawa.com/info/?pcode=13560443) | 가장 싸지만, 안에 든 디스크가 새것인지 확인하지 못했다 |
+| 도시바 Canvio Basics 1TB | [129,600원](https://prod.danawa.com/info/?pcode=20274065) | NAS에 이미 663 GB가 있어 곧 찬다 |
 
 ### 백업에 넣을 것
 
@@ -133,7 +140,7 @@ Seagate One Touch HDD 5TB에서 확인한 것:
    - 설정: "작업 알림 활성화", "백업 일정 활성화"(날마다. `horilab` 스냅샷(04:00)과 Postgres 덤프가 끝난 뒤), "무결성 검사 활성화"를 켠다. "클라이언트 측 암호화 활성화"와 "백업 데이터 압축"은 "그때 정할 것"대로 한다.
    - "백업 버전 회전 활성화"를 켜고 "Smart Recycle"과 "최대 보존 버전 수"를 정한다. Smart Recycle은 지난 24시간은 시간마다, 한 달까지는 날마다, 그보다 오래된 것은 주마다 한 판씩 남긴다.
    - "적용"을 누르고, 바로 백업할지 물으면 "예"를 누른다.
-7. 첫 백업이 끝나면 되살려 본다. 첫 백업은 663 GB 안팎이라 오래 걸린다 (재지 않았다. DS220+에서 1.6 TB를 USB 외장하드에 Hyper Backup으로 백업하는 데 72시간이 넘게 걸렸다는 사용자 글이 있다: 검색 요약으로만 봤다). 며칠 걸릴 수 있고, 끝날 때까지 디스크를 빼지 않는다.
+7. 첫 백업이 끝나면 되살려 본다. 첫 백업은 663 GB 안팎이라 오래 걸린다 (재지 않았다. DS220+에서 USB 외장하드로 3.43 TB에 52시간 32분, 1.6 TB에 72시간 넘게 걸렸다는 사용자 글이 하나씩 있다. 뒤의 글은 검색 요약으로만 봤다. 그 빠르기면 10 ~ 30시간이다). 끝날 때까지 디스크를 빼지 않는다.
    - 백업 탐색기로 파일 셋(카메라 장, 판 폴더, 사진)을 꺼내 원본과 해시를 견준다.
    - Postgres 덤프를 시험 DB에 되살려 표마다 줄 수를 원본과 견준다.
    - 외장하드를 떼어 PC에 꽂고 Hyper Backup Explorer로 읽히는지 본다. NAS 본체가 망가졌을 때 쓸 길이다.
@@ -142,7 +149,7 @@ Seagate One Touch HDD 5TB에서 확인한 것:
 
 그때 정할 것:
 
-- 외장하드의 파일 시스템: DSM은 외장 디스크의 ext4, ext3, FAT32, NTFS, Btrfs, exFAT, HFS+를 받고, DSM에서 포맷할 수 있는 것은 ext4, FAT32, exFAT다 (시놀로지 규격 페이지의 DSM 7.4 판). ext4로 포맷하면 윈도 PC가 바로 읽지 못한다 (포럼의 사용자도 Hyper Backup에 쓰던 디스크가 윈도 노트북에서 보이지 않았다). 7의 셋째 확인(PC에서 읽기)이 되는 포맷으로 고른다. 받은 그대로의 포맷은 제품을 정한 뒤에 본다.
+- 외장하드의 파일 시스템: DSM은 외장 디스크의 ext4, ext3, FAT32, NTFS, Btrfs, exFAT, HFS+를 받고, DSM에서 포맷할 수 있는 것은 ext4, FAT32, exFAT다 (시놀로지 규격 페이지의 DSM 7.4 판). ext4로 포맷하면 윈도 PC가 바로 읽지 못한다 (포럼의 사용자도 Hyper Backup에 쓰던 디스크가 윈도 노트북에서 보이지 않았다). 7의 셋째 확인(PC에서 읽기)이 되는 포맷으로 고른다. 도시바는 NTFS로 포맷돼 오고, WD는 Windows 10 이상에서 바로 쓰고 다른 운영 체제에서는 다시 포맷하라고만 적혀 있다 (제조사 페이지). NTFS와 exFAT에서는 이름의 대소문자만 다른 파일을 단일 버전 백업이 건너뛰지만, 여기서 쓰는 다중 버전은 그 파일도 백업한다 (시놀로지 안내).
 - 백업을 암호로 잠글지 ("클라이언트 측 암호화 활성화"): 잠그면 디스크를 잃어버려도 남이 못 읽지만, 패스워드를 잃으면 백업 전체를 못 쓴다 (시놀로지 안내에도 그렇게 적혀 있다).
 - 백업 데이터를 압축할지: 대상의 자리를 아끼지만 백업이 더 오래 걸린다고 적혀 있다.
 - 남길 판 수 ("최대 보존 버전 수").
@@ -152,8 +159,8 @@ Seagate One Touch HDD 5TB에서 확인한 것:
 ## 근거
 
 - 거울은 백업이 아니다. 지운 것, 덮어쓴 것, 깨진 파일 시스템을 두 디스크에 똑같이 적는다. 다시 만들 수 없는 자료에는 지난 판이 남고 원본과 떨어진 사본이 먼저다.
-- 빈 칸의 디스크를 백업용 볼륨으로 쓰면 막는 범위는 USB보다 좁고(본체와 전원 사고에 같이 당한다) 값도 더 든다 (2TB 약 33만 원. USB는 17만 ~ 28만 원).
-- 제품은 시놀로지가 DS220+에 꽂아 시험한 것으로 권한다. 목록에 없는 제품은 꽂아 보기 전에는 되는지(특히 2.5인치 디스크가 NAS의 USB 전원만으로 도는지) 확인할 길을 찾지 못했다. 시놀로지도 목록의 장치를 고르라고 안내한다.
+- 빈 칸의 디스크를 백업용 볼륨으로 쓰면 막는 범위는 USB보다 좁고(본체와 전원 사고에 같이 당한다) 값도 더 든다 (2TB 약 33만 원. 고를 두 USB 제품은 157,500원과 175,000원).
+- 제품을 DS220+ 호환 목록에 있는 것으로만 고르지 않는다. 목록에 있고 국내에서 살 수 있는 것으로 찾은 제품은 모두 20만 원이 넘는다. 고를 두 제품은 같은 시리즈가 시놀로지의 호환 목록에 된다고 적혀 있다. 안 되더라도 원본은 NAS에 있어, 잃는 것은 디스크 값이다.
 - 용량은 2TB면 된다: NAS에 쓴 것이 663 GB라 지난 판까지 들어간다. NAS의 디스크와 같은 크기다.
 - 카메라 기록은 가장 크지만(324 GB) 다시 만들 수 없는 실물 판의 장이고, 외장하드에 다 들어가므로 뺄 까닭이 없다.
 - 도는 DB의 파일을 그대로 복사한 것은 되살아난다고 믿을 수 없어서 덤프를 뜬다. "DB는 파일에서 다시 만든다"(0046의 1)는 판 목록에만 맞는다.
@@ -169,25 +176,28 @@ Seagate One Touch HDD 5TB에서 확인한 것:
 
 ## 출처와 원문 확인 여부
 
-**원문을 열어 확인한 것** (2026-12-27)
+**원문을 열어 확인한 것** (2026-12-27, 28)
 - [시놀로지 호환 목록의 DS220+, USB 저장 장치](https://www.synology.com/en-global/compatibility?search_by=products&model=DS220%2B&category=usb_3_0_storage_devices): 22줄이다. Seagate One Touch STKZ5000400(5TB, 2.5인치 외장)과 Western Digital Elements WDBU6Y0040BBK-WESN(4TB, 2.5인치 외장) 줄이 있고, 둘 다 덧붙인 말이 없다. 목록 위의 설명("견준 제품"에 옮긴 것). 호환되지 않는 장치의 목록은 비어 있다.
+- 시놀로지의 모든 NAS를 합친 USB 저장 장치 목록: [된다고 적힌 것](https://www.synology.com/api/compatibility/findHclList?lang=en-global&tab=category&model=&category=usb_3_0_storage_devices&expansion_unit=&recommend=t) 118줄, [안 된다고 적힌 것](https://www.synology.com/api/compatibility/findHclList?lang=en-global&tab=category&model=&category=usb_3_0_storage_devices&expansion_unit=&recommend=f) 66줄. 한 제품이 양쪽에 다 있기도 하다: NAS 모델에 따라 다르다.
+- [시놀로지 DS220+ 하드웨어 설치 설명서](https://global.download.synology.com/download/Document/Hardware/HIG/DiskStation/20-year/DS220+/krn/Syno_HIG_DS220_Plus_krn.pdf) (한국어 판): USB 3.0 단자는 앞과 뒤에 하나씩 둘이다.
 - [시놀로지 지식 센터의 글 "목록에 없는 장치를 써도 되는가"](https://www.synology.com/knowledgebase/DSM/tutorial/Compatibility_Peripherals/Can_I_use_devices_that_are_not_on_the_Products_Compatibility_List) (2026-07-14에 고친 글): 목록에 없는 장치에서 생길 수 있는 문제와, 늘 목록의 장치를 고르라는 안내.
 - [시놀로지 지식 센터의 글 "Hyper Backup으로 로컬 공유 폴더나 USB에 백업하기"](https://kb.synology.com/ko-kr/DSM/tutorial/How_to_back_up_your_data_to_local_shared_folders_or_USB_with_Hyper_Backup) (한국어 판, 2026-12-23에 고친 글. 영어에서 기계로 옮긴 글이라고 적혀 있다): 백업 작업을 만드는 차례와 메뉴 이름, 다중 버전과 단일 버전의 차이, 설정, 회전.
-- [씨게이트 한국의 One Touch 페이지](https://www.seagate.com/kr/ko/products/external-hard-drives/one-touch-external-drives/?sku=STKZ5000400): 5TB 블랙의 모델 번호 STKZ5000400과 색상마다의 모델 번호, 크기 115.3 × 80.0 × 20.9 mm, 268 g, USB 전원(따로 전원이 필요 없다), 들어 있는 것(46 cm USB A 케이블), 암호 기능.
-- [다나와의 Seagate One Touch HDD 5TB](https://prod.danawa.com/info/?pcode=14974649): 값("견준 제품"의 표), 규격(2.5인치, USB 3.x 5 Gbps, 마이크로B 10핀, USB 전원, 보증 3년, 데이터 복구 3년 안에 1회), 색상 다섯, 2TB의 값. 모델 번호는 페이지에 없다. 다나와에서 `STKZ5000400`으로 찾으면 값 견주기에 이 상품 하나가 나오고, 쿠팡 상품의 이름에 "STKZ5000400 … 5TB 블랙"이 있다.
-- [WD 한국의 Elements Portable 페이지](https://www.westerndigital.com/ko-kr/products/portable-drives/wd-elements-portable-usb-3-0-hdd?sku=WDBHJS0040BBK-JESN): 4TB의 모델 번호는 WDBHJS0040BBK-JESN, 5TB는 WDBHJS0050BBK-JESN이다. WDBU6Y로 시작하는 번호는 페이지에 없다.
-- 다나와의 WD NEW Elements Portable Gen2 [2TB](https://prod.danawa.com/info/?pcode=2115186)(175,000원, 값을 고친 날 2026-12-21, 보증 2년)와 [4TB](https://prod.danawa.com/info/?pcode=5117111)(265,000원), [컴퓨존의 4TB](https://www.compuzone.co.kr/product/product_detail.htm?ProductNo=412040)(265,000원, 같은 모델이 나온 때 2017.04): 세 페이지 모두 모델 번호가 없다.
-- 다나와 검색: ADATA HD710 Pro 2TB는 값 견주기가 없고 해외 구매 280,100원(쿠팡)이 나온다. `STKP8000400`으로 찾으면 "Seagate Expansion Desktop 데이터복구"는 단종, "해외구매"는 480,990원으로 나온다.
+- [WD 한국의 Elements Portable 페이지](https://www.westerndigital.com/ko-kr/products/portable-drives/wd-elements-portable-usb-3-0-hdd?sku=WDBHJS0040BBK-JESN): 모델 번호는 4TB WDBHJS0040BBK-JESN과 5TB WDBHJS0050BBK-JESN뿐이고, 2TB와 WDBU6Y로 시작하는 번호는 없다. 들어 있는 것은 디스크, USB A 케이블, 설명서다. 호환성은 Windows 10 이상이고, 다른 운영 체제에서는 다시 포맷하라고 적혀 있다. 보증 2년.
+- 다나와의 WD NEW Elements Portable Gen2 [2TB](https://prod.danawa.com/info/?pcode=2115186)(값을 고친 날 2026-12-21, 보증 2년. 2017년 4월부터 보증 기간이 바뀌어 살 때 확인하라고 적혀 있다)와 [4TB](https://prod.danawa.com/info/?pcode=5117111): 모델 번호가 없다.
+- [다나와의 도시바 CANVIO BASICS 5 2TB](https://prod.danawa.com/info/?pcode=20274074): 2.5인치, USB 전원, 보증 3년. 157,500원은 쿠팡과 도시바 인증판매원의 값이고, 모델 번호 HDTB520AK3AA는 다른 판매 상품(179,000원)의 이름에 있다.
+- [도시바 유럽의 Canvio Basics 페이지](https://www.toshiba-storage.com/products/canvio-basics/): USB 전원(최대 900 mA), USB 3.2 Gen 1, NTFS, 보증 2년. 이 페이지의 2TB는 유럽 판(HDTB520EK3AA)이다.
+- [씨게이트 한국의 One Touch 페이지](https://www.seagate.com/kr/ko/products/external-hard-drives/one-touch-external-drives/?sku=STKZ5000400): 5TB 블랙의 모델 번호 STKZ5000400, 시스템 요구 사항(Windows, macOS, Chrome OS). [씨게이트의 리눅스 안내](https://www.seagate.com/kr/ko/support/kb/seagate-products-linux-and-unix-support/)에는 리눅스에 대한 기술 지원을 하지 않는다고 적혀 있다.
+- 접은 제품의 다나와 페이지("견준 제품"의 링크)와 다나와 검색: ADATA HD710 Pro 2TB는 값 견주기가 없고 해외 구매 280,100원(쿠팡)이 나온다. ADATA HC660 2TB는 오픈마켓 상품만 나오고 이름에 모델 번호가 없다.
 - [시놀로지 DSM 규격의 Hyper Backup 페이지](https://www.synology.com/ko-kr/dsm/7.2/software_spec/hyper_backup): 백업 대상에 "외부 장치"가 있다. 대상에는 빈 자리가 8 GB 넘게 있어야 한다. 백업 파일(`.hbk`)은 Hyper Backup, Hyper Backup Explorer, Hyper Backup Vault로만 읽는다. Hyper Backup Explorer는 PC 프로그램이고(Windows, macOS, Ubuntu 18.04 ~ 24.04 LTS) 지난 판을 골라 꺼낸다.
 - [시놀로지 DSM 규격의 외부 장치 페이지](https://www.synology.com/en-global/dsm/7.4/software_spec/external_devices_printing) (DSM 7.4 판. NAS는 7.2.2인데 7.2 판 페이지에서는 이 표가 열리지 않았다): 외장 디스크에서 받는 파일 시스템과 DSM에서 포맷할 수 있는 파일 시스템.
 - [시놀로지 포럼의 글](https://www.synoforum.com/threads/determine-size-of-wd-elements-backed-up-with-hyper-backup-under-dsm-7-on-windows-10.10842/) (2023-04-06): DS218+, DS220+, DS1520+를 WD Elements에 Hyper Backup으로 백업하는 사용자. 기록에는 백업이 끝났다고 나왔고, 디스크가 차 간다는 경고를 받았으며, 그 디스크가 윈도 노트북에서는 보이지 않았다. 디스크의 용량과 종류(휴대용인지)는 글에 없다.
+- [시놀로지 커뮤니티의 글](https://community.synology.com/enu/forum/1/post/147109) (2021-09): DS220+에 Seagate 5TB 외장하드를 꽂아 Hyper Backup으로 3.43 TB를 백업하는 데 52시간 32분(18 MB/s)이 걸렸고, 파일 몇 개를 되살려 봤다는 사용자.
 
 **검색 요약으로만 본 것** (원문을 열어 보지 않았다)
-- DS220+의 USB 단자는 USB 3.2 Gen 1 둘이다.
 - "전체 시스템" 백업의 대상은 다른 시놀로지 NAS나 C2뿐이다.
 - DSM에서 exFAT를 쓰려면 exFAT Access 패키지를 깐다.
 - ST2000DM008은 기록 방식이 SMR이다.
 - DS220+에서 1.6 TB를 USB 외장하드에 Hyper Backup으로 백업하는 데 72시간이 넘게 걸렸다는 사용자 글 (같은 양을 그대로 복사하면 9시간쯤이었다고 한다).
 
 **다른 조사에서 온 값** (이 기록을 쓰며 다시 확인하지 않았다)
-- USB 외장하드 2TB 17만 ~ 19만 원. NAS의 빈 칸에 넣을 디스크 2TB 약 33만 원, 4TB 약 34만 원.
+- NAS의 빈 칸에 넣을 디스크 2TB 약 33만 원, 4TB 약 34만 원.
