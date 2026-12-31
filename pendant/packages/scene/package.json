@@ -1,5 +1,6 @@
 {
   "name": "@horibot/scene",
+  "description": "3D 조각: 팔과 화살표를 그리고, 데이터만 받는다",
   "private": true,
   "type": "module",
   "exports": {

@@ -1,0 +1,212 @@
+# 전체 지도에서 이 레포의 몫 (docs/decisions/0052-internal-pages.md의 3): 무엇이 어디서 돌고 무엇과 이어지나.
+#
+# 코드에서 뽑을 수 있는 것(꾸러미, 타입, 의존, 오간 메시지)은 적지 않는다. main에 올리면 집 PC가 몇 분 안에 다시 그린다.
+# 기기와 구역의 자리는 site의 map/places.toml에 있다. IP, 도메인, 계정, 기기 모델 이름은 적지 않는다.
+#
+# - place, row: 어느 기기의 어느 줄에 놓나
+# - packages: 이것을 이루는 꾸러미의 폴더. 누르면 코드로 간다
+# - runs: 이것을 띄우는 파일 (유닛, compose의 서비스, 묶음의 프로세스). 없는 것을 적거나, 도는데 적지 않은 것이 있으면
+#   지도가 알린다. 다른 레포의 것은 "<레포>:<파일>"이다
+# - speaks: 메시지 기록에 남는 이름. 흐름에서 이 이름으로 찾는다
+# - links: 이쪽에서 거는 것. kind는 bus(버스), api(묻고 답하기), video(영상), files(파일), wire(전기 선)
+
+[[program]]
+id = "pendant"
+title = "펜던트"
+place = "people"
+row = "pendant"
+kind = "screen"
+note = "로봇을 손으로 움직이고 상태를 보는 화면"
+about = [
+  "폰과 PC가 같은 앱을 쓴다. 허용 단추를 누르는 동안만 움직이고, 신호가 0.2초 끊기면 팔이 선다.",
+  "화면이 하는 일은 모두 컨트롤러 API로 한다. 화면만 쓰는 뒷길은 없다.",
+]
+packages = ["pendant/app", "pendant/packages/contract", "pendant/packages/scene", "pendant/packages/panels"]
+links = [
+  { to = "controller", kind = "api", note = "명령과 상태 (웹소켓)" },
+]
+
+[[program]]
+id = "robot-module"
+title = "로봇 모듈"
+place = "pc"
+row = "robot"
+note = "응용과 컨트롤러 사이의 다리"
+about = [
+  "응용의 모든 명령이 여기를 지난다. 로봇으로 가는 길은 하나다.",
+  "탑과 블록 같은 바깥 물체를 갖고 있다가, 컨트롤러에서 계획만 받아 부딪히는지 본 뒤 실행시킨다.",
+  "조종권을 받은 응용이 살아 있다는 신호를 멈추면 로봇도 멈춘다.",
+]
+packages = ["crates/robot-module", "crates/client", "crates/collision", "crates/kinematics", "crates/api"]
+runs = ["jenga:stacks/real.toml#robot-module"]
+speaks = ["robot-module/*"]
+links = [
+  { to = "bus", kind = "bus", note = "상태, 이벤트, 요청의 답" },
+  { to = "controller", kind = "api", note = "계획과 실행 (웹소켓)" },
+  { to = "sim", kind = "api", note = "실물 대신 붙을 때" },
+]
+
+[[program]]
+id = "camera-module"
+title = "카메라 모듈"
+place = "pc"
+row = "robot"
+note = "영상을 한 번 받아 버스로 나눠 준다"
+about = [
+  "컬러, 깊이, 미리보기, “이 시각 뒤의 한 장”을 낸다. 무엇이 찍혔는지는 보지 않는다.",
+  "카메라 하나에 모듈 하나다. 받는 곳을 시뮬레이션이나 지난 기록으로 바꿔 끼운다.",
+]
+packages = ["packages/camera-module", "packages/camera", "packages/bus"]
+runs = ["jenga:stacks/real.toml#camera-wrist"]
+speaks = ["camera-module/*"]
+links = [
+  { to = "bus", kind = "bus", note = "장과 카메라 상태" },
+  { to = "wrist-camera", kind = "video", note = "컬러와 깊이 원본" },
+  { to = "cell-camera", kind = "video", note = "미리보기 (묻는 동안만)" },
+]
+
+[[program]]
+id = "calibration"
+title = "캘리브레이션 모듈"
+place = "pc"
+row = "robot"
+note = "카메라가 어디에 달렸는지의 값을 갖고 낸다"
+about = [
+  "렌즈 값과, 손목에서 카메라까지의 자리와, 관절 각 보정을 푼다. 값도 이 모듈이 갖는다.",
+  "그래서 응용마다 카메라 자리를 다시 셈하지 않는다.",
+]
+packages = ["packages/camera-calibration", "packages/bus"]
+runs = ["jenga:stacks/real.toml#calibration"]
+speaks = ["calibration*"]
+links = [{ to = "bus", kind = "bus", note = "카메라 자리와 렌즈 값" }]
+
+[[program]]
+id = "sim"
+title = "시뮬레이션"
+place = "pc"
+row = "alone"
+note = "실물 서보 대신 컨트롤러가 붙는 가짜 로봇"
+about = [
+  "PC에서 띄운 같은 컨트롤러가 실물 서보 대신 여기에 붙는다. 그 위의 모듈은 상대가 실물인지 모른다.",
+]
+packages = ["packages/sim", "crates/controller"]
+runs = [
+  "jenga:stacks/sim.toml#sim",
+  "jenga:stacks/sim.toml#controller",
+  "jenga:stacks/sim.toml#sim-human",
+]
+
+[[program]]
+id = "controller"
+title = "컨트롤러"
+place = "robot-pi"
+row = "controller"
+note = "팔을 움직이는 하나뿐인 프로그램"
+about = [
+  "길 찾기, 부딪힘 검사, 박자마다 도는 실행, 지키기가 모두 여기 있다. 이상하면 감속해 토크를 켠 채 버틴다.",
+  "펜던트도 응용도 게임패드도 같은 API로 말한다. 한 번에 한 손님만 움직이고, 정지는 누구나 한다.",
+  "펜던트의 화면 파일도 같은 판으로 내준다.",
+]
+packages = ["crates/controller", "crates/servo", "crates/collision", "crates/kinematics", "crates/api"]
+runs = ["pi/controller/horilab-controller.service", "pi/controller/horilab-cpu.service"]
+speaks = ["controller"]
+links = [{ to = "arm", kind = "wire", note = "서보 버스" }]
+
+[[program]]
+id = "upload"
+title = "기록 올리기"
+place = "robot-pi"
+row = "upload"
+note = "움직인 기록을 몇 분마다 NAS로 보낸다"
+about = [
+  "NAS에 같은 파일이 있는 오래된 기록만 파이에서 지운다. 파이의 열쇠로는 NAS의 기록을 지우지 못한다.",
+]
+runs = [
+  "pi/controller/horilab-upload.timer",
+  "pi/controller/horilab-upload.service.in",
+  "pi/controller/horilab-upload-now.service.in",
+]
+links = [{ to = "files", kind = "files", note = "움직인 기록" }]
+
+[[program]]
+id = "tls"
+title = "인증서 받기"
+place = "robot-pi"
+row = "tls"
+note = "화면을 여는 데 쓰는 인증서를 NAS에서 받는다"
+runs = ["pi/controller/horilab-tls.timer", "pi/controller/horilab-tls.service.in"]
+links = [{ to = "files", kind = "files", note = "인증서" }]
+
+[[program]]
+id = "wrist-camera"
+title = "카메라 서비스"
+place = "wrist-pi"
+row = "camera"
+note = "손목 카메라의 영상을 PC와 화면으로"
+about = [
+  "컬러와 깊이를 누르지 않고 PC로 보내고, 펜던트에는 작은 미리보기를 낸다.",
+  "카메라는 보는 쪽이 있을 때만 켠다.",
+]
+packages = ["pi/camera", "packages/camera"]
+runs = ["pi/camera/horilab-camera.service"]
+links = [{ to = "pendant", kind = "video", note = "미리보기" }]
+
+[[program]]
+id = "cell-camera"
+title = "카메라 서비스"
+place = "cell-pi"
+row = "camera"
+note = "셀 전체를 비추는 영상을 화면으로"
+about = ["손목 카메라 파이와 같은 프로그램이다. 보기용이고 움직임의 조건이 아니다."]
+packages = ["pi/camera", "packages/camera"]
+runs = ["pi/camera/horilab-camera.service"]
+links = [{ to = "pendant", kind = "video", note = "미리보기" }]
+
+[[program]]
+id = "arm"
+title = "팔과 그리퍼"
+place = "hardware"
+row = "arm"
+kind = "thing"
+note = "여섯 관절과 손의 버스 서보"
+about = ["브레이크가 없다. 그래서 멈출 때 토크를 켠 채 버티고, 끌 때는 쉬는 자세에 얹는다."]
+packages = ["packages/design"]
+
+[[program]]
+id = "gamepad"
+title = "게임패드"
+place = "hardware"
+row = "gamepad"
+kind = "thing"
+note = "컨트롤러가 직접 읽는 보조 조작기"
+links = [{ to = "controller", kind = "wire", note = "무선 동글" }]
+
+[[program]]
+id = "wrist-lens"
+title = "손목 카메라"
+place = "hardware"
+row = "wrist"
+kind = "thing"
+note = "깊이까지 재는 카메라"
+links = [{ to = "wrist-camera", kind = "wire", note = "USB" }]
+
+[[program]]
+id = "cell-lens"
+title = "셀 카메라"
+place = "hardware"
+row = "cell"
+kind = "thing"
+note = "셀 전체를 보는 카메라"
+links = [{ to = "cell-camera", kind = "wire", note = "USB" }]
+
+[[program]]
+id = "files"
+title = "기록 폴더"
+place = "nas"
+row = "store"
+kind = "store"
+note = "움직인 기록, 판, 사진, 배울 자료"
+about = [
+  "파이와 PC가 저마다의 열쇠로 붙는다. 날마다 스냅샷을 떠 잘못 지운 것을 되살린다.",
+  "게임이 도는 길에는 NAS가 없다. 판이 끝난 뒤에 올린다.",
+]

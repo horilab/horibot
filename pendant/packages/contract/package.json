@@ -1,5 +1,6 @@
 {
   "name": "@horibot/contract",
+  "description": "화면들이 같이 쓰는 약속: 컨트롤러 API의 타입, 3D 모양 목록, 카메라 영상 풀기",
   "private": true,
   "type": "module",
   "exports": {

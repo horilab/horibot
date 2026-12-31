@@ -1,5 +1,6 @@
 {
   "name": "@horibot/panels",
+  "description": "보여 주기 조각: 값을 받아 그리기만 하는 단추, 게이지, 표",
   "private": true,
   "type": "module",
   "exports": {

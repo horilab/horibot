@@ -1,5 +1,6 @@
 {
   "name": "@horibot/pendant-app",
+  "description": "펜던트: 로봇을 손으로 움직이고 상태를 보는 화면. 연결과 기억, 명령 만들기를 맡는다",
   "private": true,
   "type": "module",
   "scripts": {
