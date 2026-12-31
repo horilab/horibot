@@ -8,7 +8,7 @@
 ## 배경
 
 - 올려 두던 페이지는 구조 지도와 작업 안내 둘이고 (사용자, 2026-12-03), 로봇이 늘어 모든 화면으로 들어가는 메인을 더한다 (사용자, 2026-12-31).
-- 옛 구조 지도는 horibot의 `docs/architecture-map.html`이다 (2026-12-01). 상자마다 좌표를 손으로 놓은 한 파일(108 KB)이고, 개인 계정의 claude.ai 아티팩트로 올려 두었다. 젠가 부분도 이 파일에 옮겨 적었다. 고칠 때마다 세션이 손으로 다시 올렸는데, 올리지 못하고 넘어간 적이 있다.
+- 옛 구조 지도는 horibot의 `docs/architecture-map.html`이었다 (2026-12-01. 2027-01-01에 지워 git 기록에만 있다). 상자마다 좌표를 손으로 놓은 한 파일(108 KB)이고, 개인 계정의 claude.ai 아티팩트로 올려 두었다. 젠가 부분도 이 파일에 옮겨 적었다. 고칠 때마다 세션이 손으로 다시 올렸는데, 올리지 못하고 넘어간 적이 있다.
 - 바라는 것 (사용자, 2026-12-05): 한 장에 다 들어와야 하고, horibot도 젠가 응용도 자세히 볼 수 있어야 한다. 옛 방식으로는 젠가를 horibot만큼 자세히 넣지 못했다: 상자가 몇 배로 늘어 손 좌표로는 버티지 못하고, 다른 레포에 옮겨 적은 젠가 부분은 늦거나 틀렸다. 한눈에 전체 짜임이 보이고 클래스 다이어그램과 시퀀스 다이어그램이 들어가야 하며, 코드가 바뀌면 저절로 따라가야 한다 (사용자, 2026-12-31).
 - 옛 0051은 공용 레포 `horilab/architecture`가 모아 그려 GitHub Pages에 올리게 했다. 빈 공개 레포를 만들고 Pages를 켰고, 그리는 코드는 아직 옮기지 않았다.
 - 작업 안내([0036](0036-work-guide-site.md))는 올리는 곳을 아티팩트에서 집 NAS로 바꿨다 (사용자, 2026-12-06): 아티팩트는 그 계정으로 로그인한 화면과 세션에서만 열리고, 다른 계정에는 공유하지 않는다. 응용 안내도 이 한 사이트에 넣기로 했다 ([0046](0046-software-foundation.md)). 안내 코드는 지금 horibot의 `horibot_design.guide` 한 덩어리다: 화면(`web/`), 꼴과 만들기(`model.py`, `build.py`), 화면 점검(`selftest.py`), 안내마다의 단계(`guides/`), 단계가 쓰는 설계 계산(`cables.py`, `reach.py`, `sweep.py`, `caliper.py`).
@@ -101,8 +101,8 @@
     1. 공용 레포의 새 이름을 정해 바꾸고, 켜 둔 Pages를 끈다: 했다 (2026-12-07, `site`).
     2. NAS 웹서버의 뼈대: 정문, 인증서, 이름, NAS의 Tailscale 주소 내주기, CVAT 이름 (사용자 확인 뒤). 정답 고치기를 밖에서 하려고 jenga 판 1 전에 앞당겼다 (사용자, 2026-12-07). 계획과 진행은 [jenga status](https://github.com/horilab/jenga/blob/main/docs/status.md)의 이번 차례에 있다.
     3. 메인, 작업 안내(조립 가이드), 저장 서버, NAS에 올리기, 저절로 맞추기, 전체 지도의 차례로 만들었다 (2027-01-01). 단계마다의 기준과 어디까지 했는지는 site [status.md](https://github.com/horilab/site/blob/main/docs/status.md)에 있다.
-    4. 남은 것: horibot의 `docs/architecture-map.html`을 지우고, 아티팩트 "구조 지도"를 내린다. 새 지도를 사용자가 보고 난 뒤에 한다. 그때까지 옛 지도는 고치지 않는다.
-    5. 정하지 않은 것: 앞서 만든 작업 안내(`horibot_design.guide`)를 사이트로 옮길지. 그때까지 아티팩트 판에 그대로 있다.
+    4. 옛 지도 `docs/architecture-map.html`은 지웠다 (사용자, 2027-01-01). 남은 것: 아티팩트 "구조 지도"를 내린다 (그것을 올린 개인 계정에서만 된다).
+    5. 앞서 만든 작업 안내(`horibot_design.guide`)는 사이트로 옮기지 않는다 (사용자, 2027-01-01). 아티팩트 판에 그대로 있다.
 11. **레포마다 같이 지킬 규칙** (각 레포의 CLAUDE.md에 같은 글로 넣는다):
     - 전체 지도에서 이 레포의 몫은 `docs/architecture.toml`이다 ([horibot 0052](https://github.com/horilab/horibot/blob/main/docs/decisions/0052-internal-pages.md)). 도는 프로그램이나 그 사이의 연결을 바꾸는 커밋에서 같이 고친다. 다른 레포의 자료는 그 레포의 커밋에서 고친다.
     - 지도도 작업 안내도 손으로 올리지 않는다. 코드를 main에 올리면 지도를, 설계를 고치면 작업 안내를 집 PC가 몇 분 안에 새로 만들어 올린다.
@@ -124,8 +124,8 @@
 
 ## 영향
 
-- horibot: `docs/architecture.toml`이 생겼고, `docs/architecture-map.html`은 사용자가 새 지도를 본 뒤 지운다. CLAUDE.md의 세션 시작(작업 안내 메모 읽기)은 새 조립 가이드를 쓰는 날부터 site의 MCP(`notes`)로 읽는다.
+- horibot: `docs/architecture.toml`이 생겼고, 옛 지도 `docs/architecture-map.html`은 지웠다. CLAUDE.md의 세션 시작(작업 안내 메모 읽기)은 새 조립 가이드를 쓰는 날부터 site의 MCP(`notes`)로 읽는다.
 - jenga: `docs/architecture.toml`과 CLAUDE.md 규칙이 생겼다. 젠가 안내 묶음은 만들 때 더한다. 이 결정은 jenga 문서에 옮기지 않고 링크한다.
 - 공용 레포: 이름을 바꾸고 Pages를 끈다. 옛 0051의 GitHub 작업, 조직 GitHub App, 레포 비밀은 만들지 않는다.
-- NAS: compose 하나(정문, 저장 서버, PostgreSQL, 백업), Route 53 이름 둘(`site`, `cvat`), Tailscale의 NAS 주소 내주기가 생겼다. 먼저 만들어 둔 이름 둘(`guide`, `architecture`)은 쓰지 않는다. 지우는 것은 사용자가 정한다.
+- NAS: compose 하나(정문, 저장 서버, PostgreSQL, 백업), Route 53 이름 둘(`site`, `cvat`), Tailscale의 NAS 주소 내주기가 생겼다. 먼저 만들어 둔 이름 둘(`guide`, `architecture`)은 쓰지 않아 지웠다 (사용자, 2027-01-01).
 - [0036](0036-work-guide-site.md)의 화면, 구조, 라이브러리, 데이터 모델은 새 사이트에서 site [0001](https://github.com/horilab/site/blob/main/docs/decisions/0001-site-build.md)로 바뀐다. 옮기기 전까지 쓰는 아티팩트 판에는 0036이 그대로 맞는다.

@@ -145,7 +145,7 @@
    - Postgres 덤프를 시험 DB에 되살려 표마다 줄 수를 원본과 견준다.
    - 외장하드를 떼어 PC에 꽂고 Hyper Backup Explorer로 읽히는지 본다. NAS 본체가 망가졌을 때 쓸 길이다.
 8. 실패를 알게 한다: 외장하드를 뺀 채 한 번 돌려, 실패 알림이 DSM 알림으로 오는지 본다.
-9. 이 기록의 상태, 0026의 6, hardware.md, status.md, 구조 지도([architecture-map.html](../architecture-map.html))를 한 것에 맞게 고친다.
+9. 이 기록의 상태, 0026의 6, hardware.md, status.md, 전체 지도의 몫([architecture.toml](../architecture.toml))을 한 것에 맞게 고친다.
 
 그때 정할 것:
 
