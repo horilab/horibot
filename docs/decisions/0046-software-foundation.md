@@ -337,14 +337,14 @@ jenga/
 | 모듈 띄우기 | PC는 Windows에서 바로, NAS는 Compose | Kubernetes, 모두 컨테이너 | 기계가 PC 하나, NAS, 파이 둘이라 나눠 줄 것이 없다. 컨테이너 안에서는 영상과 GPU 길이 한 겹 더 든다 | |
 | 시험 | pytest, cargo test, vitest 5.1 (Testing Library, 브라우저 흉내는 happy-dom 21, 3D 조각은 @react-three/test-renderer 9.1) | jsdom 31 | jsdom에는 포인터 붙잡기가 없어 허용 버튼을 시험하지 못한다 ([0048](0048-pendant-screen.md)의 9) | MIT |
 
-위 표는 고른 때의 판이다. 아래는 모든 레포가 같이 쓰는 기본이고, 시즌 2 펜던트와 호리비·호리카의 조종 화면도 여기서 시작한다. 전체는 통일하고, 목적이 다른 곳만 까닭을 적고 다르게 한다 (사용자, 2026-12-31). 고른 잣대와 잰 값은 site [0002](https://github.com/horilab/site/blob/main/docs/decisions/0002-tech-choices.md)에 있다.
+위 표는 고른 때의 판이다. 아래는 모든 레포가 같이 쓰는 기본이고, 다시 만들 펜던트와 호리비·호리카의 조종 화면도 여기서 시작한다. 전체는 통일하고, 목적이 다른 곳만 까닭을 적고 다르게 한다 (사용자, 2026-12-31). 고른 잣대와 잰 값은 site [0002](https://github.com/horilab/site/blob/main/docs/decisions/0002-tech-choices.md)에 있다.
 
 | 자리 | 같이 쓰는 기본 | 견준 것 | 다르게 둔 곳과 까닭 |
 |---|---|---|---|
 | 화면 | TypeScript 6, React 19 | Svelte, Solid, Preact | |
 | 모양, 상태, 만들기 | Tailwind 4, zustand 5, Vite 8 | (사용자가 정했다) | |
-| 3D | three.js를 WebGPU로. WebGPU가 없는 브라우저에서는 저절로 WebGL2로 그린다 | three.js WebGL, WebGPU 바로, wgpu, PlayCanvas, Babylon.js | 지금 펜던트는 WebGL이다: 시즌 2에서 다시 만들 때 옮긴다 |
-| 3D를 화면에 붙이기 | 정하지 않았다. 시즌 2 펜던트를 만들 때 본다 | R3F, 우리 파일 하나 | site는 우리 파일이다: 로봇을 한 덩어리로 묶어 그려 나눌 조각이 없고, 첫 그림이 0.18초 빠르다. 지금 펜던트는 R3F다 |
+| 3D | three.js를 WebGPU로. WebGPU가 없는 브라우저에서는 저절로 WebGL2로 그린다 | three.js WebGL, WebGPU 바로, wgpu, PlayCanvas, Babylon.js | 지금 펜던트는 WebGL이다: 다시 만들 때 옮긴다 |
+| 3D를 화면에 붙이기 | 정하지 않았다. 펜던트를 다시 만들 때 본다 | R3F, 우리 파일 하나 | site는 우리 파일이다: 로봇을 한 덩어리로 묶어 그려 나눌 조각이 없고, 첫 그림이 0.18초 빠르다. 지금 펜던트는 R3F다 |
 | 화면 뒤의 서버 | Rust, axum | Python, FastAPI | 젠가 백엔드는 FastAPI다: 옆에서 도는 AI 프로그램이 모두 Python이다 |
 | DB | PostgreSQL 18, Rust에서는 sqlx | SQLite / tokio-postgres, Diesel, SeaORM | 학습 파이프라인은 Python이라 SQLAlchemy로 묻는다 |
 | HTTPS로 내기 | 화면은 HTTPS로 낸다: WebGPU가 HTTPS에서만 켜진다. NAS의 정문은 Caddy다 | nginx, 서버가 직접 | 컨트롤러는 제 화면을 스스로 낸다: 한 포트에서 API와 화면을 같이 내 파이에 띄울 것이 하나다 ([0047](0047-controller-service.md)). 호리카의 차 보드도 스스로 낸다: PC가 꺼져 있어도 폰으로 몬다 |
