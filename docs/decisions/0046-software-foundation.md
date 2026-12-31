@@ -321,7 +321,7 @@ jenga/
 | 영상 (파이 → PC) | pyzmq 그대로 ([0053](0053-camera-module.md)에서 11의 재기 7을 닫았다: 원본은 PC의 카메라 모듈이 들고 묻는 쪽에만 간다) | 카메라 파이가 Zenoh로 직접. 영상 전용 방식(WebRTC 등)은 [0039](0039-camera-stream.md)에서 견줬다 | 0039에서 잰 길이다. 파이에서 PC까지는 카메라 모듈 안쪽이라 다른 모듈은 어느 쪽이든 상관없다. 원본이 약 295 Mbit/s라 받는 쪽마다 랜으로 받지 않고 PC에서 한 번 받아 나눠야 한다. Zenoh로 보내면 원본이 라우터를 흘림으로 지나고 파이에 꾸러미가 늘어, 묻는 쪽에만 내는 카메라 모듈을 PC에 두고 ZMQ를 그대로 둔다 | |
 | 메시지 정의 | horibot: schemars 1.2.3 → datamodel-code-generator 0.105.0. jenga: Pydantic 2.14 → json-schema-to-typescript 16.0.0, REST는 openapi-typescript 7.13 | protobuf, 언어마다 따로 | 0044와 같은 길. JSON이라 기록과 디버깅에서 바로 읽힌다. 작은 시험으로 굳혔다 (2026-11-30, 11의 재기 5 결과) | MIT |
 | 화면이 붙는 길 | FastAPI의 WebSocket | zenoh-ts 1.10.2 | zenoh-ts는 라우터에 플러그인이 더 들고 README에 WSS 설명이 없다. 백엔드는 어차피 있다 | |
-| 백엔드 | FastAPI 0.165, uvicorn 0.55 | (조건) | | MIT, BSD-3 |
+| 백엔드 (젠가) | FastAPI 0.165, uvicorn 0.55 | (조건) | | MIT, BSD-3 |
 | 화면 | React 19.3, Vite 8.3(8.4.0은 2026-11-26에 나왔다), R3F 9.8(three 0.187), drei 10.7, zustand 5.1, Tailwind 4.3, shadcn/ui(CLI 4.23), TypeScript 6.0, pnpm 12 | (조건). TypeScript 7.0 | TypeScript 7.0은 도구가 쓸 API가 없어 typescript-eslint가 아직 받지 않는다 | MIT, TypeScript는 Apache-2.0 |
 | 화면 검사 | ESLint 10.15, typescript-eslint 8.74, eslint-plugin-import-x 4.18(경로 풀기 eslint-import-resolver-typescript 4.4), eslint-plugin-react-hooks 7.1, eslint-plugin-react-refresh 0.5, 모양 맞추기는 Prettier 3.10 | eslint-plugin-import 2.32 | eslint-plugin-import는 ESLint 9까지만 받는다 | MIT, 경로 풀기는 ISC |
 | 버스 기록 | MCAP (Python `mcap` 1.6.0) | 직접 만든 형식 | 컨트롤러 기록(0044)과 같은 형식이라 도구가 하나다 | MIT |
@@ -336,6 +336,19 @@ jenga/
 | VLA | 처음부터 학습하지 않고 허깅페이스의 사전학습 모델을 골라 우리 데이터로 미세조정한다. 첫 후보는 SmolVLA (LeRobot 0.7.0) | π0 계열 | GPU가 3060 12 GB라서다 (사용자, 2026-11-30). 미세조정 방법(전체, LoRA, QLoRA 등)은 고른 모델이 12 GB에 드는지를 보고 그때 고르고, 12 GB로 안 되면 GPU를 빌린다 (돈이 들어 그때 묻는다). 모델을 고르는 기준: 12 GB에서 학습되고 팔이 움직이는 동안 제때 도는지, 사전학습한 로봇·카메라 구성이 우리(6축, 평행 그리퍼, 손목 D405 하나)와 비슷한지, 라이선스, LeRobot 지원. 후보와 메모리는 3단계에서 확인한다. SmolVLA가 12 GB에 드는지도 확인하지 못했다 (요약 글의 "배치 8에 10 ~ 16 GB") | Apache-2.0 |
 | 모듈 띄우기 | PC는 Windows에서 바로, NAS는 Compose | Kubernetes, 모두 컨테이너 | 기계가 PC 하나, NAS, 파이 둘이라 나눠 줄 것이 없다. 컨테이너 안에서는 영상과 GPU 길이 한 겹 더 든다 | |
 | 시험 | pytest, cargo test, vitest 5.1 (Testing Library, 브라우저 흉내는 happy-dom 21, 3D 조각은 @react-three/test-renderer 9.1) | jsdom 31 | jsdom에는 포인터 붙잡기가 없어 허용 버튼을 시험하지 못한다 ([0048](0048-pendant-screen.md)의 9) | MIT |
+
+위 표는 고른 때의 판이다. 아래는 모든 레포가 같이 쓰는 기본이고, 시즌 2 펜던트와 호리비·호리카의 조종 화면도 여기서 시작한다. 전체는 통일하고, 목적이 다른 곳만 까닭을 적고 다르게 한다 (사용자, 2026-12-31). 고른 잣대와 잰 값은 site [0002](https://github.com/horilab/site/blob/main/docs/decisions/0002-tech-choices.md)에 있다.
+
+| 자리 | 같이 쓰는 기본 | 견준 것 | 다르게 둔 곳과 까닭 |
+|---|---|---|---|
+| 화면 | TypeScript 6, React 19 | Svelte, Solid, Preact | |
+| 모양, 상태, 만들기 | Tailwind 4, zustand 5, Vite 8 | (사용자가 정했다) | |
+| 3D | three.js를 WebGPU로. WebGPU가 없는 브라우저에서는 저절로 WebGL2로 그린다 | three.js WebGL, WebGPU 바로, wgpu, PlayCanvas, Babylon.js | 지금 펜던트는 WebGL이다: 시즌 2에서 다시 만들 때 옮긴다 |
+| 3D를 화면에 붙이기 | 정하지 않았다. 시즌 2 펜던트를 만들 때 본다 | R3F, 우리 파일 하나 | site는 우리 파일이다: 로봇을 한 덩어리로 묶어 그려 나눌 조각이 없고, 첫 그림이 0.18초 빠르다. 지금 펜던트는 R3F다 |
+| 화면 뒤의 서버 | Rust, axum | Python, FastAPI | 젠가 백엔드는 FastAPI다: 옆에서 도는 AI 프로그램이 모두 Python이다 |
+| DB | PostgreSQL 18, Rust에서는 sqlx | SQLite / tokio-postgres, Diesel, SeaORM | 학습 파이프라인은 Python이라 SQLAlchemy로 묻는다 |
+| HTTPS로 내기 | 화면은 HTTPS로 낸다: WebGPU가 HTTPS에서만 켜진다. NAS의 정문은 Caddy다 | nginx, 서버가 직접 | 컨트롤러는 제 화면을 스스로 낸다: 한 포트에서 API와 화면을 같이 내 파이에 띄울 것이 하나다 ([0047](0047-controller-service.md)). 호리카의 차 보드도 스스로 낸다: PC가 꺼져 있어도 폰으로 몬다 |
+| NAS에서 띄우기 | Docker Compose | k3s, Podman | |
 
 - 화면 도구도 [0047](0047-controller-service.md)의 10처럼 올린 지 일주일이 안 된 판은 쓰지 않는다 (2026-12-01에는 Vite 8.4.0, vitest 5.1.2, ESLint 10.16.0, pnpm 12.25.1).
 - 레포 사이 받기는 원문으로 확인했다. uv는 git 원천에 `tag`와 `subdirectory`를 주고, cargo는 git 레포 안에서 이름으로 크레이트를 찾는다 (0040에서 미확인이던 것).

@@ -24,7 +24,8 @@
 | [manufacturing.md](docs/manufacturing.md) | 출력 제약, 재료, 색, 공차 |
 | [servo-setup.md](docs/servo-setup.md) | 서보 준비: 첫 연결(찾기, 덤프, 통신 시간, ID 바꾸기)과 값 적용의 순서와 명령 |
 | [software.md](docs/software.md) | 치수 값에서 결과물까지의 흐름, 레포 구조, 도구, 시뮬레이션, 제어 구조와 산업용 컨트롤러와 견주기, 하드웨어 연결, 개발 환경, 패키지 |
-| [architecture-map.html](docs/architecture-map.html) | 구조 지도: 기기와 네트워크, 프로그램, 코드, 데이터 흐름을 확대해 보는 페이지 (올린 아티팩트의 원본) |
+| [architecture.toml](docs/architecture.toml) | 전체 지도에서 이 레포의 몫: 무엇이 어느 기기에서 돌고 무엇과 이어지나. 지도는 [site](https://github.com/horilab/site)가 그려 집 안에서 낸다 |
+| [architecture-map.html](docs/architecture-map.html) | 옛 구조 지도 (더 고치지 않는다. 새 지도로 다 넘어가면 지운다) |
 | [controller-research.md](docs/controller-research.md) | 로봇 컨트롤러 리서치: 산업용 컨트롤러, 데스크톱 팔, 전송 방식, 시뮬레이션 연결과 계획 라이브러리 |
 | [pendant-research.md](docs/pendant-research.md) | 펜던트 화면 리서치: 폰 브라우저의 터치·화면 켜 두기·떨림, 집 랜 막기, 모양 파일 줄이기, HTTPS 크레이트, 카메라 JPEG, 출입구 후보, 프런트 도구의 판 |
 | [conventions.md](docs/conventions.md) | 문서·코드·테스트·git 규칙 |
