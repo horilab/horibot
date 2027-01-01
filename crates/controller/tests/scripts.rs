@@ -163,6 +163,7 @@ fn the_script_folders_hold_the_known_scripts() {
             "damping.toml",
             "elbow-balance-2.toml",
             "elbow-balance.toml",
+            "j1-damping.toml",
             "limits.toml",
             "sag.toml",
             "slow.toml",
