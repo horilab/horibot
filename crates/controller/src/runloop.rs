@@ -1522,7 +1522,7 @@ impl<B: ServoBus> RunLoop<B> {
     /// 위치(최대 보정 크기 안, 소프트 한계 안)로 두고 보정은 남은 목표와의 차이로 잇는다: 서보에 쓰는 값이 그대로라
     /// 움직이지 않는다 (0009). 보정을 끄면 목표는 남은 목표 그대로다.
     fn hold_present_goals(&mut self) -> Result<(), String> {
-        let states = self.joints.read_all()?;
+        let states = self.joints.read_all_again()?;
         let angle_of = |id: u8, raw_of: fn(&Snapshot) -> i32| -> Result<f64, String> {
             let state = states
                 .iter()
@@ -3433,6 +3433,19 @@ mod tests {
         let joints = Joints::open(bus, vec![servo], BENCH_CAPS).unwrap();
         let refused = RunLoop::start(joints, SETTINGS, None).err().unwrap();
         assert!(refused.contains("서보 상한"), "{refused}");
+    }
+
+    #[test]
+    fn a_garbled_reply_while_taking_hold_is_read_again() {
+        // 2026-12-10과 2027-01-02: 일어날 때 동기 읽기 응답이 한 번 깨져 일어나기가 거절됐다
+        let mut run = two_joints();
+        run.joints.wire().garble_next = 1;
+        run.hold_present_goals().unwrap();
+        // 잇달아 깨지면 정한 횟수만 다시 읽고 알린다
+        run.joints.wire().garble_next = u32::try_from(crate::joints::MAX_FAILURES).unwrap();
+        let message = run.hold_present_goals().unwrap_err();
+        assert!(message.contains("응답이 깨졌다"), "{message}");
+        assert!(run.joints.stopped().is_some());
     }
 
     #[test]
