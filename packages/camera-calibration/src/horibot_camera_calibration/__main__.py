@@ -3,8 +3,8 @@
     python -m horibot_camera_calibration --store <보관함> [--robot horibot] [--router tcp/127.0.0.1:7447]
         [--namespace <이름 공간>] [--record <판 폴더의 settings/calibration>] [--cameras wrist,cell]
 
-- 보관함은 PC의 폴더다 (git 밖이고 레포를 다시 받아도 남는 자리). 비면 레포의 처음 값(data/wrist-camera.json)으로
-  손목 카메라의 첫 묶음을 만든다. 묶음은 지우지 않는다.
+- 보관함은 PC의 폴더다 (git 밖이고 레포를 다시 받아도 남는 자리). 열 때 레포의 처음 값(data/wrist-camera.json)을
+  손목 카메라의 묶음으로 넣는다 (이미 있으면 그대로). 묶음은 지우지 않는다.
 - `--record`를 주면 그 판에 낸 묶음을 그 폴더에 쓴다. 판 폴더는 띄우개가 넘긴다.
 - Ctrl+C나 SIGTERM(윈도에서는 Ctrl+Break도)으로 멈춘다.
 """

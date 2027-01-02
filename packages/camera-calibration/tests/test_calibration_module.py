@@ -29,10 +29,18 @@ BOARD_PHOTOS = REPO / "records" / "camera" / "2026-12-03_222653_d405-view-hori2"
 PHOTOS = ("1796305110306_color.jpg", "1796305042981_color.jpg", "1796304852409_color.jpg")
 
 
-def robot_info(calibration_hash: str = "72b4e792", backend: str = "real") -> str:
+# 레포의 처음 값과 짝인 컨트롤러 값
+PAIR: dict[str, str] = json.loads(
+    (REPO / "data" / "wrist-camera.json").read_text(encoding="utf-8")
+)["pair"]
+
+
+def robot_info(calibration_hash: str = PAIR["calibration_hash"], backend: str = "real") -> str:
     message = json.loads((REPO / "schema/examples/bus/42_info.json").read_text(encoding="utf-8"))
     message["body"]["controller"].update(
-        calibration_hash=calibration_hash, kinematics_hash="24275a87", backend=backend
+        calibration_hash=calibration_hash,
+        kinematics_hash=PAIR["kinematics_hash"],
+        backend=backend,
     )
     return json.dumps(message)
 
@@ -83,7 +91,7 @@ def test_values_follow_the_controller_pair(
     assert wait_until(lambda: bool(updates) and updates[-1].usable)
     [values] = ask(client, "calibration/wrist/values")
     assert isinstance(values, bus.CameraValuesMsg) and values.body.usable
-    assert values.body.pair.calibration_hash == "72b4e792"
+    assert values.body.pair.calibration_hash == PAIR["calibration_hash"]
     [info] = ask(client, "calibration/info")
     assert isinstance(info, bus.CalibrationInfoMsg)
     uses = {use.camera: use for use in info.body.cameras}

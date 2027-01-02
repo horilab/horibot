@@ -226,9 +226,7 @@ fn the_rest_route_goes_through_the_jenga_ready_pose() {
     let candidates = routes(above);
     assert_eq!(candidates.len(), 1, "쉬는 자세 위에서는 곧게만");
     assert_eq!(chosen(above, candidates), 0);
-    let mut between = above;
-    between[1] = (above[1] + rest[1]) / 2.0;
-    between[4] = (above[4] + rest[4]) / 2.0;
+    let between = std::array::from_fn(|k| (above[k] + rest[k]) / 2.0);
     assert_eq!(routes(between).len(), 1, "쉬러 가다 선 자리에서도 곧게");
     let pushed = pushed_on_table(rest);
     let candidates = routes(pushed);
