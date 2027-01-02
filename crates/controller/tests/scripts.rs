@@ -307,29 +307,29 @@ fn the_way_back_to_rest_passes_from_the_holding_and_measuring_poses() {
     }
 }
 
-/// 선반에 앉은 채 J1과 손목이 돌아간 자리(2026-11-28 실물에서 읽은 각)에서 쉬는 자세로 돌아가는 순서
-/// (from-shelf-to-rest.toml)가 부딪힘 검사를 지난다. 그 자리에서 쉬는 자세 위로 곧게 가는 길(to-rest.toml)은 손목을
-/// 돌리는 동안 D405 받침이 위팔을 스쳐 막힌다.
+/// 전원이 꺼진 동안 누운 팔을 옆으로 밀고 J6을 돌려 둔 자리에서도 쉬는 자세로 돌아가는 순서(to-rest.toml)가 부딪힘
+/// 검사를 지난다: 둘 다 책상까지의 높이를 바꾸지 않는다. 손목(J4)이 책상 쪽으로 돌아가 있으면 책상 닿음을 봐주지 않아
+/// 막힌다 (손으로 책상에서 들어 올린 채 켠다).
 #[test]
-fn the_way_from_the_shelf_passes_when_the_wrist_was_turned() {
+fn the_way_to_rest_passes_when_the_lying_arm_was_pushed_aside() {
     let settings = settings();
     let model = collision::load(&data().join("collision"), &settings, Fingers::Swept)
         .unwrap_or_else(|e| panic!("{e}"));
-    let read = |name: &str| {
-        let text = std::fs::read_to_string(data().join("scripts").join(name)).unwrap();
-        parse(name, &text, &settings)
-    };
-    let (shelf, direct) = (read("from-shelf-to-rest.toml"), read("to-rest.toml"));
-    assert!(shelf.start.is_none(), "어디서든 돈다");
-    let turned = [-12.7, 50.8, 153.7, 15.9, 16.4, 92.4].map(f64::to_radians);
-    let summary = shelf
-        .check_collisions(&model, &turned)
+    let text = std::fs::read_to_string(data().join("scripts/to-rest.toml")).unwrap();
+    let script = parse("to-rest.toml", &text, &settings);
+    assert!(script.start.is_none(), "어디서든 돈다");
+    let rest = *settings.pose("rest").unwrap();
+    let mut pushed = rest;
+    pushed[0] = (-12.7_f64).to_radians();
+    pushed[5] = 92.4_f64.to_radians();
+    let summary = script
+        .check_collisions(&model, &pushed)
         .unwrap_or_else(|e| panic!("{e}"));
-    println!("from-shelf-to-rest.toml: {summary}");
-    assert!(
-        direct.check_collisions(&model, &turned).is_err(),
-        "곧은 길은 손목을 돌리다 위팔을 스친다"
-    );
+    println!("옆으로 민 자리에서 to-rest.toml: {summary}");
+    let mut bent = rest;
+    bent[3] -= 10.0_f64.to_radians();
+    let blocked = script.check_collisions(&model, &bent).unwrap_err();
+    assert!(blocked.contains("책상"), "{blocked}");
 }
 
 /// 왕복 순서(J1 ~ J3, J4 ~ J6, 둘을 이은 J1 ~ J6)는 홈 자세에서 관절 하나씩, 가운데(홈 자세에서 20° 안)에서

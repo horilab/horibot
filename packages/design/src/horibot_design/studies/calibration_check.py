@@ -637,7 +637,7 @@ def script_text(job: Job = FLAT_JOB) -> str:
         f"# 사진 버티기는 {cal.HOLD_S:g}초다 (첫 자세는 {cal.FIRST_HOLD_S:g}초). 그리퍼는 켜지 않는다 (손가락은 닫힌 채다).",
         "# D405 화면 보기(tools/d405_view.py)가 내내 저장하고, 분석이 "
         f"'{cal.PHOTO.strip()}' 주석을 단 버티기 단계 동안의 사진을 고른다.",
-        "# 사람은 시작과, 끝에 아래팔이 선반에 앉았을 때만 누른다.",
+        "# 사람은 시작과, 끝에 팔이 쉬는 자리에 앉았을 때만 누른다.",
         f"# 길은 로봇 모듈의 길 찾기가 {job.avoided} {job.placement.scene_margin():g} mm 넘게, 손가락은 어느 폭이든 비켜 찾았다 "
         f"({job.paths_file.name}, {found['scene']}). 링크 원점과 카메라는 벽에서 {ct.WALL_CLEAR_MM:g} mm, "
         f"책상에서 {ct.DESK_CLEAR_MM:g} mm 넘게 떨어진다.",
@@ -698,7 +698,7 @@ def script_text(job: Job = FLAT_JOB) -> str:
             photo(cal.HOLD_S, f"홈 {segment} 뒤")
         lines.append("")
         go(FIRST_PATH, back=True)
-    step('pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"')
+    step('pause = "팔이 쉬는 자리에 앉았으면 (다음에 토크를 끈다)"')
     step("release = true")
     return "\n".join(lines) + "\n"
 

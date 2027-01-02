@@ -52,7 +52,7 @@
 //!
 //! 실행 명령은 움직이기 전에 순서의 모든 움직이기를 부딪힘 검사로 거른다 ([`Script::check_collisions`], 0041):
 //! 지금 팔의 자세(읽은 관절 각)에서 시작해 단계마다 곧은 길을 검사하고, 막히면 어느 단계 어느 짝인지 알리고 시작하지
-//! 않는다. 쉬는 자세는 쉬는 자세 위(rest_above)를 거쳐 떠나고 앉는다 (곧게 가면 아래팔이 선반을 긁는다).
+//! 않는다. 쉬는 자세는 쉬는 자세 위(rest_above)를 거쳐 떠나고 앉는다 (곧게 가면 팔이 받침을 긁는다).
 //!
 //! 뜨거울 때 돌아갈 곳(`hot_return`, 0034): 그 단계 앞에서 서보 온도가 알림 기준에 닿으면, 하던 움직이기는 끝까지
 //! 가고(버티기는 바로 끝낸다) 남은 단계를 건너뛰어 그 단계로 간다. 그다음은 순서대로다 (예: 짐을 사람이 받아 빼고
@@ -575,7 +575,7 @@ impl Script {
         let mut samples = 0;
         let mut closest: Option<(String, crate::collision::Nearest)> = None;
         // 뜨거울 때 돌아가는 길의 출발점: (단계 번호, 그 단계를 시작하는 자리)
-        // 돌아가기는 첫 움직이기를 마친 뒤에만 한다 (쉬는 자세에서 곧게 가면 아래팔이 선반을 긁는다, 0037)
+        // 돌아가기는 첫 움직이기를 마친 뒤에만 한다 (쉬는 자세에서 곧게 가면 팔이 받침을 긁는다, 0037)
         let mut departures: Vec<(usize, [f64; 6])> = Vec::new();
         let mut left = false;
         let mut jog_at = None;
@@ -883,7 +883,7 @@ pub struct Runner {
     jog_kit: Option<JogKit>,
     /// 지금 하는 조그 단계
     session: Option<JogSession>,
-    /// 쉬는 자세 [rad]와 앉았다고 보는 폭 [rad]: 식히기 단계가 팔이 선반에 앉았는지 본다 ([`Runner::set_rest`])
+    /// 쉬는 자세 [rad]와 앉았다고 보는 폭 [rad]: 식히기 단계가 팔이 쉬는 자리에 앉았는지 본다 ([`Runner::set_rest`])
     rest: Option<([f64; 6], f64)>,
 }
 
@@ -943,13 +943,13 @@ impl Runner {
     }
 
     /// 쉬는 자세와 앉았다고 보는 폭을 넘긴다 (로봇 설정의 `rest`와 [`Settings::seat_within`]). 넘기면 식히기 단계가
-    /// 팔이 선반에 앉았을 때 토크를 끄고 식힌다. 넘기지 않으면 늘 토크를 켠 채 식힌다.
+    /// 팔이 쉬는 자리에 앉았을 때 토크를 끄고 식힌다. 넘기지 않으면 늘 토크를 켠 채 식힌다.
     pub fn set_rest(&mut self, rest: [f64; 6], within: f64) {
         self.rest = Some((rest, within));
     }
 
-    /// 여섯 관절을 켠 순서에서 읽은 관절 각이 모두 쉬는 자세의 앉는 폭 안이다: 아래팔이 선반에, 손목이 쉬는 자리에
-    /// 있어 토크를 꺼도 떨어지지 않는다.
+    /// 여섯 관절을 켠 순서에서 읽은 관절 각이 모두 쉬는 자세의 앉는 폭 안이다: 받침에 앉아 있어 토크를 꺼도
+    /// 떨어지지 않는다.
     fn seated<B: ServoBus>(&self, run: &RunLoop<B>) -> bool {
         let Some((rest, within)) = self.rest else {
             return false;

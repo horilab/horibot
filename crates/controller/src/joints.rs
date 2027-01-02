@@ -430,6 +430,19 @@ impl<B: ServoBus> Joints<B> {
         }
     }
 
+    /// 한 번 읽고 정하는 곳(토크를 켠 뒤 지금 목표를 붙잡을 때)의 상태 읽기: 응답이 없거나 깨지면 [`MAX_FAILURES`]번까지
+    /// 다시 읽는다 ([`read_again`]과 같은 규칙). 실행 루프의 박자는 다음 박자에 다시 읽으므로 [`Joints::read_all`]을 쓴다.
+    /// 2026-12-10과 2027-01-02에 동기 읽기 응답이 한 번 깨져 일어나기가 거절됐다.
+    pub fn read_all_again(&mut self) -> Result<Vec<(u8, Snapshot)>, String> {
+        let mut attempt = 1;
+        loop {
+            match self.read_all() {
+                Err(_) if attempt < MAX_FAILURES && self.stopped.is_none() => attempt += 1,
+                other => return other,
+            }
+        }
+    }
+
     /// 여러 서보의 목표를 한 번에 쓴다 (동기 쓰기, 실행 루프의 박자). 멈춰 있거나 하나라도 한계 밖이면
     /// 아무것도 쓰지 않는다. 토크가 켜져 있는지는 같은 박자에 읽은 상태로 부르는 쪽이 본다.
     pub fn write_goals(&mut self, goals: &[(u8, i32)]) -> Result<(), String> {

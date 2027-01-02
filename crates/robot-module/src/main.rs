@@ -121,7 +121,7 @@ fn band_notes(robot: &RobotFile, to: &[f64; 6]) -> Vec<String> {
     ) else {
         return vec!["무게 모형을 읽지 못해 버팀 토크 띠를 보지 못했다".to_owned()];
     };
-    precise::bands(&masses, &kinematics.untilted(), to, None)
+    precise::bands(&masses, &kinematics.design(), to, None)
         .iter()
         .map(precise::InBand::describe)
         .collect()
@@ -624,7 +624,7 @@ mod tests {
         let kinematics = robot.kinematics().unwrap();
         // 젠가 4층 +1을 - 쪽으로 미는 줄의 30 mm 자세 (설계 코드, 2026-12-07)
         let design = [-94.946, -79.631, -31.977, 291.608, 85.054, -90.0].map(f64::to_radians);
-        let flange = kinematics.untilted().forward(&design);
+        let flange = kinematics.design().forward(&design);
         let pose = PoseRef::Flange(FlangeRef {
             flange_m: flange_m(&flange),
             near_deg: design.map(f64::to_degrees),

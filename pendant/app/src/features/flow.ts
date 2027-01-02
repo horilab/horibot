@@ -2,7 +2,7 @@
 
 import type { State, Welcome } from "@horibot/contract";
 
-/** 자세 칸에 "가기"를 둘 자세: 쉬는 자세는 쉬러 가기(흐름 칸)가 선반에 앉는 길로 간다 */
+/** 자세 칸에 "가기"를 둘 자세: 쉬는 자세는 쉬러 가기(흐름 칸)가 받침에 앉는 길로 간다 */
 export function goablePoses(welcome: Welcome | undefined): string[] {
   return (welcome?.poses ?? []).filter((name) => name !== "rest");
 }

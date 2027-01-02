@@ -82,7 +82,8 @@ def run(session: zenoh.Session, args: argparse.Namespace) -> None:
         step("틀린 것은 거절했다")
 
         # 옮기기, 묶음 바꾸기, 묶음으로 빼기
-        moved = bus.Pose(xyz_mm=[50.0, 420.0, 9.0], quat_xyzw=[0.0, 0.0, 0.0, 1.0])
+        # (아래에서 손에 붙인다: 쉬는 팔의 손에서 500 mm 안이어야 한다)
+        moved = bus.Pose(xyz_mm=[50.0, 200.0, 9.0], quat_xyzw=[0.0, 0.0, 0.0, 1.0])
         robot.scene_move("c", moved)
         robot.scene_group("탑", [block("t1", 0.0, group=None), block("t2", 25.0, group=None)])
         names = sorted(o.name for o in robot.scene().objects)

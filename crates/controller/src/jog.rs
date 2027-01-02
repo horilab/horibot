@@ -15,7 +15,7 @@
 //!   연속 움직임에서 서보가 섰다 뛰어서(0042), 마지막 맞춤은 정한 만큼 가는 걸음으로 한다 (산업용 펜던트의 증분 이동).
 //! - RT는 LT를 쥔 채 누를 때 그리퍼를 쥐거나 편다 (다 열려 있으면 쥐고, 아니면 다 연다).
 //! - 홈 버튼은 LT를 쥔 채 누를 때만, +(조그 끝)는 LT를 뗀 채 누를 때만 받는다. A는 언제든 지금 자세를 남긴다.
-//! - 아래팔이 선반에 앉아 있으면 움직이는 키를 받지 않는다 (홈 버튼으로 일어난다).
+//! - 팔이 쉬는 자리에 앉아 있으면 움직이는 키를 받지 않는다 (홈 버튼으로 일어난다).
 //!
 //! 직교 조그의 방향은 사람 기준이다: 베이스 기준이면 사람이 팔을 보는 방향(로봇 설정의 `[jog]`)에서 왼쪽·오른쪽,
 //! 멀리·가까이, 위·아래이고, 도구 기준이면 도구의 축이다. 도구 기준의 축은 홈 자세(도구가 아래를 본다)에서 베이스
@@ -55,10 +55,10 @@ const STEP_JUMP: f64 = 10.0 * std::f64::consts::PI / 180.0;
 const OPEN_WITHIN_MM: f64 = 2.0;
 /// 조그 종류, 기준, 이동·정밀과 그 단을 바꾸는 버튼
 const CHANGES: u32 = button::Y | button::X | button::MINUS | button::RB | button::LB;
-/// 아래팔이 선반에 앉은 채 게임패드로 민 것을 받지 않은 안내
-const SEATED_PAD: &str = "아래팔이 선반에 앉아 있다: 홈 버튼(LT를 쥔 채)으로 먼저 일어난다";
-/// 아래팔이 선반에 앉아 움직이는 입력을 받지 않은 까닭 (입력 장치의 이름을 쓰지 않는다, 0048의 3)
-pub const SEATED_REASON: &str = "아래팔이 선반에 앉아 있어 조그하지 않는다: 일어나기 먼저";
+/// 팔이 쉬는 자리에 앉은 채 게임패드로 민 것을 받지 않은 안내
+const SEATED_PAD: &str = "팔이 쉬는 자리에 앉아 있다: 홈 버튼(LT를 쥔 채)으로 먼저 일어난다";
+/// 팔이 쉬는 자리에 앉아 움직이는 입력을 받지 않은 까닭 (입력 장치의 이름을 쓰지 않는다, 0048의 3)
+pub const SEATED_REASON: &str = "팔이 쉬는 자리에 앉아 있어 조그하지 않는다: 일어나기 먼저";
 /// 관절 조그에서 키(스틱 ↑, →와 십자 키 ↑, →)가 미는 관절의 쪽 (J1 ~ J6). 홈 자세에서 팔의 움직임이 직교 조그의
 /// 같은 키와 맞게 고른다 (0043): 왼 스틱 → J1은 도구 끝이 오른쪽, 오른 스틱 ↑ J3은 위, 십자 키 ↑ J4는 도구 끝이
 /// 멀리, → J5는 도구 끝이 오른쪽, 오른 스틱 → J6은 위에서 볼 때 시계 방향. 왼 스틱 ↑ J2는 위팔을 든다 (도구 끝은
@@ -310,7 +310,7 @@ pub struct PadJog {
     /// 정밀 조그에서 한 걸음을 낸 입력 (왼 스틱 가로·세로, 오른 스틱 가로·세로, 십자 키 가로·세로): 돌아올 때까지
     /// 다시 걸음을 내지 않는다
     flicked: [bool; 6],
-    /// 선반에 앉은 채 민 것을 받지 않고 떨었다 (입력이 가운데로 돌아올 때까지 다시 떨지 않는다)
+    /// 쉬는 자리에 앉은 채 민 것을 받지 않고 떨었다 (입력이 가운데로 돌아올 때까지 다시 떨지 않는다)
     refused_seated: bool,
 }
 
@@ -350,7 +350,7 @@ impl PadJog {
         self.refused_seated = false;
     }
 
-    /// 박자마다 부른다. `seated`는 아래팔이 선반에 앉아 있는지, `tool`은 도구의 회전(베이스에서 본, 도구 기준의
+    /// 박자마다 부른다. `seated`는 팔이 쉬는 자리에 앉아 있는지, `tool`은 도구의 회전(베이스에서 본, 도구 기준의
     /// 축)이다.
     pub fn update(&mut self, pad: &PadState, seated: bool, tool: &Mat3) -> Update {
         let pressed = pad.buttons & !self.buttons;
@@ -948,7 +948,7 @@ impl Guard {
     }
 }
 
-/// 아래팔이 선반에 앉아 있는가: J1 ~ J3이 쉬는 자세와 쉬는 자세 위를 잇는 곧은 길에서 `within` 안이다 (아래팔의
+/// 팔이 쉬는 자리에 앉아 있는가: J1 ~ J3이 쉬는 자세와 쉬는 자세 위를 잇는 곧은 길에서 `within` 안이다 (아래팔의
 /// 자리는 이 셋이 정한다. 손목은 보지 않는다).
 pub fn seated(q: &[f64; 6], rest: &[f64; 6], above: &[f64; 6], within: f64) -> bool {
     let d: Vec<f64> = (0..3).map(|k| above[k] - rest[k]).collect();
@@ -964,7 +964,7 @@ pub fn seated(q: &[f64; 6], rest: &[f64; 6], above: &[f64; 6], within: f64) -> b
 
 // ===== 조그 단계 (실행 명령의 순서, 0043의 1 ~ 5) =====
 
-/// 조그에서 아래팔이 선반에 앉았다고 보는 폭 [°]: J1 ~ J3이 쉬는 자세와 쉬는 자세 위를 잇는 길에서 이만큼 안이면
+/// 조그에서 팔이 쉬는 자리에 앉았다고 보는 폭 [°]: J1 ~ J3이 쉬는 자세와 쉬는 자세 위를 잇는 길에서 이만큼 안이면
 /// 움직이는 키를 받지 않는다 (0043). 부딪힘 검사가 앉는 길에서만 닿음을 봐주는 폭(2°)보다 넓게 잡는다
 pub const SEAT_WITHIN_DEG: f64 = 5.0;
 
@@ -977,7 +977,7 @@ pub struct JogKit {
     pub rest: [f64; 6],
     pub rest_above: [f64; 6],
     pub home: [f64; 6],
-    /// 선반에 앉았다고 보는 폭 [rad] (로봇 설정의 rest_contact.within_deg)
+    /// 쉬는 자리에 앉았다고 보는 폭 [rad] (로봇 설정의 rest_contact.within_deg)
     pub seat_within: f64,
     /// 홈 자세로 갈 빠르기 (관절마다 사람 쪽 한계에 곱한다. 순서의 speed_percent)
     pub home_speed: f64,
@@ -1073,7 +1073,7 @@ pub enum JogInput {
 /// 쓰지 않는다.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JogReport {
-    /// 아래팔이 선반에 앉아 움직이는 입력을 받지 않았다
+    /// 팔이 쉬는 자리에 앉아 움직이는 입력을 받지 않았다
     Seated,
     /// 조그나 걸음이 섰거나 갈 수 없다 (부딪힐 것 같음, 실행 루프가 받지 않음, 막힌 걸음, 풀지 못하는 걸음)
     Stopped(String),
@@ -1087,7 +1087,7 @@ pub struct JogSession {
     pad: PadJog,
     /// API 손님이 조그하면 그 손님의 고름 (상태에 보인다)
     api_status: Option<JogStatus>,
-    /// API 조그: 선반에 앉은 채 민 것을 알렸다 (놓을 때까지 다시 알리지 않는다)
+    /// API 조그: 쉬는 자리에 앉은 채 민 것을 알렸다 (놓을 때까지 다시 알리지 않는다)
     api_seated: bool,
     /// 동작 층이 가져갈 일
     reports: Vec<JogReport>,
@@ -1264,7 +1264,7 @@ impl JogSession {
         self.tick_input(run, console, kit, planner, now, JogInput::Pad(pad))
     }
 
-    /// API 손님의 입력 한 박자 → 조그 명령: 허용을 놓았으면 서 있고, 선반에 앉았으면 움직이는 입력을 받지 않는다.
+    /// API 손님의 입력 한 박자 → 조그 명령: 허용을 놓았으면 서 있고, 쉬는 자리에 앉았으면 움직이는 입력을 받지 않는다.
     fn api_update(&mut self, held: bool, command: Command, on_shelf: bool) -> Update {
         let mut update = Update {
             command: Command::Hold,
@@ -2154,7 +2154,7 @@ mod tests {
             "누를 때 한 번"
         );
         jog.update(&rt(1.0, 0.0), false, &HOME_TOOL);
-        // 선반에 앉아 있어도 그리퍼는 받는다
+        // 쉬는 자리에 앉아 있어도 그리퍼는 받는다
         assert!(jog.update(&rt(1.0, 1.0), true, &HOME_TOOL).grip);
     }
 
@@ -2196,7 +2196,7 @@ mod tests {
         assert!(!jog.update(&pad(button::A, 1.0), false, &HOME_TOOL).mark);
     }
 
-    /// 선반에 앉아 있으면 움직이는 키를 받지 않고 한 번 떤다 (가운데로 돌아와 다시 밀면 다시 떤다). 홈 버튼은 받는다.
+    /// 쉬는 자리에 앉아 있으면 움직이는 키를 받지 않고 한 번 떤다 (가운데로 돌아와 다시 밀면 다시 떤다). 홈 버튼은 받는다.
     #[test]
     fn a_seated_arm_takes_only_the_home_button() {
         let mut jog = PadJog::new(settings());

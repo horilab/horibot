@@ -74,7 +74,7 @@ export const REASON_TITLE: Record<ReasonKind, string> = {
   enable_lost: "허용 신호가 끊겨 섰다",
   blocked: "길이 막혔다",
   jog_stopped: "조그가 섰다",
-  seated: "선반에 앉아 있다",
+  seated: "쉬는 자리에 앉아 있다",
   holding_object: "물건을 쥐고 있다",
   protective_stop: "보호 정지",
   overheat: "식히는 중",

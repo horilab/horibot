@@ -14,6 +14,8 @@
 | 문서 | 내용 |
 |---|---|
 | [status.md](docs/status.md) | 지금 단계, 다음 할 일, 남은 질문 |
+| [calibration.md](docs/calibration.md) | 지금 쓰는 캘리브레이션 값, 정확도, 관절마다의 상태, 다시 해야 할 때 |
+| [calibration-guide.md](docs/calibration-guide.md) | 캘리브레이션 모듈을 만들 때 참고할 차례, 기준, 함정 |
 | [bom.md](docs/bom.md) | 부품표: 지금 살 것, 단계에 맞춰 살 것, 주문한 것 |
 | [direction.md](docs/direction.md) | horilab 전체의 장기 방향: 목표, 차례, 고르는 기준. 모든 레포가 함께 본다 |
 | [goals.md](docs/goals.md) | 무엇을 만드나, 목표 기준, 대표 작업, 작업 공간 |

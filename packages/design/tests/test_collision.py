@@ -1,11 +1,9 @@
-"""부딪힘 검사의 형상 (horibot_design.collision, 0041): 자료가 지금 설계와 같은지, 조각이 겉을 감싸는지, 쉬는
-자세를 떠나는 길이 선반을 파고들지 않는지."""
+"""부딪힘 검사의 형상 (horibot_design.collision, 0041): 자료가 지금 설계와 같은지, 조각이 겉을 감싸는지, 선반을
+떠나는 길이 선반을 파고들지 않는지."""
 
 from __future__ import annotations
 
 import itertools
-import tomllib
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,9 +11,8 @@ import trimesh
 
 from horibot_design import collision as c
 from horibot_design import placement as pl
+from horibot_design.parts import rest_shelf
 from horibot_design.parts.shapes import far_apart
-
-ROBOT_TOML = Path(__file__).resolve().parents[3] / "data" / "robot.toml"
 
 
 def test_coverage_sees_a_piece_that_misses_the_surface() -> None:
@@ -55,11 +52,9 @@ def test_collision_data_matches_the_design() -> None:
 
 
 @pytest.mark.slow
-def test_leaving_the_rest_pose_lifts_off_the_shelf() -> None:
-    # 쉬는 자세에서 쉬는 자세 위로 가는 길(컨트롤러가 선반 닿음을 봐주는 유일한 길, 로봇 설정의 rest_contact)에서
-    # 설계 형상의 아래팔과 선반은 겹치지 않고 점점 멀어진다
-    poses = tomllib.loads(ROBOT_TOML.read_text(encoding="utf-8"))["poses"]
-    rest, above = np.array(poses["rest_deg"]), np.array(poses["rest_above_deg"])
+def test_leaving_the_shelf_lifts_off_it() -> None:
+    # 선반의 모양을 정한 자세(parts/rest_shelf.py)에서 그 위로 가는 동안 아래팔과 선반은 겹치지 않고 점점 멀어진다
+    rest, above = np.array(rest_shelf.REST_DEG), np.array(rest_shelf.REST_ABOVE_DEG)
     shelf = [p for p in pl.arm_parts("rest_shelf")]
     fore = [p for p in pl.arm_parts("forearm")]
     distances = []

@@ -2,8 +2,9 @@
 로봇 정보의 짝으로 고른다.
 
 - 묶음은 `<보관함>/<카메라>/<지문>.json`이다 (`{"order": 더한 차례, "made": 만든 때, "values": 묶음}`). 지우지 않는다.
-- 보관함에 손목 카메라의 묶음이 없으면 레포의 처음 값(`data/wrist-camera.json`)으로 첫 묶음을 만든다. 셀 카메라는
-  자리를 풀 때 생긴다 (0054의 12).
+- 보관함을 열 때 레포의 처음 값(`data/wrist-camera.json`)을 손목 카메라의 묶음으로 넣는다. 이미 있으면 그대로다:
+  새로 캘리브레이션해 레포의 값이 바뀌면 전부터 쓰던 보관함에도 새 묶음이 쌓인다. 셀 카메라는 자리를 풀 때 생긴다
+  (0054의 12).
 - 고르기: 로봇 정보의 짝(관절 각 보정 지문, 기구학 지문)과 같은 묶음 가운데 가장 새것. 맞는 묶음이 없으면 가장 새
   묶음을 쓸 수 없다고 낸다. 시뮬레이션 컨트롤러면 처음 값의 묶음을 그 지문과 짝지어 만든다: 시뮬레이션은 관절 각
   보정이 없고, 리허설의 기록 재생 장은 실물 손-눈으로 찍은 것이다.
@@ -88,8 +89,7 @@ class Store:
         self.folder = folder
         self.robot = robot
         self.first = first
-        if not self.bundles(WRIST):
-            self.add(first_values(robot, first))
+        self.add(first_values(robot, first))
 
     def add(self, values: bus.CameraValues) -> bus.CameraValues:
         """묶음을 더한다 (같은 지문이 있으면 그대로 둔다). 지문을 채운 묶음을 돌려준다."""

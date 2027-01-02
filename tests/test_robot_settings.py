@@ -11,7 +11,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from horibot_design.parts.rest_shelf import REST_ABOVE_DEG, REST_DEG
 from horibot_design.studies.home_view import HOME_DEG
 from horibot_design.values import load_arm, load_robot
 
@@ -47,9 +46,8 @@ def test_kinematics_match_design() -> None:
     assert np.allclose(kinematics["flange_rotation"], flange[:3, :3])
 
 
-def test_poses_match_design() -> None:
-    """이름 붙은 자세(robot.toml의 [poses])가 설계의 쉬는 자세와 쉬는 자세 위(0037), 홈 자세(0019)와 같다."""
+def test_home_pose_matches_design() -> None:
+    """홈 자세(robot.toml의 [poses])가 설계의 것(0019)과 같다. 쉬는 자세가 책상에 닿는지는 부딪힘 형상으로 보는 cargo
+    test가 본다 (0037, crates/controller/tests/collision_data.rs)."""
     poses = tomllib.loads((ROOT / "data" / "robot.toml").read_text(encoding="utf-8"))["poses"]
-    assert poses["rest_deg"] == pytest.approx(list(REST_DEG))
-    assert poses["rest_above_deg"] == pytest.approx(list(REST_ABOVE_DEG))
     assert poses["home_deg"] == pytest.approx(list(HOME_DEG))

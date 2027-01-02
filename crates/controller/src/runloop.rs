@@ -191,7 +191,7 @@ pub enum Mode {
     /// 관절 조그 중
     Jogging,
     /// 토크를 끈 채 식힌다 ([`RunLoop::cool_off`]): 서보를 읽어 온도만 보고, 목표를 쓰지 않고 꺼진 토크를 고장으로
-    /// 보지 않는다. 팔은 쉬는 자세의 선반에 앉아 있다. [`RunLoop::cool_on`]으로 다시 켜고 붙잡는다
+    /// 보지 않는다. 팔은 쉬는 자세로 받침에 앉아 있다. [`RunLoop::cool_on`]으로 다시 켜고 붙잡는다
     Cooling,
     /// 고장: 팔 관절을 앞당김 없이 읽은 자리에 세우는 목표를 한 번 쓴 뒤로는 새 목표를 쓰지 않는다. 사람이 풀기
     /// 전에는 궤적을 받지 않는다
@@ -1459,7 +1459,7 @@ impl<B: ServoBus> RunLoop<B> {
         failed.map_or(Ok(()), Err)
     }
 
-    /// 토크를 끄고 식힌다 (0032의 온도, 2026-12-04): 쉬는 자세의 선반에 앉은 팔에서 부른다. 토크를 켜 둔 채 쉬면 끈
+    /// 토크를 끄고 식힌다 (0032의 온도, 2026-12-04): 쉬는 자세로 받침에 앉은 팔에서 부른다. 토크를 켜 둔 채 쉬면 끈
     /// 채 쉬는 것보다 반쯤 늦게 식었다 (42°C에서 1분에 0.3 대 0.5 ~ 0.6°C). 붙잡고 있을 때만 받는다. 끈 동안에도
     /// 서보를 읽어 온도를 본다. [`RunLoop::cool_on`]으로 다시 켠다.
     pub fn cool_off(&mut self) -> Result<(), String> {
@@ -1522,7 +1522,7 @@ impl<B: ServoBus> RunLoop<B> {
     /// 위치(최대 보정 크기 안, 소프트 한계 안)로 두고 보정은 남은 목표와의 차이로 잇는다: 서보에 쓰는 값이 그대로라
     /// 움직이지 않는다 (0009). 보정을 끄면 목표는 남은 목표 그대로다.
     fn hold_present_goals(&mut self) -> Result<(), String> {
-        let states = self.joints.read_all()?;
+        let states = self.joints.read_all_again()?;
         let angle_of = |id: u8, raw_of: fn(&Snapshot) -> i32| -> Result<f64, String> {
             let state = states
                 .iter()
@@ -3436,6 +3436,19 @@ mod tests {
     }
 
     #[test]
+    fn a_garbled_reply_while_taking_hold_is_read_again() {
+        // 2026-12-10과 2027-01-02: 일어날 때 동기 읽기 응답이 한 번 깨져 일어나기가 거절됐다
+        let mut run = two_joints();
+        run.joints.wire().garble_next = 1;
+        run.hold_present_goals().unwrap();
+        // 잇달아 깨지면 정한 횟수만 다시 읽고 알린다
+        run.joints.wire().garble_next = u32::try_from(crate::joints::MAX_FAILURES).unwrap();
+        let message = run.hold_present_goals().unwrap_err();
+        assert!(message.contains("응답이 깨졌다"), "{message}");
+        assert!(run.joints.stopped().is_some());
+    }
+
+    #[test]
     fn a_servo_latched_by_overload_is_released_by_a_person() {
         let mut run = two_joints();
         fake(&mut run, 0).overload();
@@ -4802,7 +4815,7 @@ mod tests {
         let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let correction =
             Correction::load(&data.join("calibration.toml"), &data.join("masses.json")).unwrap();
-        let design = Settings::parse(TEST_J3).unwrap().kinematics.untilted();
+        let design = Settings::parse(TEST_J3).unwrap().kinematics.design();
         run.set_correction(correction, design).unwrap();
     }
 
