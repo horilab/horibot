@@ -243,6 +243,11 @@ def exposure_setting(command: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+Mode = tuple[
+    int, int, int, bool, int
+]  # 폭, 높이, 초당 장, 왼쪽 눈 영상, 시차 옮기기: 바꾸면 카메라를 다시 연다
+
+
 def mode_setting(command: dict[str, Any]) -> tuple[int, int, int, bool]:
     """mode 명령 → (폭, 높이, 초당 장, 왼쪽 눈 영상을 같이 받는지)."""
     try:
@@ -271,7 +276,7 @@ def apply_disparity(device: Any, shift: int) -> int:
     if not advanced.is_enabled():
         if shift == 0:
             return 0
-        raise ValueError("이 카메라에서는 시차를 옮기지 못한다 (고급 모드가 꺼져 있다)")
+        raise RuntimeError("이 카메라에서는 시차를 옮기지 못한다 (고급 모드가 꺼져 있다)")
     table = advanced.get_depth_table()
     if table.disparityShift != shift:
         table.disparityShift = shift
@@ -352,8 +357,8 @@ class D405:
         self.restarted = 0  # 영상이 오지 않아 카메라를 다시 켠 수
         self.exposure: dict[str, Any] = {"auto": True}  # 카메라를 열 때마다 걸 노출
         self.last_exposure: dict[str, Any] | None = None  # 마지막 장의 노출 (메타데이터)
-        self.device: Any = None  # 열린 카메라 (시차 옮기기를 쓸 때)
-        self.disparity_shift = 0  # 지금 걸린 시차 옮기기. 카메라를 열 때마다 0으로 돌린다
+        self.device: Any = None  # 열린 카메라 (다시 켤 때)
+        self.disparity_shift = 0  # 카메라를 열 때 걸 시차 옮기기. 카메라를 끄면 0으로 돌린다
         self.extrinsics: dict[str, Any] | None = None
         self.streaming = False  # 카메라 스레드가 장을 받는 중 (명령을 장 사이에 처리한다)
         self._lock = threading.Lock()
@@ -429,9 +434,13 @@ class D405:
         except ValueError as error:
             return {"ok": False, "error": str(error)}
 
-    def _online(
-        self, command: dict[str, Any], sensor: Any
-    ) -> tuple[dict[str, Any], tuple[int, int, int, bool] | None]:
+    def _mode(self) -> Mode:
+        return self.width, self.height, self.fps, self.infrared, self.disparity_shift
+
+    def _set_mode(self, mode: Mode) -> None:
+        self.width, self.height, self.fps, self.infrared, self.disparity_shift = mode
+
+    def _online(self, command: dict[str, Any], sensor: Any) -> tuple[dict[str, Any], Mode | None]:
         """카메라 스레드에서 명령 하나: (답, 모드를 바꿨으면 앞 모드). 모드를 바꾸면 답은 다시 연 뒤에 한다."""
         try:
             if command["cmd"] == "exposure":
@@ -449,14 +458,15 @@ class D405:
                     setting = exposure_setting(command)
                 apply_exposure(sensor, setting)
                 self.exposure = setting
-            elif command["cmd"] == "mode":
-                previous = (self.width, self.height, self.fps, self.infrared)
-                wanted = mode_setting(command)
+            elif command["cmd"] in ("mode", "disparity"):
+                previous = self._mode()
+                if command["cmd"] == "mode":
+                    wanted = (*mode_setting(command), self.disparity_shift)
+                else:
+                    wanted = (*previous[:4], disparity_setting(command))
                 if wanted != previous:
-                    self.width, self.height, self.fps, self.infrared = wanted
+                    self._set_mode(wanted)
                     return {}, previous
-            elif command["cmd"] == "disparity":
-                self.disparity_shift = apply_disparity(self.device, disparity_setting(command))
             return {"ok": True, **self.state(sensor)}, None
         except Exception as error:
             return {"ok": False, "error": str(error)}, None
@@ -471,6 +481,12 @@ class D405:
         import pyrealsense2 as rs
 
         for attempt in range(1, tries + 1):
+            if self._stop.is_set():
+                raise RuntimeError("카메라를 여는 중에 껐다")
+            # 시차 옮기기는 켜기 전에 쓴다: 컬러와 같이 켜진 뒤에 쓰면 값만 남고 깊이에는 먹지 않는다 (0039). 0이어도
+            # 쓴다: 카메라 안에 남는 값이라 앞선 프로그램이 되돌리지 못하고 끝났을 수 있다
+            for device in rs.context().query_devices():
+                apply_disparity(device, self.disparity_shift)
             config = rs.config()
             config.enable_stream(rs.stream.depth, self.width, self.height, rs.format.z16, self.fps)
             config.enable_stream(rs.stream.color, self.width, self.height, rs.format.yuyv, self.fps)
@@ -484,8 +500,6 @@ class D405:
             self.device = profile.get_device()
             sensor = self.device.first_depth_sensor()
             apply_exposure(sensor, self.exposure)
-            # 시차 옮기기는 카메라 안에 남는다: 앞선 프로그램이 되돌리지 못하고 끝났어도 여기서 0으로 돌린다
-            self.disparity_shift = apply_disparity(self.device, 0)
             ok, _ = pipe.try_wait_for_frames(FIRST_FRAME_MS)
             if ok:
                 streams = {
@@ -507,12 +521,12 @@ class D405:
                 print(f"D405를 다시 켰다 ({'다시 잡힘' if back else '잡히지 않음'})", flush=True)
         raise RuntimeError(f"D405를 {tries}번 열었지만 영상이 오지 않았다")
 
-    def _close(self, pipe: Any) -> None:
-        """카메라를 끈다. 시차 옮기기는 카메라 안에 남는 값이라 먼저 0으로 돌린다."""
+    def _put_back(self) -> None:
+        """카메라를 끈 뒤 시차 옮기기를 0으로 돌린다 (카메라 안에 남는 값이다)."""
         if self.disparity_shift != 0:
+            self.disparity_shift = 0
             with contextlib.suppress(RuntimeError):  # USB에서 빠졌으면 쓰지 못한다
-                self.disparity_shift = apply_disparity(self.device, 0)
-        pipe.stop()
+                apply_disparity(self.device, 0)
 
     def _run(self, sink: Sink) -> None:
         import pyrealsense2 as rs
@@ -533,14 +547,14 @@ class D405:
             return out
 
         # 모드 바꾸기의 답: (답 큐, 시작한 때, 앞 모드). 새 모드의 첫 장에서 답한다
-        pending: tuple[queue.Queue[dict[str, Any]], float, tuple[int, int, int, bool]] | None = None
+        pending: tuple[queue.Queue[dict[str, Any]], float, Mode] | None = None
         while not self._stop.is_set():
             try:
                 pipe, sensor, scale, lens, extrinsics = self._open(1 if pending else OPEN_TRIES)
             except RuntimeError as error:
                 if pending is not None:
                     reply, _, previous = pending
-                    self.width, self.height, self.fps, self.infrared = previous
+                    self._set_mode(previous)
                     reply.put(
                         {"ok": False, "error": f"그 모드로 열지 못해 앞 모드로 돌아갔다: {error}"}
                     )
@@ -593,7 +607,8 @@ class D405:
                             pending = (reply, now, previous)
                             reopen = True
             finally:
-                self._close(pipe)
+                pipe.stop()
+        self._put_back()
         with self._lock:
             self.streaming = False
             while True:
