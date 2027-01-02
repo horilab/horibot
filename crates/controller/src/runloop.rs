@@ -4802,7 +4802,7 @@ mod tests {
         let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let correction =
             Correction::load(&data.join("calibration.toml"), &data.join("masses.json")).unwrap();
-        let design = Settings::parse(TEST_J3).unwrap().kinematics.untilted();
+        let design = Settings::parse(TEST_J3).unwrap().kinematics.design();
         run.set_correction(correction, design).unwrap();
     }
 

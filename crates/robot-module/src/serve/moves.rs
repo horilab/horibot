@@ -528,7 +528,7 @@ fn bands(model: &RobotFile, q: &[f64; 6], payload: Option<(f64, Vec3)>) -> Vec<T
         mass: mass_g * 1e-3,
         center: center_mm.map(|v| v * 1e-3),
     });
-    precise::bands(&masses, &kinematics.untilted(), q, payload)
+    precise::bands(&masses, &kinematics.design(), q, payload)
         .iter()
         .map(|band| TorqueBand {
             joint: band.joint,

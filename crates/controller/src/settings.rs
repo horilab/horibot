@@ -689,11 +689,14 @@ impl Settings {
         self
     }
 
-    /// 관절 각 보정을 단다 (0049의 5, 0044의 4): 축 기울기는 기구학에 달고, 서보 각으로 적은 자세는 실제 관절 각으로
-    /// 바꿔 넣는다. 다시 불러도 파일의 서보 각에서 다시 셈한다.
+    /// 관절 각 보정을 단다 (0049의 5, 0044의 4): 축 기울기와 원점 비낌은 기구학에 달고, 서보 각으로 적은 자세는 실제
+    /// 관절 각으로 바꿔 넣는다. 다시 불러도 파일의 서보 각에서 다시 셈한다.
     pub fn calibrate(mut self, correction: Correction) -> Result<Self, String> {
-        self.kinematics = self.kinematics.with_tilts(correction.tilts())?;
-        let design = self.kinematics.untilted();
+        self.kinematics = self
+            .kinematics
+            .with_tilts(correction.tilts())?
+            .with_shifts(correction.shifts())?;
+        let design = self.kinematics.design();
         for (name, servo) in &self.servo_poses {
             self.poses
                 .insert(name.clone(), correction.actual(&design, servo, None));
@@ -728,9 +731,9 @@ impl Settings {
         Ok((settings, installation))
     }
 
-    /// 버팀 토크를 셈할 설계 기구학 (관절 각 보정, 축 기울기 없이).
+    /// 버팀 토크를 셈할 설계 기구학 (관절 각 보정, 축 기울기와 원점 비낌 없이).
     pub fn design(&self) -> Kinematics {
-        self.kinematics.untilted()
+        self.kinematics.design()
     }
 
     /// 실제 관절 각 [rad]에서 서보가 읽을 각 (관절 각 보정을 뺀다. 보정이 없으면 그대로). 시뮬레이션 서버는 서보를

@@ -60,6 +60,8 @@ fn correction_file(correction: &Correction) -> Option<CorrectionFile> {
                 }
             })
         }),
+        waves_rad: correction.waves().clone(),
+        sides_rad_per_nm: correction.sides(),
     })
 }
 

@@ -515,7 +515,7 @@ fn main() -> Result<(), String> {
     let robot = RobotFile::load(&options.model)?;
     let own = robot.model(&options.collision, Fingers::Swept)?;
     let kin = robot.kinematics()?;
-    let nominal = kin.untilted();
+    let nominal = kin.design();
     let limits = robot.limits_rad.map(|[lower, upper]| (lower, upper));
     let scene = Scene::load(&options.scene)?;
     let text = fs::read_to_string(&options.motions)
@@ -885,41 +885,40 @@ struct TaggedPose {
     q_deg: [f64; 6],
 }
 
-/// 옛 셈의 로봇 모델: 얼린 뒤에 더한 칸(관절마다 이동 한계)을 빼고, 쉬는 자세의 받침 칸은 옛 꼴([앉는 묶음,
-/// 받침])로 돌려 읽는다 (부딪힘 판정과 상관없다).
-fn old_robot_file(path: &std::path::Path) -> Result<old::RobotFile, String> {
-    let text =
-        fs::read_to_string(path).map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
-    let mut value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+/// 옛 셈의 로봇 모델: 얼린 뒤에 더한 칸(관절마다 이동 한계, 원점의 비낌, 관절 각 보정의 새 몫)을 빼고, 쉬는 자세의 받침
+/// 칸은 옛 꼴([앉는 묶음, 받침])로 돌려 읽는다 (부딪힘 판정과 상관없다). 비낌이 없는 모델을 준다.
+fn old_robot_file(robot: &RobotFile) -> Result<old::RobotFile, String> {
+    let mut value = serde_json::to_value(robot).map_err(|e| e.to_string())?;
     if let Some(object) = value.as_object_mut() {
-        object.remove("motion");
+        for added in ["motion", "shifts_m", "correction"] {
+            object.remove(added);
+        }
     }
     if let Some(contact) = value["rest_contact"].as_object_mut()
         && let Some(on) = contact.remove("on")
         && let Some(groups) = contact["groups"].as_array_mut()
     {
         if groups.len() != 1 {
-            return Err(format!(
-                "{}: 옛 셈은 한 묶음이 다른 묶음에 앉는 쉬는 자세만 안다",
-                path.display()
-            ));
+            return Err("옛 셈은 한 묶음이 다른 묶음에 앉는 쉬는 자세만 안다".to_owned());
         }
         groups.push(on);
     }
-    old::RobotFile::from_value(value).map_err(|e| format!("{}: {e}", path.display()))
+    old::RobotFile::from_value(value)
 }
 
 /// 옛 셈과 견준다: 동작마다 길 검사(polyline), 같은 걸음의 자세 하나씩(clearance), 흐름 목표 사이의 길(path).
 /// 자세 파일(`--poses`)이 있으면 자세마다 로봇 자신의 두 질문(nearest, first_within)과 이웃한 자세 사이의 관절
 /// 이동(check_move). 하나라도 다르면 오류로 끝난다.
 fn compare(options: &Options, file: &MotionFile) -> Result<(), String> {
-    let robot = RobotFile::load(&options.model)?;
+    let mut robot = RobotFile::load(&options.model)?;
+    // 관절 원점의 비낌은 얼린 뒤에 더했다: 둘 다 비낌 없이 견준다 (원점의 값만 다르고 판정의 셈은 같다)
+    robot.shifts_m = [[0.0; 3]; 6];
+    robot.kinematics_hash = robot.kinematics()?.fingerprint();
     let own = robot.model(&options.collision, Fingers::Swept)?;
-    let robot_old = old_robot_file(&options.model)?;
+    let robot_old = old_robot_file(&robot)?;
     let own_old = robot_old.model(&options.collision, old::Fingers::Swept)?;
     let kin = robot.kinematics()?;
-    let nominal = kin.untilted();
+    let nominal = kin.design();
     let limits = robot.limits_rad.map(|[lower, upper]| (lower, upper));
     let scene = Scene::load(&options.scene)?;
     let scene_old = old::Scene::load(&options.scene)?;
@@ -1768,7 +1767,7 @@ fn search(
     file: &MotionFile,
 ) -> Result<(), String> {
     use horibot_robot_module::path::EXTRA_MARGIN_MM;
-    let nominal = kin.untilted();
+    let nominal = kin.design();
     let planning = own.with_margin(own.margin() + EXTRA_MARGIN_MM);
     let mut grips: Vec<(f64, Model)> = Vec::new();
     // (물음, 그 동작)

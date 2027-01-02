@@ -20,8 +20,12 @@ use crate::{CollisionSettings, Fingers, Model, RestContact, Robot, SafetyPlane};
 pub struct RobotFile {
     /// 기구학의 지문 (API 인사의 `kinematics_hash`와 같다)
     pub kinematics_hash: String,
-    /// 관절마다 부모 좌표계에서 본 원점 [m] (영점 자세에서 모든 링크 좌표계가 베이스와 같은 방향)
+    /// 관절마다 부모 좌표계에서 본 설계 원점 [m] (영점 자세에서 모든 링크 좌표계가 베이스와 같은 방향)
     pub origins_m: [[f64; 3]; 6],
+    /// 관절마다 원점이 설계에서 비낀 만큼 [m]: 부모 좌표계에서 본 옮김 (보정 결과, 0049의 5). 실제 원점은 둘의 합이다.
+    /// 없으면 0이다
+    #[serde(default)]
+    pub shifts_m: [[f64; 3]; 6],
     /// 관절 축 (부모 좌표계)
     pub axes: [[f64; 3]; 6],
     /// 관절마다 축의 작은 기울기: 부모 좌표계에서 본 회전 벡터 [rad] (보정 결과, 0049의 5). 원점으로 옮긴 뒤 이만큼
@@ -65,8 +69,9 @@ pub struct MotionFile {
     pub jerk_rad_s3: [f64; 6],
 }
 
-/// 관절 각 보정: 실제 각 = 읽은 각 + 표(버팀 토크) + 한결같은 몫. 버팀 토크는 이 무게 모형이 축 기울기 없는
-/// 기구학으로 읽은 각에서 낸다 (컨트롤러의 `correction`, 카메라 캘리브레이션 모듈의 `correction`과 같은 셈).
+/// 관절 각 보정: 실제 각 = 읽은 각 + 표(버팀 토크) + 한결같은 몫 + 주기(읽은 각) + 옆 무게의 몫. 버팀 토크와 옆 무게는 이
+/// 무게 모형이 설계 기구학(축 기울기와 원점 비낌 없이)으로 읽은 각에서 낸다 (컨트롤러의 `correction`, 카메라
+/// 캘리브레이션 모듈의 `correction`과 같은 셈).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrectionFile {
@@ -80,6 +85,12 @@ pub struct CorrectionFile {
     pub offsets_rad: [f64; 6],
     /// 관절마다 버팀 토크 [N·m] → 더할 각 [rad]의 마디 (마디 사이는 곧게, 끝 밖은 끝 값). 표가 없는 관절은 없다
     pub tables: [Option<TableFile>; 6],
+    /// 관절마다 읽은 각 q를 따라 되풀이되는 몫 [rad]: [s1, c1, s2, c2, …] → Σ(s_n·sin nq + c_n·cos nq)
+    #[serde(default)]
+    pub waves_rad: [Vec<f64>; 6],
+    /// 관절마다 옆 무게의 몫 [rad/(N·m)]: 버티는 모멘트(앞 링크에서 본 x, y, z)와의 내적을 더한다. 관절 축 성분은 0이다
+    #[serde(default)]
+    pub sides_rad_per_nm: [[f64; 3]; 6],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,7 +146,8 @@ impl RobotFile {
     ) -> Self {
         Self {
             kinematics_hash: kinematics.fingerprint(),
-            origins_m: *kinematics.origins(),
+            origins_m: *kinematics.design_origins(),
+            shifts_m: kinematics.shifts(),
             axes: kinematics.axes(),
             tilts_rad: kinematics.tilts(),
             flange_rotation: kinematics.flange_rotation(),
@@ -207,7 +219,8 @@ impl RobotFile {
             self.flange_position_m,
         )?
         .with_tool(self.tool_m)
-        .with_tilts(self.tilts_rad)
+        .with_tilts(self.tilts_rad)?
+        .with_shifts(self.shifts_m)
     }
 
     pub fn collision(&self) -> CollisionSettings {

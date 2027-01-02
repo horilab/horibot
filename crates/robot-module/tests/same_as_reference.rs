@@ -67,9 +67,16 @@ fn models() -> Models {
     let contact = file.rest_contact.as_mut().unwrap();
     contact.groups = vec!["아래팔".to_owned()];
     contact.on = Some("선반".to_owned());
+    // 관절 원점의 비낌은 얼린 뒤에 더했다: 둘 다 비낌 없이 견준다 (원점의 값만 다르고 판정의 셈은 같다)
+    file.shifts_m = [[0.0; 3]; 6];
+    file.kinematics_hash = file.kinematics().unwrap().fingerprint();
     let mut value = serde_json::to_value(&file).unwrap();
-    // 얼린 뒤에 더한 칸(관절마다 이동 한계)은 옛 모형이 모른다 (부딪힘 판정과 상관없다)
-    value.as_object_mut().unwrap().remove("motion");
+    // 얼린 뒤에 더한 칸(관절마다 이동 한계, 원점의 비낌, 관절 각 보정의 새 몫)은 옛 모형이 모른다 (부딪힘 판정과
+    // 상관없다)
+    let fields = value.as_object_mut().unwrap();
+    for added in ["motion", "shifts_m", "correction"] {
+        fields.remove(added);
+    }
     // 쉬는 자세의 받침 칸도 얼린 뒤에 더했다: 옛 꼴은 [앉는 묶음, 받침]이다
     let contact = value["rest_contact"].as_object_mut().unwrap();
     let on = contact.remove("on").unwrap();
