@@ -70,6 +70,9 @@ pub const OFF_READ_PERIOD: f64 = 0.1;
 pub const OFF_RETRY: f64 = 1.0;
 /// 일어나기와 쉬러 가기의 빠르기 (실행 루프의 한계에 곱한다. 쉬는 자세로 가는 순서 파일과 같다)
 const WAKE_SPEED: f64 = 0.5;
+/// 앉는 마지막 길(쉬는 자세 위에서 쉬는 자세로)의 빠르기 (실행 루프의 한계에 곱한다). 책상에 눕는 자세면 손목이
+/// 책상에 닿는 길이라 천천히 간다: J2가 3°/s면 손목이 11 mm/s쯤으로 내려간다
+const SEAT_SPEED: f64 = 0.1;
 /// 줄에 세우는 명령의 상한 (계획을 기다리는 것과 도는 것을 넣는다)
 pub const QUEUE_LIMIT: usize = 32;
 /// 그리퍼가 목표 폭에 닿거나 막히기를 기다리는 시간 [s]
@@ -472,12 +475,27 @@ enum RestStep {
     Routing(u64),
     /// 그리퍼를 닫는다 (다음에 갈 길을 쥐고 있다)
     Closing {
-        legs: VecDeque<Trajectory>,
+        way: SeatWay,
         since: f64,
     },
-    Moving(VecDeque<Trajectory>),
+    Moving(SeatWay),
     /// 쉬는 자세에 닿았다: 자리를 잡기를 기다려 앉았는지 본다
-    Seating(f64),
+    Seating {
+        since: f64,
+        back: Option<Trajectory>,
+    },
+    /// 앉지 못했다 (까닭): 쉬는 자세 위로 되돌아 오른다. `back`은 아직 넣지 않은 길이다
+    Backing {
+        back: Option<Trajectory>,
+        why: String,
+    },
+}
+
+/// 앉으러 가는 길.
+struct SeatWay {
+    legs: VecDeque<Trajectory>,
+    /// 앉지 못했을 때 쉬는 자세 위로 되돌아 오를 길. 같이 셈해 둔다: 무엇을 누른 채 길 찾기를 기다리지 않는다
+    back: Option<Trajectory>,
 }
 
 /// 게임패드 입력의 지난 상태.
@@ -651,7 +669,8 @@ pub fn wake_routes(q: &[f64; 6], above: &[f64; 6], home: &[f64; 6]) -> Vec<Vec<L
 /// 준비 자세를 먼저 거친다: 준비 자세를 거쳐, J2만 세운 뒤 준비 자세를 거쳐 (0050의 10). 컨트롤러는 책상 위 물체를
 /// 모르므로, 물체 둘레에서 움직인 뒤에도 물체에서 떨어지는지 셈해 둔 길로 간다. 쉬는 자세 위로 곧게 가는 길은
 /// 후보에 넣지 않는다 (그 길은 물체를 셈하지 않았다). 팔이 쉬는 자세 위와 쉬는 자세 사이의 곧은 길 위에 있으면
-/// (로봇 모듈이 쉬는 자세 위까지 데려왔을 때, 쉬러 가다 선 뒤) 준비 자세가 있어도 곧게 간다.
+/// (로봇 모듈이 쉬는 자세 위까지 데려왔을 때, 쉬러 가다 선 뒤) 준비 자세가 있어도 곧게 간다. 쉬는 자세 위에서 앉는
+/// 마지막 길은 천천히 간다 ([`SEAT_SPEED`]).
 pub fn rest_routes(
     q: &[f64; 6],
     rest: &[f64; 6],
@@ -663,22 +682,31 @@ pub fn rest_routes(
         goal: Goal::Joints(goal),
         share: Share::uniform(WAKE_SPEED),
     };
+    let seat = || seat_leg(rest);
     let mut lift = *q;
     lift[1] = above[1];
     if !ready {
         return vec![
-            vec![leg(*above), leg(*rest)],
-            vec![leg(*home), leg(*above), leg(*rest)],
-            vec![leg(lift), leg(*home), leg(*above), leg(*rest)],
+            vec![leg(*above), seat()],
+            vec![leg(*home), leg(*above), seat()],
+            vec![leg(lift), leg(*home), leg(*above), seat()],
         ];
     }
     if on_rest_line(q, rest, above) {
-        return vec![vec![leg(*above), leg(*rest)]];
+        return vec![vec![leg(*above), seat()]];
     }
     vec![
-        vec![leg(*home), leg(*above), leg(*rest)],
-        vec![leg(lift), leg(*home), leg(*above), leg(*rest)],
+        vec![leg(*home), leg(*above), seat()],
+        vec![leg(lift), leg(*home), leg(*above), seat()],
     ]
+}
+
+/// 쉬는 자세 위에서 앉는 마지막 길.
+fn seat_leg(rest: &[f64; 6]) -> Leg {
+    Leg::Joint {
+        goal: Goal::Joints(*rest),
+        share: Share::uniform(SEAT_SPEED),
+    }
 }
 
 /// 쉬는 자세 위와 쉬는 자세 사이의 곧은 길(관절 공간)에서 관절마다 이만큼 [rad] 안이면 그 길 위로 본다. 쉬러 가기의
@@ -4408,12 +4436,12 @@ impl<B: ServoBus> Arm<B> {
                 "로봇 모듈의 쉬러 가기는 쉬는 자세 위에서 받는다 (장면을 피하는 길로 쉬는 자세 위까지 먼저 간다)",
             ));
         }
-        let routes = if module {
-            let leg = |goal: [f64; 6]| Leg::Joint {
-                goal: Goal::Joints(goal),
-                share: Share::uniform(WAKE_SPEED),
-            };
-            vec![vec![leg(self.above), leg(self.rest)]]
+        let up = Leg::Joint {
+            goal: Goal::Joints(self.above),
+            share: Share::uniform(WAKE_SPEED),
+        };
+        let mut routes = if module {
+            vec![vec![up.clone(), seat_leg(&self.rest)]]
         } else {
             rest_routes(
                 &start,
@@ -4423,6 +4451,10 @@ impl<B: ServoBus> Arm<B> {
                 self.installation.ready.is_some(),
             )
         };
+        // 앉지 못했을 때 되돌아 오를 길 ([`SeatWay::back`])
+        for route in &mut routes {
+            route.push(up.clone());
+        }
         self.next_job += 1;
         let id = self.next_job;
         let job = Job {
@@ -4531,18 +4563,20 @@ impl<B: ServoBus> Arm<B> {
                         planned.route + 1,
                         planned.nearest
                     ));
-                    let legs: VecDeque<Trajectory> = planned.legs.into();
+                    let mut legs: VecDeque<Trajectory> = planned.legs.into();
+                    let back = legs.pop_back();
+                    let way = SeatWay { legs, back };
                     let step = match &mut self.power {
                         Power::On(run) if run.gripper().is_some() => {
                             // 쉬러 가며 닫는 그리퍼는 뜨거워도 세우지 않는다 (0032의 온도, [`Arm::heat_pass`])
                             let _ = run.grip(0.0);
                             self.grip_target = 0.0;
                             RestStep::Closing {
-                                legs,
+                                way,
                                 since: self.now,
                             }
                         }
-                        _ => RestStep::Moving(legs),
+                        _ => RestStep::Moving(way),
                     };
                     self.procedure = Some(Procedure::Rest {
                         by,
@@ -4689,8 +4723,8 @@ impl<B: ServoBus> Arm<B> {
             } => {
                 let next = match step {
                     RestStep::Routing(id) => Some(RestStep::Routing(id)),
-                    RestStep::Closing { legs, since } => match run.gripper() {
-                        Some((_, Grip::Reached(_))) | None => Some(RestStep::Moving(legs)),
+                    RestStep::Closing { way, since } => match run.gripper() {
+                        Some((_, Grip::Reached(_))) | None => Some(RestStep::Moving(way)),
                         Some((width, Grip::Grasped(_))) => {
                             self.abort_rest(
                                 ReasonKind::HoldingObject,
@@ -4704,16 +4738,16 @@ impl<B: ServoBus> Arm<B> {
                             self.abort_rest(ReasonKind::Other, "그리퍼가 닫히지 않았다".to_owned());
                             None
                         }
-                        _ => Some(RestStep::Closing { legs, since }),
+                        _ => Some(RestStep::Closing { way, since }),
                     },
-                    RestStep::Moving(mut legs) => {
-                        let go = legs.is_empty() || !(waiting || paused);
+                    RestStep::Moving(mut way) => {
+                        let go = way.legs.is_empty() || !(waiting || paused);
                         if run.mode() == &LoopMode::Holding && go {
-                            match legs.pop_front() {
+                            match way.legs.pop_front() {
                                 // 쉬러 가는 길은 뜨거워도 간다: 서서 버티면 식지 않는다 (0032의 온도,
                                 // [`Arm::heat_pass`])
                                 Some(next) => match run.submit(next) {
-                                    Ok(()) => Some(RestStep::Moving(legs)),
+                                    Ok(()) => Some(RestStep::Moving(way)),
                                     Err(why) => {
                                         self.abort_rest(
                                             ReasonKind::Other,
@@ -4722,21 +4756,41 @@ impl<B: ServoBus> Arm<B> {
                                         None
                                     }
                                 },
-                                None => Some(RestStep::Seating(self.now)),
+                                None => Some(RestStep::Seating {
+                                    since: self.now,
+                                    back: way.back,
+                                }),
                             }
                         } else {
-                            Some(RestStep::Moving(legs))
+                            Some(RestStep::Moving(way))
                         }
                     }
-                    RestStep::Seating(since) => {
+                    RestStep::Seating { since, back } => {
                         if self.now - since < SEAT_SETTLE {
-                            Some(RestStep::Seating(since))
+                            Some(RestStep::Seating { since, back })
                         } else {
                             self.clear_reason(&[
                                 ReasonKind::EnableReleased,
                                 ReasonKind::EnableLost,
                             ]);
-                            self.seat(by.clone(), shutdown);
+                            match self.seated() {
+                                Ok(()) => {
+                                    self.seat(shutdown);
+                                    None
+                                }
+                                Err(why) => Some(RestStep::Backing { back, why }),
+                            }
+                        }
+                    }
+                    RestStep::Backing { back, why } => {
+                        if run.mode() != &LoopMode::Holding
+                            || (back.is_some() && (waiting || paused))
+                        {
+                            Some(RestStep::Backing { back, why })
+                        } else if back.is_some_and(|back| run.submit(back).is_ok()) {
+                            Some(RestStep::Backing { back: None, why })
+                        } else {
+                            self.abort_rest(ReasonKind::Other, why);
                             None
                         }
                     }
@@ -4755,22 +4809,26 @@ impl<B: ServoBus> Arm<B> {
         }
     }
 
-    /// 쉬는 자세에 닿았다: 앉았으면(J2, J3이 앉는 폭 안) 토크를 끄고 꺼짐이 된다.
-    fn seat(&mut self, _by: Client, shutdown: bool) {
+    /// 쉬는 자세에 앉았나: J2, J3이 앉는 폭 안이다. 아니면 까닭을 낸다 (무엇에 막혀 덜 내려갔을 때다).
+    fn seated(&self) -> Result<(), String> {
         let within = self.settings.seat_within();
         let q = self.view().q;
         let off = [1, 2].map(|k| (q[k] - self.rest[k]).abs());
-        if off.iter().any(|d| !(d.is_finite() && *d <= within)) {
-            self.abort_rest(ReasonKind::Other, format!(
-                "쉬는 자세에 앉지 않았다: J2 {:.1}°, J3 {:.1}°가 쉬는 자세에서 {:.1}°, {:.1}° 떨어졌다 (앉는 폭 {:.1}°)",
-                q[1].to_degrees(),
-                q[2].to_degrees(),
-                off[0].to_degrees(),
-                off[1].to_degrees(),
-                within.to_degrees()
-            ));
-            return;
+        if off.iter().all(|d| d.is_finite() && *d <= within) {
+            return Ok(());
         }
+        Err(format!(
+            "쉬는 자세에 앉지 않았다: J2 {:.1}°, J3 {:.1}°가 쉬는 자세에서 {:.1}°, {:.1}° 떨어졌다 (앉는 폭 {:.1}°). 내려갈 자리에 무엇이 있으면 치운다",
+            q[1].to_degrees(),
+            q[2].to_degrees(),
+            off[0].to_degrees(),
+            off[1].to_degrees(),
+            within.to_degrees()
+        ))
+    }
+
+    /// 쉬는 자세에 앉았다 ([`Arm::seated`]): 토크를 끄고 꺼짐이 된다.
+    fn seat(&mut self, shutdown: bool) {
         let Power::On(mut run) = std::mem::replace(&mut self.power, Power::Taken) else {
             return;
         };
@@ -6515,6 +6573,68 @@ mod tests {
         let q = rig.arm.view().q;
         assert!((q[1].to_degrees() - REST[1]).abs() < 0.2, "{q:?}");
         assert!(!rig.shutdown);
+    }
+
+    /// 앉는 마지막 길은 천천히 간다: 책상에 눕는 자세면 손목이 책상에 닿는 길이다.
+    #[test]
+    fn the_last_way_to_the_seat_is_slow() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(&who, 3, ToController::Rest);
+        rig.tick_with(None);
+        let (mut before, mut fastest) = (rig.targets_deg()[1], 0.0f64);
+        for _ in 0..4000 {
+            if rig.arm.phase() == Phase::Off {
+                break;
+            }
+            rig.tick_with(None);
+            let now = rig.targets_deg()[1];
+            if before > ABOVE[1] + 0.01 {
+                fastest = fastest.max((now - before) / DT);
+            }
+            before = now;
+        }
+        assert_eq!(rig.arm.phase(), Phase::Off);
+        let limit = settings().run_loop.max_speed.to_degrees() * SEAT_SPEED;
+        assert!(
+            fastest > limit * 0.9 && fastest < limit * 1.01,
+            "{fastest} {limit}"
+        );
+    }
+
+    /// 내려가다 무엇에 막혀 앉지 못하면(책상에 블록이나 손이 있을 때) 누른 채 있지 않고 쉬는 자세 위로 되돌아 올라
+    /// 까닭을 알리고 버틴다. 토크는 끄지 않는다.
+    #[test]
+    fn an_arm_that_cannot_seat_goes_back_above_the_rest_and_holds() {
+        let mut rig = rig();
+        let who = tool();
+        rig.wake(&who);
+        rig.send(&who, 3, ToController::Rest);
+        rig.tick_with(None);
+        assert_eq!(rig.code(1, 3), ReplyCode::Ok);
+        // 무엇을 눌러 J2가 앉는 폭(2°)보다 많이(3°) 덜 내려간다
+        rig.until(4000, "막힐 자리", |rig| {
+            rig.targets_deg()[1] > REST[1] - 3.0
+        });
+        rig.fake(2).sag = raw(3.0) - raw(0.0);
+        rig.until(1000, "끝까지 내려가기", |rig| {
+            rig.targets_deg()[1] > REST[1] - 0.001
+        });
+        rig.until(1000, "되돌아 오르기", |rig| {
+            rig.targets_deg()[1] < REST[1] - 0.1
+        });
+        assert_eq!(rig.arm.phase(), Phase::Resting);
+        rig.fake(2).sag = 0;
+        rig.until(2000, "위에 서기", |rig| rig.arm.phase() == Phase::Ready);
+        assert_eq!(rig.targets_deg(), ABOVE);
+        assert!(rig.torque(2));
+        let reason = rig.arm.view().reason.expect("까닭을 알린다");
+        assert!(reason.detail.contains("앉지 않았다"), "{reason:?}");
+        // 치운 뒤 다시 보내면 앉는다
+        rig.send(&who, 4, ToController::Rest);
+        rig.until(4000, "쉬러 가기", |rig| rig.arm.phase() == Phase::Off);
+        assert!(!rig.torque(2));
     }
 
     /// 서보가 쉬는 기준에 닿아 서면(과열 정지) 사람 쪽은 확인 없이 쉬러 보낼 수 있다: 짐이 큰 자세에서 서서 버티면

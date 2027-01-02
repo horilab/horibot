@@ -13,8 +13,9 @@
 //!   링크 사이는 그 관절 각 하나에만 달려서 관절 범위로 지킨다 (설계 시험이 범위 안에서 떨어져 있는지 본다).
 //! - 링크 2 이상의 부품과 안전 평면 (로봇 설정의 책상, 벽). 링크 1은 J1 둘레로만 돌아서 평면까지의 거리가 J1 각
 //!   하나에만 달린다. 설계 시험이 본다.
-//! - 받침에 앉는 짝(로봇 설정의 rest_contact)은 두 링크 사이 관절이 쉬는 자세와 쉬는 자세 위를 잇는 곧은 길 위에
-//!   있을 때만 보지 않는다 (앉고 떠나는 길, 0037). 그 밖에서는 다른 짝처럼 본다.
+//! - 받침에 앉는 짝(로봇 설정의 rest_contact. 받침은 선반 같은 부품이거나 책상 같은 안전 평면이다)은 두 링크 사이
+//!   관절이 쉬는 자세와 쉬는 자세 위를 잇는 곧은 길 위에 있을 때만 보지 않는다 (앉고 떠나는 길, 0037). 그 밖에서는
+//!   다른 짝처럼 본다.
 //!
 //! 도구: 로봇 설정에 그리퍼가 있으면 그리퍼 부품을 넣는다. 손가락처럼 열림 폭을 따라 움직이는 부품은 읽을 때
 //! 고른다 ([`Fingers`]): 실행 명령은 닫은 자리부터 다 연 자리까지 쓸고 간 모양(두 자리 꼭짓점의 볼록 껍질)으로 둔다.
@@ -113,12 +114,17 @@ pub struct SafetyPlane {
     pub offset_mm: f64,
 }
 
-/// 쉬는 자세의 닿음: 두 묶음(형상 자료의 group)의 짝은, 두 링크 사이의 관절이 쉬는 자세(이름 붙은 자세 rest)와
-/// `to`(쉬는 자세 위)를 잇는 곧은 길에서 `within` 안일 때만 보지 않는다. 앉고 떠나는 길에서만 닿음을 허락한다:
-/// 쉬는 자세 둘레 몇 도를 통째로 봐주면, 쉬는 자세에서 곧게 다른 데로 가며 받침을 긁는 길도 지나간다 (0041).
+/// 쉬는 자세의 닿음: 앉는 묶음(`groups`, 형상 자료의 group)과 받침(`on`)의 짝은, 두 링크 사이의 관절이 쉬는 자세(이름
+/// 붙은 자세 rest)와 `to`(쉬는 자세 위)를 잇는 곧은 길에서 `within` 안일 때만 보지 않는다. 앉고 떠나는 길에서만 닿음을
+/// 허락한다: 쉬는 자세 둘레 몇 도를 통째로 봐주면, 쉬는 자세에서 곧게 다른 데로 가며 받침을 긁는 길도 지나간다 (0041).
+/// 받침이 안전 평면이면 베이스(링크 0)의 것으로 본다: J1부터 그 부품까지의 관절이 모두 길 위에 있어야 하므로, 정한
+/// 자리가 아닌 데서 책상으로 내려가는 길은 막힌다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestContact {
-    pub groups: [String; 2],
+    /// 앉는 묶음 (형상 자료의 group): 선반이면 아래팔, 책상이면 손목
+    pub groups: Vec<String>,
+    /// 받침: 형상 자료의 묶음(선반)이나 안전 평면의 이름(책상)
+    pub on: String,
     /// 쉬는 자세 위의 이름 붙은 자세
     pub to: String,
     /// [rad]
@@ -290,7 +296,18 @@ struct Rest {
     from: [f64; 6],
     to: [f64; 6],
     within: f64,
-    groups: [String; 2],
+    /// 앉는 묶음
+    groups: Vec<String>,
+    on: Support,
+}
+
+/// 쉬는 자세의 받침.
+#[derive(Clone)]
+enum Support {
+    /// 형상 자료의 묶음
+    Group(String),
+    /// 안전 평면 (번호)
+    Plane(usize),
 }
 
 impl Rest {
@@ -610,18 +627,29 @@ impl Model {
             .collect();
         let rest = match (&settings.rest_contact, rest) {
             (Some(contact), Some((from, to))) => {
-                for group in &contact.groups {
-                    if !parts.iter().any(|part| &part.group == group) {
+                let known = |group: &String| parts.iter().any(|part| &part.group == group);
+                if let Some(group) = contact.groups.iter().find(|group| !known(group)) {
+                    return Err(format!(
+                        "collision.rest_contact: 형상 자료에 묶음 {group}이 없다"
+                    ));
+                }
+                let plane = settings.planes.iter().position(|p| p.name == contact.on);
+                let on = match plane {
+                    Some(plane) => Support::Plane(plane),
+                    None if known(&contact.on) => Support::Group(contact.on.clone()),
+                    None => {
                         return Err(format!(
-                            "collision.rest_contact: 형상 자료에 묶음 {group}이 없다"
+                            "collision.rest_contact: 받침 {}은 안전 평면도 형상 자료의 묶음도 아니다",
+                            contact.on
                         ));
                     }
-                }
+                };
                 Some(Rest {
                     from: *from,
                     to: *to,
                     within: contact.within,
                     groups: contact.groups.clone(),
+                    on,
                 })
             }
             (Some(_), None) => {
@@ -827,7 +855,7 @@ impl Model {
             if plane {
                 for &i in &self.by_link[a] {
                     let g = box_above(&placed.boxes[i], &self.planes[b]).max(0.0);
-                    if g < best.0 {
+                    if g < best.0 && !self.allowed_plane(i, b, placed) {
                         best = (g, Some(Contact::Plane(i, b)));
                     }
                 }
@@ -859,6 +887,9 @@ impl Model {
                 self.part_distance(i, j, placed, window)
             }
             Contact::Plane(i, k) => {
+                if self.allowed_plane(i, k, placed) {
+                    return None;
+                }
                 let distance = self.plane_distance(i, &self.planes[k], placed);
                 (distance < window).then_some(distance.max(0.0))
             }
@@ -1016,11 +1047,25 @@ impl Model {
         let Some(rest) = &self.rest else {
             return false;
         };
+        let Support::Group(on) = &rest.on else {
+            return false;
+        };
         let (pa, pb) = (&self.parts[a], &self.parts[b]);
-        let groups = (pa.group == rest.groups[0] && pb.group == rest.groups[1])
-            || (pa.group == rest.groups[1] && pb.group == rest.groups[0]);
+        let sits =
+            |seat: &Part, support: &Part| support.group == *on && rest.groups.contains(&seat.group);
         let (lo, hi) = (pa.link.min(pb.link), pa.link.max(pb.link));
-        groups && rest.on_path(&placed.q, lo, hi)
+        (sits(pa, pb) || sits(pb, pa)) && rest.on_path(&placed.q, lo, hi)
+    }
+
+    /// 받침이 이 안전 평면이고 부품이 앉는 묶음이며, 베이스에서 그 부품까지의 관절이 앉고 떠나는 길 위에 있다.
+    fn allowed_plane(&self, part: usize, plane: usize, placed: &Placed) -> bool {
+        let Some(rest) = &self.rest else {
+            return false;
+        };
+        let part = &self.parts[part];
+        matches!(rest.on, Support::Plane(on) if on == plane)
+            && rest.groups.contains(&part.group)
+            && rest.on_path(&placed.q, 0, part.link)
     }
 
     /// 두 부품 사이의 거리 [mm]가 창보다 작으면 그 거리. 볼록 조각 짝마다 묻는다: 조각의 상자 틈이 지금까지 찾은
@@ -1143,7 +1188,9 @@ impl Model {
                     continue;
                 }
                 for &i in &self.by_link[link] {
-                    if box_above(&placed.boxes[i], plane) >= window {
+                    if box_above(&placed.boxes[i], plane) >= window
+                        || self.allowed_plane(i, k, placed)
+                    {
                         continue;
                     }
                     let distance = self.plane_distance(i, plane, placed);
@@ -1607,7 +1654,8 @@ mod tests {
         let fore = || cube("아래팔/아래팔", "아래팔", 3, [0.0, 0.0, 0.0], 10.0);
         let mut s = settings(vec![]);
         s.rest_contact = Some(RestContact {
-            groups: ["아래팔".to_owned(), "선반".to_owned()],
+            groups: vec!["아래팔".to_owned()],
+            on: "선반".to_owned(),
             to: "rest_above".to_owned(),
             within: 2f64.to_radians(),
         });
@@ -1651,6 +1699,70 @@ mod tests {
         let mut turned = rest;
         turned[0] += 90f64.to_radians();
         assert!(model.first_within(&turned, 3.0).is_none());
+    }
+
+    /// 책상에 눕는 쉬는 자세: 안전 평면의 닿음도 앉는 묶음만, 앉고 떠나는 길에서만 보지 않는다.
+    #[test]
+    fn a_seat_on_a_plane_is_ignored_only_for_its_groups_on_the_path_off_the_table() {
+        // 아래팔을 곧게 내린 자세(J2 + J3 = 180°)에서 J4 원점의 높이는 160 + 220 cos J2 - 180 mm다. 손목 상자(반폭 20)의
+        // 밑이 책상에 닿는 J2를 쉬는 자세로, 거기서 15° 세운 것을 그 위로 둔다. 손 상자는 손목 밑보다 2 mm 높다
+        let wrist = || cube("손목 1/몸통", "손목 1", 4, [0.0, 0.0, 0.0], 20.0);
+        let hand = || cube("그리퍼/몸통", "그리퍼", 4, [0.0, 60.0, 0.0], 18.0);
+        let pose = |j2: f64| [0.3, j2, PI - j2, 0.0, 0.0, 0.0];
+        let down = (40.0f64 / 220.0).acos();
+        let (rest, above) = (pose(down), pose(down - 15f64.to_radians()));
+        let mut s = settings(vec![desk()]);
+        s.rest_contact = Some(RestContact {
+            groups: vec!["손목 1".to_owned()],
+            on: "책상".to_owned(),
+            to: "rest_above".to_owned(),
+            within: 2f64.to_radians(),
+        });
+        let build = |specs| Model::new(&arm(), specs, &s, Some((&rest, &above))).expect("모델");
+        let model = build(vec![wrist()]);
+        let strict = model.without_rest_contact();
+        assert_eq!(model.first_within(&rest, 3.0), None, "눕는 자세는 봐준다");
+        assert_eq!(model.nearest(&rest, WINDOW_MM).contact, None);
+        assert!(
+            strict.first_within(&rest, 3.0).is_some(),
+            "봐주지 않는 모형은 본다"
+        );
+        // 떠나고 눕는 길, 책상에 막혀 조금 덜 간 자리(폭 2° 안)
+        assert!(model.check_move(&above, &rest).is_ok());
+        assert!(strict.check_move(&above, &rest).is_err());
+        let mut short = rest;
+        short[1] -= 1.5f64.to_radians();
+        assert_eq!(model.first_within(&short, 3.0), None);
+        // 길에서 벗어나면 다시 본다: 아래팔을 기울이거나, 손목을 꺾거나, 정한 자리가 아닌 쪽(J1)에서 내려가면 막힌다
+        for (joint, off) in [(2, 5.0), (3, 3.0), (0, 10.0)] {
+            let mut away = rest;
+            away[joint] += f64::to_radians(off);
+            assert!(
+                model.first_within(&away, 3.0).is_some(),
+                "J{} {off}°",
+                joint + 1
+            );
+        }
+        let mut aside = rest;
+        aside[0] += 30f64.to_radians();
+        assert!(
+            model.check_move(&rest, &aside).is_err(),
+            "누운 채 옆으로 끌지 않는다"
+        );
+        // 앉는 묶음이 아닌 것(손)은 눕는 자세에서도 본다
+        let both = build(vec![wrist(), hand()]);
+        let n = both.first_within(&rest, 3.0).expect("손은 본다");
+        assert_eq!(n.contact, Some(Contact::Plane(1, 0)));
+        assert_eq!(
+            both.nearest(&rest, WINDOW_MM).contact,
+            Some(Contact::Plane(1, 0))
+        );
+        assert!(both.check_move(&above, &rest).is_err());
+        // 이름이 묶음도 안전 평면도 아니면 만들지 않는다
+        let mut wrong = s.clone();
+        wrong.rest_contact.as_mut().unwrap().on = "바닥".to_owned();
+        let why = Model::new(&arm(), vec![wrist()], &wrong, Some((&rest, &above))).err();
+        assert!(why.expect("막는다").contains("바닥"));
     }
 
     #[test]

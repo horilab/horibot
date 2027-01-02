@@ -1071,7 +1071,10 @@ struct CollisionFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RestContactFile {
-    groups: [String; 2],
+    /// 앉는 묶음 (형상 자료의 group)
+    groups: Vec<String>,
+    /// 받침: 형상 자료의 묶음이나 안전 평면의 이름
+    on: String,
     to: String,
     within_deg: f64,
 }
@@ -1101,8 +1104,12 @@ impl CollisionFile {
                     ));
                 }
             }
+            if rest.groups.is_empty() {
+                problems.push("collision.rest_contact.groups가 비었다".to_owned());
+            }
             RestContact {
                 groups: rest.groups.clone(),
+                on: rest.on.clone(),
                 to: rest.to.clone(),
                 within: rest.within_deg.to_radians(),
             }
