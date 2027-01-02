@@ -1155,7 +1155,7 @@ fn reason_name(kind: ReasonKind) -> &'static str {
         ReasonKind::EnableLost => "허용 신호 끊김",
         ReasonKind::Blocked => "길이 막힘",
         ReasonKind::JogStopped => "조그가 섬",
-        ReasonKind::Seated => "선반에 앉음",
+        ReasonKind::Seated => "쉬는 자리에 앉음",
         ReasonKind::HoldingObject => "물건을 쥠",
         ReasonKind::ProtectiveStop => "보호 정지",
         ReasonKind::Overheat => "과열",

@@ -710,7 +710,7 @@ def script_text() -> str:
         "# (uv run python -m horibot_camera_calibration.watch <D405 기록 폴더>).",
         "# D405 화면 보기(tools/d405_view.py, 1280×720 5장)가 내내 저장하고, 풀이(horibot_camera_calibration.wrist)가",
         f"# '{PHOTO.strip()}' 주석을 단 버티기 단계 동안의 사진을 고른다 (실행 기록에 이 파일이 그대로 남는다).",
-        "# 사람은 시작과, 끝에 아래팔이 선반에 앉았을 때만 누른다. 움직이거나 버티는 동안 B(Enter)를 누르면 그 자리에",
+        "# 사람은 시작과, 끝에 팔이 쉬는 자리에 앉았을 때만 누른다. 움직이거나 버티는 동안 B(Enter)를 누르면 그 자리에",
         "# 서고 순서를 끝낸다.",
         "# 길은 로봇 모듈의 길 찾기가 보드를 "
         f"{MARGIN:g} mm 넘게, 손가락은 어느 폭이든 비켜 찾았다 (paths.json, {found['scene']}).",
@@ -771,7 +771,7 @@ def script_text() -> str:
     # 끝에만 누른다 (사용자, 2026-12-02). 따로 순서를 만들 때 자세와 길을 같이 정한다
     lines.append("")
     go(FIRST_PATH, back=True)
-    step('pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"')
+    step('pause = "팔이 쉬는 자리에 앉았으면 (다음에 토크를 끈다)"')
     step("release = true")
     return "\n".join(lines) + "\n"
 

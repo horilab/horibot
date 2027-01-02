@@ -41,7 +41,9 @@ fn data() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
-/// 같은 로봇 모델 파일로 만든 새 모형과 옛 모형 (손가락은 쓸고 간 모양, 컨트롤러와 같다).
+/// 같은 로봇 모델 파일로 만든 새 모형과 옛 모형 (손가락은 쓸고 간 모양, 컨트롤러와 같다). 옛 셈은 한 묶음이 다른 묶음에
+/// 앉는 것만 안다: 로봇 설정의 쉬는 자세는 손목이 책상(안전 평면)에 눕는 것이라, 둘 다 아래팔이 선반에 앉는 자세로 바꿔
+/// 견준다.
 struct Models {
     file: new::RobotFile,
     new: new::Model,
@@ -54,7 +56,17 @@ fn models() -> Models {
         &data().join("installation.toml"),
     )
     .unwrap();
-    let file = robot_file(&settings).unwrap();
+    let mut file = robot_file(&settings).unwrap();
+    for (name, deg) in [
+        ("rest", [-55.0, 52.0, 154.0, 329.0, 17.5, 0.0_f64]),
+        ("rest_above", [-55.0, 42.0, 154.0, 329.0, 0.0, 0.0]),
+    ] {
+        file.poses_rad
+            .insert(name.to_owned(), deg.map(f64::to_radians));
+    }
+    let contact = file.rest_contact.as_mut().unwrap();
+    contact.groups = vec!["아래팔".to_owned()];
+    contact.on = Some("선반".to_owned());
     let mut value = serde_json::to_value(&file).unwrap();
     // 얼린 뒤에 더한 칸(관절마다 이동 한계)은 옛 모형이 모른다 (부딪힘 판정과 상관없다)
     value.as_object_mut().unwrap().remove("motion");

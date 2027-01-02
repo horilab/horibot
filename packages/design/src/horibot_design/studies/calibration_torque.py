@@ -558,7 +558,7 @@ def script_text() -> str:
         f"# 사진 버티기는 {cal.HOLD_S:g}초다 (첫 자리는 {cal.FIRST_HOLD_S:g}초). 그리퍼는 켜지 않는다 (손가락은 닫힌 채다).",
         "# D405 화면 보기(tools/d405_view.py, 1280×720 5장)가 내내 저장하고, 풀이(horibot_camera_calibration.wrist)가",
         f"# '{cal.PHOTO.strip()}' 주석을 단 버티기 단계 동안의 사진을 고른다 (실행 기록에 이 파일이 그대로 남는다).",
-        "# 사람은 시작과, 끝에 아래팔이 선반에 앉았을 때만 누른다.",
+        "# 사람은 시작과, 끝에 팔이 쉬는 자리에 앉았을 때만 누른다.",
         f"# 길은 로봇 모듈의 길 찾기가 보드를 {cal.MARGIN:g} mm 넘게, 손가락은 어느 폭이든 비켜 찾은 곧은 길이다 "
         f"(torque-paths.json, {found['scene']}). 링크 원점과 카메라는 벽에서 {WALL_CLEAR_MM:g} mm, 책상에서 {DESK_CLEAR_MM:g} mm 넘게 떨어진다.",
         "# 쉬는 자세에서는 J2만 세워 떠나고 앉는다 (0037).",
@@ -626,7 +626,7 @@ def script_text() -> str:
         photo(cal.HOLD_S, f"홈 {segment} 뒤")
     lines.append("")
     go(FIRST_PATH, back=True)
-    step('pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"')
+    step('pause = "팔이 쉬는 자리에 앉았으면 (다음에 토크를 끈다)"')
     step("release = true")
     return "\n".join(lines) + "\n"
 

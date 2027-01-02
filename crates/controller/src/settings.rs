@@ -74,7 +74,7 @@ pub struct Settings {
     /// 이름으로 부른다 (0034). 실제 관절 각이다: 서보 각으로 적은 자세([`Settings::servo_poses`])는 관절 각 보정을
     /// 달 때 바꿔 넣는다 ([`Settings::calibrate`])
     pub poses: BTreeMap<String, [f64; 6]>,
-    /// 서보 각으로 적은 자세: 이름 → 파일에 적은 서보 각 [rad] (0049의 5). 실물에서 맞춘 자세(선반에 앉는 쉬는 자세와
+    /// 서보 각으로 적은 자세: 이름 → 파일에 적은 서보 각 [rad] (0049의 5). 실물에서 맞춘 자세(받침에 앉는 쉬는 자세와
     /// 그 위)라, 관절 각 보정을 켜거나 바꿔도 서보가 전과 같은 각으로 간다
     pub servo_poses: BTreeMap<String, [f64; 6]>,
     /// 관절 각 보정 (0049의 5). 로봇 설정만으로는 없다 ([`Settings::calibrate`])

@@ -46,16 +46,47 @@ fn named_poses_are_clear() {
     }
 }
 
+/// 쉬는 자세 (0037): 서보 각으로 적은 쉬는 자세를 관절 각 보정으로 바꾼 자리에서, 손목의 두 몸통이 책상보다 3 ~ 8 mm
+/// 깊다 (높이의 오차만큼 덜 내려가도 손목이 떠 있지 않게). 그리퍼, D405, 위팔은 책상에서 25 mm 넘게 떨어져 있고, 쉬는
+/// 자세 위에서는 손목이 책상에서 40 mm 넘게 떠 있다.
 #[test]
-fn the_shelf_is_left_by_lifting_first() {
+fn the_wrist_lies_on_the_table_at_rest() {
+    let (settings, model) = load();
+    let strict = model.without_rest_contact();
+    let (rest, above) = (pose(&settings, "rest"), pose(&settings, "rest_above"));
+    let touch = |q: &[f64; 6]| {
+        let n = strict.nearest(q, 60.0);
+        (n.distance, strict.describe(&n))
+    };
+    // J2를 조금씩 세우며 손목이 책상에서 뜨는 자리를 찾는다 (J2 1°에 손목 2가 2.5 mm쯤 오른다)
+    let lift = |deg: f64| {
+        let mut q = rest;
+        q[1] -= deg.to_radians();
+        q
+    };
+    let free = (0..60)
+        .map(|k| f64::from(k) * 0.1)
+        .find(|&deg| touch(&lift(deg)).0 > 0.0)
+        .expect("6° 안에 뜬다");
+    println!("J2를 {free:.1}° 세우면 뜬다: {}", touch(&lift(free)).1);
+    assert!((1.2..=2.8).contains(&free), "{free}");
+    let (_, what) = touch(&lift(free));
+    assert!(what.contains("손목") && what.contains("책상"), "{what}");
+    let (height, what) = touch(&above);
+    println!("쉬는 자세 위: {what}");
+    assert!(height > 8.0, "{what}");
+}
+
+#[test]
+fn the_table_is_left_by_lifting_first() {
     let (settings, model) = load();
     let rest = pose(&settings, "rest");
     let above = pose(&settings, "rest_above");
     let home = pose(&settings, "home");
-    // 쉬는 자세에서 홈으로 곧게 가면 아래팔이 선반을 파고든다 (설계 형상으로도 겹친다, 2026-11-27)
+    // 쉬는 자세에서 홈으로 곧게 가면 손목이 돌며 책상을 누른다
     let blocked = model.check_move(&rest, &home).expect_err("곧게는 막힌다");
     let text = model.describe(&blocked.nearest);
-    assert!(text.contains("선반") && text.contains("아래팔"), "{text}");
+    assert!(text.contains("책상") && text.contains("손목"), "{text}");
     assert!(blocked.fraction < 0.2, "{blocked:?}");
     // 쉬는 자세 위를 거치면 지난다 (앉을 때는 거꾸로)
     for (a, b) in [(rest, above), (above, home), (home, above), (above, rest)] {
@@ -89,19 +120,19 @@ move = "rest"
         .check_collisions(&model, &rest)
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(summary.contains("움직이기 4개"), "{summary}");
-    // 쉬는 자세에서 위팔을 더 숙이면 아래팔이 선반을 누른다: 첫 단계에서 막힌다
+    // 쉬는 자세에서 위팔을 더 숙이면 손목이 책상을 누른다: 첫 단계에서 막힌다
     let text = r#"
 name = "누르기"
 joints = ["j1", "j2"]
 [[steps]]
-move = { j2 = 60.0 }
+move = { j2 = 85.0 }
 "#;
     let script = Script::parse(text, &settings).unwrap_or_else(|e| panic!("{e}"));
     let error = script
         .check_collisions(&model, &rest)
-        .expect_err("선반을 누른다");
+        .expect_err("책상을 누른다");
     assert!(
-        error.contains("1번째 단계") && error.contains("선반"),
+        error.contains("1번째 단계") && error.contains("책상"),
         "{error}"
     );
 }

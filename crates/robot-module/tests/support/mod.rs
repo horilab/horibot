@@ -134,13 +134,13 @@ impl Rig {
     fn start_controller_on(&mut self, listener: TcpListener) {
         let (server, sim_address) = common::start_server();
         self.server = Some(server);
-        let (mut settings, installation) = Settings::load_installed(
+        let (settings, installation) = Settings::load_installed(
             &data().join("robot.toml"),
             &data().join("installation.toml"),
         )
         .unwrap();
-        // 시뮬레이션에는 정지 마찰이 없다 (serve --sim과 같다)
-        settings.run_loop.sag_breakaway = 0.0;
+        // 실물 서보에 맞춘 출발 밀어 주기와 목표 앞당김을 끈다 (serve --sim과 같다)
+        let (settings, _) = settings.simulated();
         // 서버는 서보를 흉내 내므로 관절 각 보정을 뺀 서보 각으로 쉬는 자세에서 시작한다
         let rest = settings
             .servo_angles(settings.pose("rest").unwrap())

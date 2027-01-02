@@ -58,16 +58,18 @@ fn deg(q: [f64; 6]) -> [f64; 6] {
     q.map(f64::to_radians)
 }
 
-/// 선반에 앉은 채 J1과 손목이 돌아간 자리 (2026-11-28 실물에서 읽은 각, from-shelf-to-rest.toml). 읽은 J4는 15.9°로
-/// 소프트 한계(20° ~ 340°) 밖의 멈춤에 기대 있었고, 토크를 켜면 서보가 한계까지 스스로 간다 (0024): 길은 그 자리에서
-/// 고른다
-const TURNED_ON_SHELF: [f64; 6] = [-12.7, 50.8, 153.7, 20.0, 16.4, 92.4];
+/// 힘이 풀려 책상에 누운 팔을 손으로 옆으로 밀고(J1) 그리퍼를 돌려 둔(J6) 자리
+fn pushed_on_table(rest: [f64; 6]) -> [f64; 6] {
+    let mut q = rest;
+    q[0] = (-12.7f64).to_radians();
+    q[5] = 92.4f64.to_radians();
+    q
+}
 /// 홈 자세에서 손목을 더 돌린 자리 (떨림·처짐 재기, to-rest-via-home.toml)
 const WRIST_TURNED: [f64; 6] = [0.0, 15.0, 110.0, 165.0, 110.0, 0.0];
 
-/// 쉬러 가는 길: 홈 자세에서는 곧게, 손목을 더 돌린 자리에서는 홈 자세를 거쳐, 선반에서 돌아간 자리에서는 J2만 세워
-/// 뜬 뒤 간다. 일어나는 길: 쉬는 자세에서는 쉬는 자세 위를 거쳐, 선반에서 돌아간 자리에서는 J2만 세워 뜬 뒤 간다
-/// (곧게 가면 아래팔이 선반을 긁거나 손목을 돌리다 위팔을 스친다).
+/// 쉬러 가는 길: 홈 자세에서도, 손목을 더 돌린 자리에서도, 누운 채 옆으로 밀린 자리에서도 쉬는 자세 위로 곧게 간다.
+/// 일어나는 길: 쉬는 자세에서도 옆으로 밀린 자리에서도 쉬는 자세 위를 거쳐 간다 (곧게 가면 손목이 돌며 책상을 누른다).
 #[test]
 fn the_wake_and_rest_routes_fit_each_pose() {
     let settings = settings();
@@ -99,21 +101,13 @@ fn the_wake_and_rest_routes_fit_each_pose() {
     let to_rest = |start: [f64; 6]| chosen(start, rest_routes(&start, &rest, &above, &home, false));
     let to_home = |start: [f64; 6]| chosen(start, wake_routes(&start, &above, &home));
     assert_eq!(to_rest(home), 0, "홈 자세에서는 쉬는 자세 위로 곧게");
-    assert_eq!(
-        to_rest(deg(WRIST_TURNED)),
-        1,
-        "손목을 더 돌렸으면 홈 자세를 거쳐"
-    );
-    assert_eq!(
-        to_rest(deg(TURNED_ON_SHELF)),
-        2,
-        "선반에서 돌아갔으면 J2만 세워 뜬 뒤"
-    );
+    assert_eq!(to_rest(deg(WRIST_TURNED)), 0, "손목을 더 돌린 자리에서도");
+    assert_eq!(to_rest(pushed_on_table(rest)), 0, "옆으로 밀린 자리에서도");
     assert_eq!(to_home(rest), 1, "쉬는 자세에서는 쉬는 자세 위를 거쳐");
     assert_eq!(
-        to_home(deg(TURNED_ON_SHELF)),
-        2,
-        "선반에서 돌아갔으면 J2만 세워 뜬 뒤"
+        to_home(pushed_on_table(rest)),
+        1,
+        "옆으로 밀린 자리에서도 쉬는 자세 위를 거쳐"
     );
 }
 
@@ -198,9 +192,7 @@ fn blended_waypoints_pass_without_stopping_on_the_real_model() {
 
 /// 젠가 날의 준비 자세 (0050의 10): 설계 코드에서 고른 자세가 레포의 부딪힘 형상으로도 길을 낸다. 쉬러 갈 때는
 /// 준비 자세를 거치고(대기 자세에서도), 쉬는 자세 위와 쉬러 가다 선 자리에서는 곧게 간다. 일어날 때는 쉬는 자세 위를
-/// 거쳐 준비 자세로 간다. 선반에서 손목이 돌아간 자리(J4 20°)에서는 준비 자세(J4 329°)까지 손목을 크게 돌리다
-/// 위팔이 D405 받침에 닿아 길이 막힌다: 홈 자세를 거치면 물체(젠가 탑) 자리로 들어가므로 거치지 않고, 사람이 조그로
-/// 손목을 돌린 뒤 보낸다.
+/// 거쳐 준비 자세로 간다. 누운 채 옆으로 밀린 자리에서는 J2만 세워 뜬 뒤 준비 자세를 거쳐 다시 눕는다.
 #[test]
 fn the_rest_route_goes_through_the_jenga_ready_pose() {
     const READY: [f64; 6] = [-35.0, 20.0, 140.0, 329.0, 0.0, 0.0];
@@ -238,20 +230,15 @@ fn the_rest_route_goes_through_the_jenga_ready_pose() {
     between[1] = (above[1] + rest[1]) / 2.0;
     between[4] = (above[4] + rest[4]) / 2.0;
     assert_eq!(routes(between).len(), 1, "쉬러 가다 선 자리에서도 곧게");
-    let shelf = deg(TURNED_ON_SHELF);
-    assert!(
-        plan(
-            &context,
-            &Job {
-                id: 1,
-                start: shelf,
-                routes: routes(shelf),
-                human: false,
-            },
-        )
-        .is_err(),
-        "선반에서 손목이 돌아간 자리에서는 막힌다 (홈 자세를 거치지 않는다)"
+    let pushed = pushed_on_table(rest);
+    let candidates = routes(pushed);
+    let chosen_route = chosen(pushed, candidates.clone());
+    println!(
+        "옆으로 밀린 자리에서: 길 {} ({}토막)",
+        chosen_route + 1,
+        candidates[chosen_route].len()
     );
+    assert!(candidates[chosen_route].len() >= 3, "준비 자세를 거쳐");
     assert_eq!(
         chosen(rest, wake_routes(&rest, &above, &ready)),
         1,

@@ -899,6 +899,12 @@ fn old_robot_file(path: &std::path::Path) -> Result<old::RobotFile, String> {
         && let Some(on) = contact.remove("on")
         && let Some(groups) = contact["groups"].as_array_mut()
     {
+        if groups.len() != 1 {
+            return Err(format!(
+                "{}: 옛 셈은 한 묶음이 다른 묶음에 앉는 쉬는 자세만 안다",
+                path.display()
+            ));
+        }
         groups.push(on);
     }
     old::RobotFile::from_value(value).map_err(|e| format!("{}: {e}", path.display()))

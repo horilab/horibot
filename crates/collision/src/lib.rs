@@ -306,9 +306,13 @@ struct Rest {
 enum Support {
     /// 형상 자료의 묶음
     Group(String),
-    /// 안전 평면 (번호)
-    Plane(usize),
+    /// 안전 평면 (번호). `first`는 앉고 떠나는 길을 볼 첫 관절이다: 평면이 J1 축에 수직이면 J1이 돌아도 높이가
+    /// 그대로라 J2부터 본다 (힘이 풀린 채 옆으로 밀린 팔도 거기서 떠난다)
+    Plane { plane: usize, first: usize },
 }
+
+/// J1 축과 안전 평면의 법선이 이 각 안이면 수직으로 본다 [°]: 잰 J1 축의 기움(1°쯤)을 받는다
+const UPRIGHT_DEG: f64 = 3.0;
 
 impl Rest {
     /// 관절 lo+1 ~ hi(링크 lo와 hi 사이)만 볼 때 자세가 길에서 within 안인가 (관절마다 가장 큰 차이).
@@ -635,7 +639,17 @@ impl Model {
                 }
                 let plane = settings.planes.iter().position(|p| p.name == contact.on);
                 let on = match plane {
-                    Some(plane) => Support::Plane(plane),
+                    Some(plane) => {
+                        let normal = settings.planes[plane].normal;
+                        let axis = kinematics.axes()[0];
+                        let along: f64 = (0..3).map(|k| normal[k] * axis[k]).sum();
+                        let length = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
+                        let upright = along.abs() >= length * UPRIGHT_DEG.to_radians().cos();
+                        Support::Plane {
+                            plane,
+                            first: usize::from(upright),
+                        }
+                    }
                     None if known(&contact.on) => Support::Group(contact.on.clone()),
                     None => {
                         return Err(format!(
@@ -1057,15 +1071,19 @@ impl Model {
         (sits(pa, pb) || sits(pb, pa)) && rest.on_path(&placed.q, lo, hi)
     }
 
-    /// 받침이 이 안전 평면이고 부품이 앉는 묶음이며, 베이스에서 그 부품까지의 관절이 앉고 떠나는 길 위에 있다.
+    /// 받침이 이 안전 평면이고 부품이 앉는 묶음이며, 베이스에서 그 부품까지 높이를 바꾸는 관절이 앉고 떠나는 길 위에
+    /// 있다.
     fn allowed_plane(&self, part: usize, plane: usize, placed: &Placed) -> bool {
         let Some(rest) = &self.rest else {
             return false;
         };
+        let Support::Plane { plane: on, first } = rest.on else {
+            return false;
+        };
         let part = &self.parts[part];
-        matches!(rest.on, Support::Plane(on) if on == plane)
+        on == plane
             && rest.groups.contains(&part.group)
-            && rest.on_path(&placed.q, 0, part.link)
+            && rest.on_path(&placed.q, first, part.link)
     }
 
     /// 두 부품 사이의 거리 [mm]가 창보다 작으면 그 거리. 볼록 조각 짝마다 묻는다: 조각의 상자 틈이 지금까지 찾은
@@ -1733,8 +1751,8 @@ mod tests {
         let mut short = rest;
         short[1] -= 1.5f64.to_radians();
         assert_eq!(model.first_within(&short, 3.0), None);
-        // 길에서 벗어나면 다시 본다: 아래팔을 기울이거나, 손목을 꺾거나, 정한 자리가 아닌 쪽(J1)에서 내려가면 막힌다
-        for (joint, off) in [(2, 5.0), (3, 3.0), (0, 10.0)] {
+        // 길에서 벗어나면 다시 본다: 아래팔을 기울이거나 손목을 꺾으면 막힌다
+        for (joint, off) in [(2, 5.0), (3, 3.0)] {
             let mut away = rest;
             away[joint] += f64::to_radians(off);
             assert!(
@@ -1743,12 +1761,24 @@ mod tests {
                 joint + 1
             );
         }
+        // 책상은 J1이 돌아도 높이가 그대로다: 힘이 풀린 팔을 옆으로 밀어 두었어도 거기서 떠난다
         let mut aside = rest;
         aside[0] += 30f64.to_radians();
-        assert!(
-            model.check_move(&rest, &aside).is_err(),
-            "누운 채 옆으로 끌지 않는다"
-        );
+        let mut lifted = aside;
+        lifted[1] = above[1];
+        assert_eq!(model.first_within(&aside, 3.0), None);
+        for to in [lifted, above] {
+            assert!(model.check_move(&aside, &to).is_ok());
+            assert!(strict.check_move(&aside, &to).is_err());
+        }
+        // 기운 평면이면 J1이 돌 때 높이가 바뀐다: J1도 길 위에 있어야 한다
+        let mut slope = s.clone();
+        slope.planes[0].normal = [0.0, -0.3, 1.0];
+        let tilted =
+            Model::new(&arm(), vec![wrist()], &slope, Some((&rest, &above))).expect("모델");
+        let strict_tilted = tilted.without_rest_contact();
+        assert!(strict_tilted.first_within(&aside, 3.0).is_some());
+        assert!(tilted.first_within(&aside, 3.0).is_some());
         // 앉는 묶음이 아닌 것(손)은 눕는 자세에서도 본다
         let both = build(vec![wrist(), hand()]);
         let n = both.first_within(&rest, 3.0).expect("손은 본다");

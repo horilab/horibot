@@ -101,6 +101,6 @@ move = "rest_above"
 [[steps]]
 move = "rest"
 [[steps]]
-pause = "아래팔이 선반에 앉았으면 (다음에 토크를 끈다)"
+pause = "팔이 쉬는 자리에 앉았으면 (다음에 토크를 끈다)"
 [[steps]]
 release = true
