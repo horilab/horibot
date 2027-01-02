@@ -43,6 +43,9 @@ class Header:
     # 흐름 사이 외부 값 (공장 값): {"color->depth": {"rotation": 9개(열 차례, librealsense), "translation_m": 3개}, …}
     extrinsics: dict[str, Any] | None = None
     infrared_no: int | None = None  # 왼쪽 눈 영상의 장 번호 (같이 받을 때만)
+    # 이 장을 찍을 때의 시차 옮기기 (control의 disparity). 0이 아니면 먼 것의 깊이를 믿지 않는다. 이 칸을 싣기 전의 파이는
+    # None이다
+    disparity_shift: int | None = None
 
 
 @dataclass(frozen=True)

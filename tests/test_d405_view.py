@@ -79,7 +79,7 @@ def test_lossless_snapshots_keep_color_and_exposure_per_frame(tmp_path: Path) ->
         "white_balance": 4600.0,
     }
     base = _frame(1_764_300_000.4567)
-    header = replace(base.header, fps=5, exposure=exposure, infrared_no=31)
+    header = replace(base.header, fps=5, exposure=exposure, infrared_no=31, disparity_shift=60)
     frame = Frame(header, base.depth, base.color_yuyv, np.full((2, 4, 2), 128, dtype=np.uint8))
     snapshots = d405_view.Snapshots(tmp_path / "view", lossless=True)
     color = d405_view.to_bgr(frame.color_yuyv)
@@ -93,4 +93,5 @@ def test_lossless_snapshots_keep_color_and_exposure_per_frame(tmp_path: Path) ->
         (row,) = list(csv.DictReader(f))
     assert row["mode"] == "4x2@5+ir"
     assert float(row["exposure_us"]) == 8000.0 and row["auto_exposure"] == "False"
+    assert row["disparity_shift"] == "60"  # 가까이 재기로 찍은 장은 먼 것의 깊이를 믿지 않는다
     assert snapshots.modes["4x2@5+ir"]["first_captured"] == header.captured

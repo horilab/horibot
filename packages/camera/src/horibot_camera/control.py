@@ -8,6 +8,9 @@ JSON 명령 하나를 보내고 답 하나를 받는다. 원본 포트처럼 집
 - {"cmd": "exposure", "exposure_us": …, "gain": …, "white_balance": …}: 준 값으로 고정한다 (화이트밸런스는 빼도 된다).
 - {"cmd": "mode", "width": …, "height": …, "fps": …, "infrared": bool}: 그 모드로 카메라를 다시 연다. 켜져 있으면 새
   모드의 첫 장이 온 뒤에 답하고(switch_s), 열지 못하면 앞 모드로 돌아가 오류로 답한다.
+- {"cmd": "disparity", "shift": …}: 두 눈의 시차를 찾는 범위를 이만큼 옮긴다 (0 ~ 127, 0이 처음 값). 옮기면 더 가까운
+  것이 읽히는 대신 먼 것은 읽히지 않거나 가까운 깊이로 잘못 나온다. 카메라가 켜진 동안만 이어지고(다시 열면 0),
+  장마다 그 값이 머리에 실린다.
 고정한 노출과 바꾼 모드는 카메라를 다시 열어도 이어지고, 서비스를 다시 띄우면 서비스의 처음 값으로 돌아간다.
 D405는 센서가 하나라 노출·게인·화이트밸런스가 컬러, 깊이, 왼쪽 눈 영상에 같이 걸린다.
 """
@@ -22,7 +25,7 @@ import zmq
 
 CONTROL_OFFSET = 2  # 조작 통로의 포트 = 원본 포트 + 2 (원본 포트 + 1은 시계 재기)
 TIMEOUT_S = 20.0  # 모드 바꾸기는 카메라를 다시 열고 첫 장을 받기까지 기다린다
-COMMANDS = ("state", "exposure", "mode")
+COMMANDS = ("state", "exposure", "mode", "disparity")
 
 
 def parse_mode(text: str) -> dict[str, Any]:

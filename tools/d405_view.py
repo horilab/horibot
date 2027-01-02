@@ -11,7 +11,7 @@ uv run tools/d405_view.py [--host hori2.local] [--port 5555] [--every 1.0 | --al
   받기까지의 늦음, 빠진 장(파이 → PC, 카메라 → 파이의 뎁스·컬러), 저장한 장 수다. q나 Esc, 창 닫기로 끝내고,
   s는 지금 장을 하나 더 저장한다.
 - 저장: records/camera/<날짜>_<시각>_d405-view-<host>/에 <찍은 때 ms>_color.jpg와 _depth.png(16비트, 한 칸이
-  depth_scale m), frames.csv(장마다 찍은 때, 장 번호, 모드, 노출), meta.json(받은 장, 빠진 장, 시계 오차 한도, 모드마다
+  depth_scale m), frames.csv(장마다 찍은 때, 장 번호, 모드, 노출, 시차 옮기기), meta.json(받은 장, 빠진 장, 시계 오차 한도, 모드마다
   카메라가 낸 렌즈 값과 흐름 사이 외부 값, --note로 준 것).
   - --all은 받은 장을 모두 저장한다 (버티기마다 잇단 장이 필요할 때). --lossless는 컬러를 PNG로 저장한다 (뎁스는
     늘 16비트 PNG). 카메라 파이가 왼쪽 눈 영상(라이브러리 이름 infrared)을 같이 보내면 _infrared.png(또는 .jpg)도
@@ -64,6 +64,7 @@ FRAME_COLUMNS = [
     "auto_exposure",
     "white_balance",
     "infrared",
+    "disparity_shift",
 ]
 
 
@@ -175,6 +176,7 @@ class Snapshots:
                     e.get("auto_exposure"),
                     e.get("white_balance"),
                     infrared_file,
+                    h.disparity_shift,
                 ]
             )
             self._csv.flush()
