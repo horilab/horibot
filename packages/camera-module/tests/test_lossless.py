@@ -28,6 +28,7 @@ D405_COLUMNS = [
     "auto_exposure",
     "white_balance",
     "infrared",
+    "disparity_shift",
 ]
 
 
@@ -49,6 +50,7 @@ def frame(number: int) -> SourceFrame:
         sent=captured + 0.2,
         fps=5,
         infrared_no=number,
+        disparity_shift=60,
     )
     return SourceFrame(
         planes={
@@ -102,6 +104,7 @@ def test_lossless_frames_keep_the_present_format_and_replay_by_tag(tmp_path: Pat
         "0",
         "s1-hold-01",
     )
+    assert first["disparity_shift"] == "60", "가까이 재기로 찍은 장은 먼 것의 깊이를 믿지 않는다"
     depth = cv2.imread(str(folder / first["depth"]), cv2.IMREAD_UNCHANGED)
     assert depth is not None and np.array_equal(depth, frames[0].planes["depth"].array())
     left = cv2.imread(str(folder / first["infrared"]), cv2.IMREAD_COLOR)

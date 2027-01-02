@@ -205,6 +205,7 @@ class FakeSource:
         self.height = height
         self.left = left
         self.settle = settle
+        self.disparity_shift = 0
         self._lock = threading.Lock()
         self._count = 0
         self._next = time.perf_counter()
@@ -268,13 +269,19 @@ class FakeSource:
                         gain=float(command["gain"]),
                         auto_exposure=False,
                     )
+                case "disparity":
+                    self.disparity_shift = int(command["shift"])
                 case "mode":
                     self.width, self.height = int(command["width"]), int(command["height"])
                     self.fps = float(command["fps"])
                     self.left = bool(command.get("infrared"))
                 case other:
                     return {"ok": False, "error": f"모르는 명령이다: {other}"}
-            return {"ok": True, "exposure": dict(self._exposure)}
+            return {
+                "ok": True,
+                "exposure": dict(self._exposure),
+                "disparity_shift": self.disparity_shift,
+            }
 
     def wants(self, tag: str | None, count: int) -> None:
         return None

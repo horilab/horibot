@@ -7,12 +7,13 @@ uv run serve.py [--tls /var/lib/horilab/tls/home.pem] [--port 443] [--camera aut
 - 카메라는 켤 때 고른다(auto): RealSense가 있으면 D405, 없으면 MJPEG를 내는 USB 카메라(UVC, 셀 카메라).
 - 카메라는 보는 쪽(화면, PC의 원본 받기)이 있을 때만 켠다. 원본은 zmq XPUB라 PC가 구독하면 보는 쪽으로 센다.
 - 원본(D405): 포트에 영상(머리 + 뎁스 Z16 + 컬러 YUYV [+ 왼쪽 눈 영상 UYVY], horibot_camera.message), 포트 + 1에 시계
-  재기, 포트 + 2에 조작 통로(노출 고정, 모드 바꾸기, 상태, horibot_camera.control). 받는 쪽은 PC의
+  재기, 포트 + 2에 조작 통로(노출 고정, 모드 바꾸기, 가까이 재기, 상태, horibot_camera.control). 받는 쪽은 PC의
   tools/d405_view.py와 horibot_camera.receiver, 조작은 tools/d405_control.py다. 머리에는 장마다 노출 값과 흐름 사이
   외부 값을 싣는다.
 - 미리보기(D405): 컬러 YUYV를 Y, U, V 평면으로 나눠 simplejpeg로 누른다. 보낼 장만 누른다.
 - 미리보기(UVC): 카메라가 낸 640×480 MJPEG를 다시 누르지 않고 보낸다 (장마다 16 kB쯤, hori3 2026-12-01).
-- D405는 장이 STALL_S 동안 오지 않으면 카메라를 다시 연다 (꽂고 처음 켤 때 영상이 오지 않을 때가 있다, 0031).
+- D405는 장이 STALL_S 동안 오지 않으면 카메라를 다시 연다 (꽂고 처음 켤 때 영상이 오지 않을 때가 있다, 0031). 다시
+  열어도 오지 않으면 카메라를 소프트웨어로 다시 켠다 (restart_device, 0039).
 - 10분마다 보는 쪽, 낸 장, 빠진 장, 온도를 한 줄 쓴다 (journalctl -u horilab-camera).
 """
 
@@ -43,11 +44,15 @@ RAW_QUEUE = 5
 FIRST_FRAME_MS = 5000  # 카메라를 연 뒤 첫 장을 기다리는 시간
 STALL_S = 5.0  # 이만큼 장이 오지 않으면 카메라를 다시 연다
 OPEN_TRIES = 4
+RESTART_AFTER = 2  # 이만큼 열어도 장이 오지 않으면 카메라를 다시 켠다
+RESTART_GONE_S = 3.0  # 다시 켠 카메라가 목록에서 빠졌다 돌아오기 시작할 때까지 두는 시간
+RESTART_S = 25.0  # 다시 켠 카메라가 다시 잡히기를 기다리는 한도
 RETRY_S = 10.0  # 카메라를 열지 못했을 때 다시 해 보기까지
 REPORT_S = 600.0
 COMMAND_WAIT_S = (
     15.0  # 조작 통로가 카메라 스레드의 답을 기다리는 시간 (모드 바꾸기는 다시 열어 첫 장까지)
 )
+MAX_SHIFT = 127  # 시차 옮기기의 가장 큰 값 (깊이 계산이 찾는 시차가 128칸이다)
 # 장의 노출 메타데이터 (pyrealsense2 frame_metadata_value) → 머리의 이름. 깊이 장에서 먼저 읽는다: 노출 옵션과 같은
 # 단위(µs)다. 화이트밸런스는 컬러 장에만 있다
 EXPOSURE_META = (
@@ -238,6 +243,11 @@ def exposure_setting(command: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+Mode = tuple[
+    int, int, int, bool, int
+]  # 폭, 높이, 초당 장, 왼쪽 눈 영상, 시차 옮기기: 바꾸면 카메라를 다시 연다
+
+
 def mode_setting(command: dict[str, Any]) -> tuple[int, int, int, bool]:
     """mode 명령 → (폭, 높이, 초당 장, 왼쪽 눈 영상을 같이 받는지)."""
     try:
@@ -245,6 +255,50 @@ def mode_setting(command: dict[str, Any]) -> tuple[int, int, int, bool]:
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("mode 명령에는 width, height, fps를 준다") from error
     return width, height, fps, bool(command.get("infrared", False))
+
+
+def disparity_setting(command: dict[str, Any]) -> int:
+    """disparity 명령 → 시차 옮기기 [칸] (0이 처음 값)."""
+    try:
+        shift = int(command["shift"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("disparity 명령에는 shift를 준다 (0이면 처음 값)") from error
+    if not 0 <= shift <= MAX_SHIFT:
+        raise ValueError(f"shift는 0 ~ {MAX_SHIFT}이다: {shift}")
+    return shift
+
+
+def apply_disparity(device: Any, shift: int) -> int:
+    """카메라의 깊이 표에 시차 옮기기를 쓰고, 표에서 다시 읽은 값을 낸다. 같은 값이면 쓰지 않는다."""
+    import pyrealsense2 as rs
+
+    advanced = rs.rs400_advanced_mode(device)
+    if not advanced.is_enabled():
+        if shift == 0:
+            return 0
+        raise RuntimeError("이 카메라에서는 시차를 옮기지 못한다 (고급 모드가 꺼져 있다)")
+    table = advanced.get_depth_table()
+    if table.disparityShift != shift:
+        table.disparityShift = shift
+        advanced.set_depth_table(table)
+    return int(advanced.get_depth_table().disparityShift)
+
+
+def restart_device(device: Any) -> bool:
+    """카메라를 소프트웨어로 다시 켠다 (선을 뺐다 꽂는 것과 같다). 다시 잡히면 True.
+
+    카메라가 물음에는 답하면서 영상만 내지 않은 일이 있었다 (2027-01-02). 다시 열기와 서비스 다시 띄우기로는 살아나지
+    않았고 이것으로 살아났다."""
+    import pyrealsense2 as rs
+
+    device.hardware_reset()
+    end = time.monotonic() + RESTART_S
+    time.sleep(RESTART_GONE_S)
+    while time.monotonic() < end:
+        if len(rs.context().query_devices()) > 0:
+            return True
+        time.sleep(0.5)
+    return False
 
 
 def apply_exposure(sensor: Any, setting: dict[str, Any]) -> None:
@@ -300,8 +354,11 @@ class D405:
         self.seq = 0  # 원본을 보낸 번호 (서비스가 켜질 때 0부터. 카메라를 다시 켜도 이어 센다)
         self.gaps = {"depth": 0, "color": 0, "depth_repeats": 0}
         self.reopened = 0
+        self.restarted = 0  # 영상이 오지 않아 카메라를 다시 켠 수
         self.exposure: dict[str, Any] = {"auto": True}  # 카메라를 열 때마다 걸 노출
         self.last_exposure: dict[str, Any] | None = None  # 마지막 장의 노출 (메타데이터)
+        self.device: Any = None  # 열린 카메라 (다시 켤 때)
+        self.disparity_shift = 0  # 카메라를 열 때 걸 시차 옮기기. 카메라를 끄면 0으로 돌린다
         self.extrinsics: dict[str, Any] | None = None
         self.streaming = False  # 카메라 스레드가 장을 받는 중 (명령을 장 사이에 처리한다)
         self._lock = threading.Lock()
@@ -350,6 +407,8 @@ class D405:
             },
             "exposure_setting": self.exposure,
             "last_exposure": self.last_exposure,
+            "disparity_shift": self.disparity_shift,
+            "restarted": self.restarted,
             "extrinsics": self.extrinsics,
         }
         if sensor is not None:
@@ -367,13 +426,21 @@ class D405:
                 self.exposure = exposure_setting(command)
             elif command["cmd"] == "mode":
                 self.width, self.height, self.fps, self.infrared = mode_setting(command)
+            elif command["cmd"] == "disparity" and disparity_setting(command) != 0:
+                raise ValueError(
+                    "시차 옮기기는 카메라가 켜진 동안만 이어진다: 영상을 받는 쪽이 붙은 뒤에 건다"
+                )
             return {"ok": True, **self.state()}
         except ValueError as error:
             return {"ok": False, "error": str(error)}
 
-    def _online(
-        self, command: dict[str, Any], sensor: Any
-    ) -> tuple[dict[str, Any], tuple[int, int, int, bool] | None]:
+    def _mode(self) -> Mode:
+        return self.width, self.height, self.fps, self.infrared, self.disparity_shift
+
+    def _set_mode(self, mode: Mode) -> None:
+        self.width, self.height, self.fps, self.infrared, self.disparity_shift = mode
+
+    def _online(self, command: dict[str, Any], sensor: Any) -> tuple[dict[str, Any], Mode | None]:
         """카메라 스레드에서 명령 하나: (답, 모드를 바꿨으면 앞 모드). 모드를 바꾸면 답은 다시 연 뒤에 한다."""
         try:
             if command["cmd"] == "exposure":
@@ -391,11 +458,14 @@ class D405:
                     setting = exposure_setting(command)
                 apply_exposure(sensor, setting)
                 self.exposure = setting
-            elif command["cmd"] == "mode":
-                previous = (self.width, self.height, self.fps, self.infrared)
-                wanted = mode_setting(command)
+            elif command["cmd"] in ("mode", "disparity"):
+                previous = self._mode()
+                if command["cmd"] == "mode":
+                    wanted = (*mode_setting(command), self.disparity_shift)
+                else:
+                    wanted = (*previous[:4], disparity_setting(command))
                 if wanted != previous:
-                    self.width, self.height, self.fps, self.infrared = wanted
+                    self._set_mode(wanted)
                     return {}, previous
             return {"ok": True, **self.state(sensor)}, None
         except Exception as error:
@@ -407,10 +477,16 @@ class D405:
         self, tries: int = OPEN_TRIES
     ) -> tuple[Any, Any, float, dict[str, Any], dict[str, Any]]:
         """카메라를 연다. 모드를 바꿀 때는 한 번만 열어 본다 (USB 2 대역이 모자란 모드는 장이 오지 않는다: 바로 앞
-        모드로 돌아간다)."""
+        모드로 돌아간다). 그 밖에는 RESTART_AFTER번 열어도 장이 오지 않으면 카메라를 다시 켠다."""
         import pyrealsense2 as rs
 
         for attempt in range(1, tries + 1):
+            if self._stop.is_set():
+                raise RuntimeError("카메라를 여는 중에 껐다")
+            # 시차 옮기기는 켜기 전에 쓴다: 컬러와 같이 켜진 뒤에 쓰면 값만 남고 깊이에는 먹지 않는다 (0039). 0이어도
+            # 쓴다: 카메라 안에 남는 값이라 앞선 프로그램이 되돌리지 못하고 끝났을 수 있다
+            for device in rs.context().query_devices():
+                apply_disparity(device, self.disparity_shift)
             config = rs.config()
             config.enable_stream(rs.stream.depth, self.width, self.height, rs.format.z16, self.fps)
             config.enable_stream(rs.stream.color, self.width, self.height, rs.format.yuyv, self.fps)
@@ -421,7 +497,8 @@ class D405:
                 )
             pipe = rs.pipeline()
             profile = pipe.start(config)  # 없는 모드면 여기서 RuntimeError
-            sensor = profile.get_device().first_depth_sensor()
+            self.device = profile.get_device()
+            sensor = self.device.first_depth_sensor()
             apply_exposure(sensor, self.exposure)
             ok, _ = pipe.try_wait_for_frames(FIRST_FRAME_MS)
             if ok:
@@ -438,7 +515,18 @@ class D405:
                 f"D405를 열었지만 {FIRST_FRAME_MS} ms 안에 장이 오지 않았다 ({attempt}번째)",
                 flush=True,
             )
+            if attempt == RESTART_AFTER < tries:
+                self.restarted += 1
+                back = restart_device(self.device)
+                print(f"D405를 다시 켰다 ({'다시 잡힘' if back else '잡히지 않음'})", flush=True)
         raise RuntimeError(f"D405를 {tries}번 열었지만 영상이 오지 않았다")
+
+    def _put_back(self) -> None:
+        """카메라를 끈 뒤 시차 옮기기를 0으로 돌린다 (카메라 안에 남는 값이다)."""
+        if self.disparity_shift != 0:
+            self.disparity_shift = 0
+            with contextlib.suppress(RuntimeError):  # USB에서 빠졌으면 쓰지 못한다
+                apply_disparity(self.device, 0)
 
     def _run(self, sink: Sink) -> None:
         import pyrealsense2 as rs
@@ -459,14 +547,14 @@ class D405:
             return out
 
         # 모드 바꾸기의 답: (답 큐, 시작한 때, 앞 모드). 새 모드의 첫 장에서 답한다
-        pending: tuple[queue.Queue[dict[str, Any]], float, tuple[int, int, int, bool]] | None = None
+        pending: tuple[queue.Queue[dict[str, Any]], float, Mode] | None = None
         while not self._stop.is_set():
             try:
                 pipe, sensor, scale, lens, extrinsics = self._open(1 if pending else OPEN_TRIES)
             except RuntimeError as error:
                 if pending is not None:
                     reply, _, previous = pending
-                    self.width, self.height, self.fps, self.infrared = previous
+                    self._set_mode(previous)
                     reply.put(
                         {"ok": False, "error": f"그 모드로 열지 못해 앞 모드로 돌아갔다: {error}"}
                     )
@@ -520,6 +608,7 @@ class D405:
                             reopen = True
             finally:
                 pipe.stop()
+        self._put_back()
         with self._lock:
             self.streaming = False
             while True:
@@ -574,6 +663,7 @@ class D405:
                 exposure=self.last_exposure,
                 extrinsics=self.extrinsics,
                 infrared_no=infrared.get_frame_number() if infrared else None,
+                disparity_shift=self.disparity_shift,
             )
             ir_bytes = bytes(infrared.get_data()) if infrared else None
             self.raw.send(encode(header, bytes(depth.get_data()), color_bytes, ir_bytes))
