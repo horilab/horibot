@@ -12,7 +12,8 @@ uv run serve.py [--tls /var/lib/horilab/tls/home.pem] [--port 443] [--camera aut
   외부 값을 싣는다.
 - 미리보기(D405): 컬러 YUYV를 Y, U, V 평면으로 나눠 simplejpeg로 누른다. 보낼 장만 누른다.
 - 미리보기(UVC): 카메라가 낸 640×480 MJPEG를 다시 누르지 않고 보낸다 (장마다 16 kB쯤, hori3 2026-12-01).
-- D405는 장이 STALL_S 동안 오지 않으면 카메라를 다시 연다 (꽂고 처음 켤 때 영상이 오지 않을 때가 있다, 0031).
+- D405는 장이 STALL_S 동안 오지 않으면 카메라를 다시 연다 (꽂고 처음 켤 때 영상이 오지 않을 때가 있다, 0031). 다시
+  열어도 오지 않으면 카메라를 소프트웨어로 다시 켠다 (restart_device, 0039).
 - 10분마다 보는 쪽, 낸 장, 빠진 장, 온도를 한 줄 쓴다 (journalctl -u horilab-camera).
 """
 
@@ -43,6 +44,9 @@ RAW_QUEUE = 5
 FIRST_FRAME_MS = 5000  # 카메라를 연 뒤 첫 장을 기다리는 시간
 STALL_S = 5.0  # 이만큼 장이 오지 않으면 카메라를 다시 연다
 OPEN_TRIES = 4
+RESTART_AFTER = 2  # 이만큼 열어도 장이 오지 않으면 카메라를 다시 켠다
+RESTART_GONE_S = 3.0  # 다시 켠 카메라가 목록에서 빠졌다 돌아오기 시작할 때까지 두는 시간
+RESTART_S = 25.0  # 다시 켠 카메라가 다시 잡히기를 기다리는 한도
 RETRY_S = 10.0  # 카메라를 열지 못했을 때 다시 해 보기까지
 REPORT_S = 600.0
 COMMAND_WAIT_S = (
@@ -275,6 +279,23 @@ def apply_disparity(device: Any, shift: int) -> int:
     return int(advanced.get_depth_table().disparityShift)
 
 
+def restart_device(device: Any) -> bool:
+    """카메라를 소프트웨어로 다시 켠다 (선을 뺐다 꽂는 것과 같다). 다시 잡히면 True.
+
+    카메라가 물음에는 답하면서 영상만 내지 않은 일이 있었다 (2027-01-02). 다시 열기와 서비스 다시 띄우기로는 살아나지
+    않았고 이것으로 살아났다."""
+    import pyrealsense2 as rs
+
+    device.hardware_reset()
+    end = time.monotonic() + RESTART_S
+    time.sleep(RESTART_GONE_S)
+    while time.monotonic() < end:
+        if len(rs.context().query_devices()) > 0:
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def apply_exposure(sensor: Any, setting: dict[str, Any]) -> None:
     """센서(D405는 Stereo Module 하나)에 노출을 건다. 값은 옵션의 걸음과 범위에 맞춘다."""
     import pyrealsense2 as rs
@@ -328,6 +349,7 @@ class D405:
         self.seq = 0  # 원본을 보낸 번호 (서비스가 켜질 때 0부터. 카메라를 다시 켜도 이어 센다)
         self.gaps = {"depth": 0, "color": 0, "depth_repeats": 0}
         self.reopened = 0
+        self.restarted = 0  # 영상이 오지 않아 카메라를 다시 켠 수
         self.exposure: dict[str, Any] = {"auto": True}  # 카메라를 열 때마다 걸 노출
         self.last_exposure: dict[str, Any] | None = None  # 마지막 장의 노출 (메타데이터)
         self.device: Any = None  # 열린 카메라 (시차 옮기기를 쓸 때)
@@ -381,6 +403,7 @@ class D405:
             "exposure_setting": self.exposure,
             "last_exposure": self.last_exposure,
             "disparity_shift": self.disparity_shift,
+            "restarted": self.restarted,
             "extrinsics": self.extrinsics,
         }
         if sensor is not None:
@@ -444,7 +467,7 @@ class D405:
         self, tries: int = OPEN_TRIES
     ) -> tuple[Any, Any, float, dict[str, Any], dict[str, Any]]:
         """카메라를 연다. 모드를 바꿀 때는 한 번만 열어 본다 (USB 2 대역이 모자란 모드는 장이 오지 않는다: 바로 앞
-        모드로 돌아간다)."""
+        모드로 돌아간다). 그 밖에는 RESTART_AFTER번 열어도 장이 오지 않으면 카메라를 다시 켠다."""
         import pyrealsense2 as rs
 
         for attempt in range(1, tries + 1):
@@ -461,7 +484,7 @@ class D405:
             self.device = profile.get_device()
             sensor = self.device.first_depth_sensor()
             apply_exposure(sensor, self.exposure)
-            # 시차 옮기기는 카메라 안에 남는다: 앞서 받던 쪽이 되돌리지 않고 끝났어도 여기서 0으로 돌린다
+            # 시차 옮기기는 카메라 안에 남는다: 앞선 프로그램이 되돌리지 못하고 끝났어도 여기서 0으로 돌린다
             self.disparity_shift = apply_disparity(self.device, 0)
             ok, _ = pipe.try_wait_for_frames(FIRST_FRAME_MS)
             if ok:
@@ -478,7 +501,18 @@ class D405:
                 f"D405를 열었지만 {FIRST_FRAME_MS} ms 안에 장이 오지 않았다 ({attempt}번째)",
                 flush=True,
             )
+            if attempt == RESTART_AFTER < tries:
+                self.restarted += 1
+                back = restart_device(self.device)
+                print(f"D405를 다시 켰다 ({'다시 잡힘' if back else '잡히지 않음'})", flush=True)
         raise RuntimeError(f"D405를 {tries}번 열었지만 영상이 오지 않았다")
+
+    def _close(self, pipe: Any) -> None:
+        """카메라를 끈다. 시차 옮기기는 카메라 안에 남는 값이라 먼저 0으로 돌린다."""
+        if self.disparity_shift != 0:
+            with contextlib.suppress(RuntimeError):  # USB에서 빠졌으면 쓰지 못한다
+                self.disparity_shift = apply_disparity(self.device, 0)
+        pipe.stop()
 
     def _run(self, sink: Sink) -> None:
         import pyrealsense2 as rs
@@ -559,7 +593,7 @@ class D405:
                             pending = (reply, now, previous)
                             reopen = True
             finally:
-                pipe.stop()
+                self._close(pipe)
         with self._lock:
             self.streaming = False
             while True:
