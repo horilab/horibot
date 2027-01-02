@@ -934,7 +934,8 @@ mod tests {
             margin_mm: 3.0,
             planes: Vec::new(),
             rest_contact: Some(RestContact {
-                groups: ["손".to_owned(), "받침".to_owned()],
+                groups: vec!["손".to_owned()],
+                on: "받침".to_owned(),
                 to: "rest_above".to_owned(),
                 within: 2f64.to_radians(),
             }),

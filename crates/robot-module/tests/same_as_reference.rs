@@ -58,6 +58,10 @@ fn models() -> Models {
     let mut value = serde_json::to_value(&file).unwrap();
     // 얼린 뒤에 더한 칸(관절마다 이동 한계)은 옛 모형이 모른다 (부딪힘 판정과 상관없다)
     value.as_object_mut().unwrap().remove("motion");
+    // 쉬는 자세의 받침 칸도 얼린 뒤에 더했다: 옛 꼴은 [앉는 묶음, 받침]이다
+    let contact = value["rest_contact"].as_object_mut().unwrap();
+    let on = contact.remove("on").unwrap();
+    contact["groups"].as_array_mut().unwrap().push(on);
     let dir = data().join("collision");
     let new = file.model(&dir, new::Fingers::Swept).unwrap();
     let old = old::RobotFile::from_value(value)

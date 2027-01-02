@@ -100,9 +100,27 @@ pub struct PlaneFile {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestContactFile {
-    pub groups: [String; 2],
+    /// 앉는 묶음
+    pub groups: Vec<String>,
+    /// 받침 (묶음이나 안전 평면의 이름). 2027-01-02 전의 파일에는 이 칸이 없고 `groups`가 [앉는 묶음, 받침]이다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
     pub to: String,
     pub within_rad: f64,
+}
+
+impl RestContactFile {
+    fn contact(&self) -> RestContact {
+        let mut groups = self.groups.clone();
+        // 옛 꼴은 받침이 묶음 목록의 끝이다
+        let on = self.on.clone().or_else(|| groups.pop());
+        RestContact {
+            groups,
+            on: on.unwrap_or_default(),
+            to: self.to.clone(),
+            within: self.within_rad,
+        }
+    }
 }
 
 impl RobotFile {
@@ -138,6 +156,7 @@ impl RobotFile {
                 .collect(),
             rest_contact: collision.rest_contact.as_ref().map(|c| RestContactFile {
                 groups: c.groups.clone(),
+                on: Some(c.on.clone()),
                 to: c.to.clone(),
                 within_rad: c.within,
             }),
@@ -203,11 +222,7 @@ impl RobotFile {
                     offset_mm: p.offset_mm,
                 })
                 .collect(),
-            rest_contact: self.rest_contact.as_ref().map(|c| RestContact {
-                groups: c.groups.clone(),
-                to: c.to.clone(),
-                within: c.within_rad,
-            }),
+            rest_contact: self.rest_contact.as_ref().map(RestContactFile::contact),
         }
     }
 
@@ -230,5 +245,25 @@ impl RobotFile {
     /// 이름 붙은 자세 [rad].
     pub fn pose(&self, name: &str) -> Option<[f64; 6]> {
         self.poses_rad.get(name).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 받침 칸이 없던 때의 모델 파일(기록에 남은 것)도 같은 뜻으로 읽는다.
+    #[test]
+    fn an_old_file_has_the_support_at_the_end_of_its_groups() {
+        let read = |text: &str| -> RestContact {
+            serde_json::from_str::<RestContactFile>(text)
+                .expect("읽힌다")
+                .contact()
+        };
+        let old = read(r#"{"groups": ["아래팔", "선반"], "to": "rest_above", "within_rad": 0.03}"#);
+        let new =
+            read(r#"{"groups": ["아래팔"], "on": "선반", "to": "rest_above", "within_rad": 0.03}"#);
+        assert_eq!(old, new);
+        assert_eq!((new.groups.len(), new.on.as_str()), (1, "선반"));
     }
 }

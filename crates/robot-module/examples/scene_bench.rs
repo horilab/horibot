@@ -885,7 +885,8 @@ struct TaggedPose {
     q_deg: [f64; 6],
 }
 
-/// 옛 셈의 로봇 모델: 얼린 뒤에 더한 칸(관절마다 이동 한계)을 빼고 읽는다 (부딪힘 판정과 상관없다).
+/// 옛 셈의 로봇 모델: 얼린 뒤에 더한 칸(관절마다 이동 한계)을 빼고, 쉬는 자세의 받침 칸은 옛 꼴([앉는 묶음,
+/// 받침])로 돌려 읽는다 (부딪힘 판정과 상관없다).
 fn old_robot_file(path: &std::path::Path) -> Result<old::RobotFile, String> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("{}을 읽지 못했다: {e}", path.display()))?;
@@ -893,6 +894,12 @@ fn old_robot_file(path: &std::path::Path) -> Result<old::RobotFile, String> {
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(object) = value.as_object_mut() {
         object.remove("motion");
+    }
+    if let Some(contact) = value["rest_contact"].as_object_mut()
+        && let Some(on) = contact.remove("on")
+        && let Some(groups) = contact["groups"].as_array_mut()
+    {
+        groups.push(on);
     }
     old::RobotFile::from_value(value).map_err(|e| format!("{}: {e}", path.display()))
 }
