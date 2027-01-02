@@ -5,11 +5,12 @@ uv run tools/d405_control.py lock                         # 지금 장의 노출
 uv run tools/d405_control.py auto                         # 자동 노출·화이트밸런스로
 uv run tools/d405_control.py exposure <µs> <게인> [--white-balance <K>]
 uv run tools/d405_control.py mode <폭>x<높이>@<초당 장>[+ir]   # 예: 1280x720@5, 640x480@30, 1280x720@5+ir
-uv run tools/d405_control.py near <칸>                    # 가까이 재기: 시차 옮기기 (50 ~ 70이면 60 ~ 76 mm까지), 0이면 처음 값
+uv run tools/d405_control.py near <칸>                    # 가까이 재기: 시차 옮기기 (640x480에서 30 ~ 50이면 60 mm부터), 0이면 처음 값
 
 - lock은 영상을 받는 쪽(tools/d405_view.py 등)이 붙어 카메라가 켜져 있어야 한다. 고정한 노출과 바꾼 모드는 서비스를
   다시 띄우면(파이를 다시 켜면) 처음 값으로 돌아간다.
-- near도 카메라가 켜져 있어야 하고, 켜진 동안만 이어진다 (받는 쪽이 다 떨어져 카메라가 꺼지면 처음 값이다).
+- near도 카메라가 켜져 있어야 한다. 카메라를 다시 여느라 2 ~ 3초 끊기고, 켜진 동안만 이어진다 (받는 쪽이 다 떨어져
+  카메라가 꺼지면 처음 값이다). 먼 것은 읽히지 않으므로 다 보면 near 0으로 돌려놓는다.
 - 답(JSON)을 찍는다. 카메라 파이가 오류로 답하면 끝 값이 1이다.
 """
 
